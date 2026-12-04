@@ -1,0 +1,466 @@
+# 工程日志 — Patchbay (HCB)
+
+> 这是 Patchbay 的原始开发记录，中文，按轮次倒序排列（最新在前）。每条结论都带着当轮的实测证据、
+> 源码依据或失败原因，包括没做成的部分。它同时是版本兼容性的参照系：某个通道在哪一版 harness 上
+> 被验证过、哪一版开始失效，都以这里的记录为准。
+
+日期：2026-11-26 起 · 平台：Windows 11（WSL 另见附录）
+
+**状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
+
+## 〇、第三轮新增：原生桌面窗口集成（本次核心交付）
+
+**目标**：通信过程进入用户正在使用的 Harness 原生桌面窗口，不再依赖后台 CLI 观察结果。
+
+**新工具（第八轮后的推荐入口是全局命令 `hcb`，任意目录可调；底层实现在 `native/`，纯 Python 标准库）**：
+- `~/.local/bin/hcb`（bash）+ `~/.local/bin/hcb.cmd`（PowerShell/cmd）→ 工程根目录 `hcb.py` — 四动词入口（list / send / inbox / reply）。attach、凭据、目标平台/身份/工作区解析全部封装；模型只需提供目标 id 与消息。`receive` 为 inbox 别名；旧调用 `python hcb.py ...` 兼容。
+- `native/native-sessions.py` — 会话发现底层实现：枚举 OS 桌面窗口（exe/标题/最小化）+ Antigravity 全部会话（id/标题/CASCADE_RUN_STATUS 状态/工作区/活动窗口匹配/agentapi 可达性/ACC 绑定）+ Codex 线程（threadId/标题/cwd/最近活动）。数据源：`~/.gemini/antigravity/daemon/hub_<port>.json`（LS 端点+CSRF token）、`~/.gemini/antigravity/conversation_summaries.db`（会话清单+运行状态）、Windows EnumWindows、`~/.codex/sessions/**/rollout-*.jsonl`、ACC store bindings。
+- `native/native-send.py` — 发送底层实现（第五轮拆分后）：`--agy`（agentapi HTTP 直注，回执 recipientId 结构化判定）、`--codex`（**纯投递**：仅 daemon `send --json`，按结构化 `delivery` 字段判定，daemon 未知线程直接 failed 不自动改道）、`--codex-resume`（**显式**恢复线程并跑一轮，触发对方模型）。结果状态枚举：`sent`/`queued`/`failed`/`unknown`，判定全部基于结构化回执/退出码/文件证据，无输出子串嗅探；unknown 不自动重试。`--codex-model`/`--bypass-sandbox` 仅 resume 模式生效且须显式传入。
+
+### 第五轮 HCB Lite 收敛（2026-11-26 20:09-20:30，对照验证后有限修改）
+
+**场景归属验证（对照验证结论，全部基于已有实测证据，未新增模型消耗）**：
+
+| 通信场景 | 归属 | 依据 |
+|---|---|---|
+| 会话内 agent ↔ ACC 总线 participant 互发 | **ACC 原生**（acc MCP / acc CLI），HCB 不参与 | 第二轮 codex acc_message 实测；桌面 agent acc CLI 回信实测 |
+| 外部 → 正打开的 Antigravity 桌面会话注入 | **必须 HCB send --agy**（agentapi） | 桌面会话不加载 ACC MCP（agent 自述 + transcript step 601）；agentapi 是唯一原生注入口 |
+| 外部 → Codex 线程投递/触发一轮 | **必须 HCB send --codex / --codex-resume** | daemon send --json 与 exec resume 是 ACC 之外的原生通道 |
+| 读 participant 收件箱 / 回复 | ACC 原生或 HCB receive/reply 等价 | hcb.py receive agy-046d9174 ✅（20:12 免费实测，attach 全封装） |
+| 桌面正打开会话/窗口发现 | **必须 HCB list** | ACC status 只列 participant，无窗口/会话标题/运行状态 |
+
+**本轮修改**：
+1. **投递与 resume 分离**：native-send.py 的 codex 通道拆为 `--codex`（纯投递，仅 daemon `send --json`）与 `--codex-resume`（显式跑一轮）。消除了"daemon send 判定失败 → 自动 exec resume → 可能重复投递"的路径；unknown 状态不再自动重发。
+2. **判定全结构化**（源码依据：codex-sendmessage 0.2.1 service.py `Delivery.delivery` ∈ {queued_on_active_turn, started_turn}；`send --json` 输出可解析）：删除全部输出子串嗅探。此前字符串嗅探的根源是 codex-sendmessage CLI 层错误**退出码为 0**（实测 "No root Codex session matches" → RC=0），现以 JSON 解析 + 枚举字段匹配替代；无法确定时返回 unknown。
+3. **hcb.py 精简**：send 参数改为互斥组（--agy / --codex / --codex-resume），删除 title 默认值比较逻辑，转发层直接透传。
+4. **SKILL 矛盾修复**：原"限制 4"要求给桌面 agent 下发 acc CLI 凭据舞步（attach→解析 session/generation→message），与"模型不需要接触凭据"矛盾。已改为标准两步话术：让对方运行 `hcb.py receive <participant>` 拿 messageId 再 `hcb.py reply`——已免费实测（agy-046d9174 receive ✅）。
+5. **SKILL 正文去机器化**：工程路径、本机模型 401、acc 回退路径移入文末"本机备注"节；通用限制改用泛化表述（公开 API 端点/专用端点）。
+6. **按需组件划分**：voyager、codex_sessions MCP、zcode-mcp、dsh-bridge、WSL 包、测试脚本与 archive 均为按需组件（见第九节），日常通信四动词不依赖其中任何一个。
+
+**收敛前后对照（验收指标）**：
+
+| 指标 | 收敛前（第四轮后） | 收敛后（第五轮） |
+|---|---|---|
+| 日常必需组件 | hcb.py + native/×2 + acc CLI + daemon/rollout/hub 数据源（不变） | 相同——未减少（这些是能力底盘） |
+| 模型通信操作步骤 | 发送 1 步，但失败后可能隐式自动改道重发；桌面 agent 回信需 3 步凭据舞步 | 发送 1 步且行为可预期（unknown 不重发）；桌面 agent 回信 2 步（receive+reply，零凭据） |
+| 通信路径 | codex：daemon send → 自动 exec resume 回退（耦合） | codex：投递（daemon）与触发一轮（resume）显式分离；agentapi/ACC 路径不变 |
+| 部署配置复杂度 | 四动词 + SKILL 混入机器路径/模型配置 | 四动词 + SKILL 通用化（机器信息集中一处），按需组件明确非必需 |
+| 原生会话通信能力 | 桌面注入/resume/窗口发现/回信注入全部 ✅（codex 正打开线程除外） | **无损失**——仅拆分与判定修复，未删任何通道能力 |
+
+### 第四轮收敛与回归（2026-11-26 19:34-19:55，实测证据）
+
+1. **四动词回归**：`hcb.py list --fast --summary` ✅（免费）；`hcb.py send --codex 01a216f8`（显式模型）✅ status=sent + tail=OK（daemon 通道失败后自动回退 exec resume）；`hcb.py send --codex`（不带模型，遵循 config.toml 的 gpt-6-luna）→ status=failed + 401 原因清晰（验证"遵循原生配置"行为与本机 config 的已知 401 限制）；`hcb.py send --agy` 回执解析 ✅（离线验证 `response.sendMessage.recipientId` 与顶层两种形状）；`hcb.py receive antigravity-hwBFIP` ✅ 收到 5 条历史消息含 A 的实时回信 hcb-regression-ack；`hcb.py reply` ✅ message_PNjCQH-n1fRcv0Dp7sqgqQ 已记录。
+2. **修复**：native-send.py 结果判定从输出子串嗅探改为结构化解析（agy 回执 JSON 字段 / codex 退出码+rollout mtime 证据 / thread-store conflict 单列 reason）；移除硬编码模型与默认沙箱绕过；删除零测试记录的 `--acc` 通道；acc/codex/agy/codex-sendmessage 路径改为 PATH 探测+已知位置回退。
+3. **receive 解析修复**：acc inbox 输出为 JSON+尾部人类可读行（`no new message after Ns`），改用 `json.JSONDecoder().raw_decode` 取首个 JSON 值。
+4. **归档**：过时测试脚本（zcode_probe/model_test/full_test）移至 `archive/tests-superseded/`；11 个候选开源项目克隆（128MB）移至 `archive/research/`（未删除）；`zcode_p0_final.py` 的 sys.path 已同步更新。
+5. **Communication Skill**：`skill/SKILL.md`（工程内交付）+ `~/.workbuddy/skills/hcb-communication/SKILL.md`（用户级安装，跨项目可复用）。
+
+**Antigravity 桌面注入通道（Windows 实测 ✅）**：桌面 language server 在 `127.0.0.1:<httpPort>` 提供纯 HTTP agentapi；CSRF token 持久化在 `~/.gemini/antigravity/daemon/hub_<httpPort>.json`（Windows 2.35.2 命令行不再带 `--csrf_token`）。`agy agentapi send-message <conversationId> <text>` + env(`ANTIGRAVITY_LS_ADDRESS`/`ANTIGRAVITY_CSRF_TOKEN`/`ANTIGRAVITY_CONVERSATION_ID`) 即向原生会话注入，消息以 `[Message] sender=system priority=MESSAGE_PRIORITY_HIGH` 出现在原生界面，agent 随即在原生 UI 处理。
+
+**窗口↔会话↔ACC 三层关联（实测 ✅）**：ACC hook 在桌面会话内运行，`workspaces/<ws>/bindings/*.json` 直接记录 `harnessSessionId(桌面会话UUID) ↔ accSession ↔ participant`；工作区由会话 cwd 哈希派生——**跨会话 ACC 回信要求双方同工作区（同工程目录）**，回信经 PreInvocation/Stop hook 以 `acc-peer-message` 注入对应原生会话（transcript step 611/656/659 实证）。
+
+**概念区分（本轮验收口径）**：
+- OS 窗口 = EnumWindows 顶层窗口（标题首段 = 活动会话标题）
+- Harness 内部会话 = Antigravity conversation / Codex thread（含未在窗口显示的历史会话）
+- 当前活动会话 = 标题出现在窗口标题中的会话（≠历史会话；单窗口可切换多个会话）
+- 后台 CLI 会话 = `CORTEX_TRAJECTORY_SOURCE_CLI` / `codex_exec` 来源的会话（无窗口）
+- ACC participant = hook/MCP 注册的消息身份；ACC session = 该身份的活跃连接（binding 持久化）
+
+### 第三轮验收结果（2026-11-26 18:49-18:56，证据：transcript step 648-674 + ACC store + 会话 DB）
+
+> **场景偏差声明（如实记录）**：第三轮原始验收场景为"用户已打开的两个 Antigravity 会话 + 一个 Codex 会话互发"。实际执行中发生三处偏离，均已与用户确认：① 发送方 A 由预打开的"聊天室/Greeting And Hello"（de187550）改为 79f7956b——前者所在文件夹会话走 generativelanguage API 被 geo-400 阻塞；② 会话 B 为在 10.HB02 项目内**新建**的会话（046d9174）——agentapi 原生同项目限制要求发送方与目标同项目；③ Codex 目标 C 由正打开的线程（01a21723）改为**未打开**的线程（01a216f8）——Codex 桌面 App 打开的线程被锁定，外部注入被拒。下表 ✅ 均以调整后的场景为准，不代表原始场景原样通过。
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| A(桌面会话 79f7956b) 发现 B(046d9174 同项目新会话)+C(01a216f8 codex 线程) | ✅ | A 在原生 UI 运行 native-sessions.py 并列出目标 |
+| A→B 定向发送（agentapi，同项目） | ✅ | sendMessage.recipientId 回执；B 会话 3→13 步 |
+| A→C 定向发送（codex exec resume，**未在 App 打开的线程**） | ✅ | rollout 追加 turn；C 执行 acc CLI。**注意：这是对已关闭线程的 resume 注入，不等于向正打开的桌面线程注入成功——后者因 thread-store conflict 仍无解（见边界 2）** |
+| B 回信 A | ✅ | message_5cp2aC4uYBVeLFaq（agy-046d9174→antigravity-hwBFIP, b-to-a） |
+| C 回信 A | ✅ | message_t-7q2A_Z65tXEV（codex-chatroom2→antigravity-hwBFIP, codex-to-agy2） |
+| 回信注入 A 原生会话 + A 原生 UI 输出收信汇总表 | ✅ | transcript step 656/659（Stop hook 注入）+ step 674（A 输出含 messageId 的汇总表） |
+| 用户全程原生窗口观察/干预 | 🟡 | Antigravity 侧（A/B）消息、处理过程、错误详情、汇总全部在桌面 UI 可见（shots/agy-native-final.png）；**Codex 侧 C 为未打开线程，其处理证据来自 rollout 文件与 ACC store，未在原生窗口观察** |
+
+### 第六轮：Communication Skill 必要性 AB 验证（2026-11-26 20:40-21:00，三条件对照实测）
+
+**问题**：模型是否真的需要一份 Skill 文档才知道怎么用 hcb？（本节按 `abtest/` 留存的三个 prompt 与运行日志补记。）
+
+**条件隔离**（同一任务、同一目标会话 `046d9174`「Greeting and Hello」、同一 prompt 结构，只改"是否给说明"）：
+
+| 组 | 给模型的输入 | 结果 | 证据 |
+|---|---|---|---|
+| A | 不给任何工具说明 | ❌ 未注入。模型自己摸索到 ACC 原生工具，`acc_status` 发现只有一个 Antigravity participant，于是用 acc_message 投递 → `queued / durable / recipient_offline`，未读 +1 | `a-run3.log`：模型自述"ACC 状态接口未暴露 conversationId 或会话标题，因此无法直接校验它是否就是 046d9174…"——**能入队，不能确定目标，也进不了桌面窗口** |
+| B | 极简 Skill（20 行，只列命令与 status 语义） | ✅ `status=sent`，agentapi 注入成功 | `b-run1.log`：`list --fast --summary` 找到 7 个 agy 会话并正确识别 active 窗口；`send --agy 046d9174… ` → ok/sent；**tokens used 10,743** |
+| C | 完整 Skill（111 行，含场景归属表/结果语义/本机备注） | ✅ `status=sent`，同一通道 | `c-run1.log`：回执 `{"ok":true,"status":"sent","channel":"agentapi","detail":{"recipientId":…}}`；**tokens used 15,430** |
+
+**结论**：Skill 是必需的（A 组证明：没有它，模型会退到 ACC 入队，消息到不了原生窗口，且无法校验目标），但**不需要长**。C 组与 B 组结果完全一致而多消耗约 4,700 tokens（+44%）——完整版的价值是给人看的，不是给模型看的。因此生效版压缩为一句话（frontmatter + 四命令 + status 语义，≈150 tokens），完整版与极简版保留在 `skill/` 作对照链。
+
+### 第八轮：极简能力验证（2026-11-26 21:07-21:35，全局命令 + 参数收敛）
+
+**目标**：进一步降低使用复杂度与维护成本，而不是扩展 HCB。原则：优先复用、不猜身份/工作区、不隐式转 resume、若简化需要更多组件则保留现状。
+
+**落地改动（hcb.py v2，原地替换，四动词保留）**：
+1. **全局命令**：`~/.local/bin/hcb`（bash 用）+ `~/.local/bin/hcb.cmd`（PowerShell/cmd 用，含 chcp 65001），指向工程 hcb.py 绝对路径。任意目录可直接 `hcb ...`，模型不再需要记工程路径。
+2. **`hcb list` 默认 = fast + 一行摘要**；`--json` 全量、`--probe` 才做逐会话探测。旧行为需 3 个旗标（`list --fast --summary`），现在 0 个。
+3. **`hcb send <id> "消息"` 平台自动判定**：读 agy 会话库 `conversation_summaries.db`（sqlite 只读）→ agy；否则匹配 `~/.codex/sessions` rollout 文件名 → codex；都未命中 → failed 提示先 list。判定只读权威数据源，无猜测；`--resume`（缩写）与旧 `--agy/--codex/--codex-resume` 全兼容。
+4. **`hcb inbox [participant]` 身份自动解析**：participant 可省略——按当前目录匹配 open 会话的 checkoutRoot（唯一才采用，歧义/无匹配时列出候选）。participant 给出时自动反查其工作区（会话记录 checkoutRoot，同 workspace 其他记录兜底），**无需 --cwd**。`receive` 保留为别名。
+5. **`hcb reply <messageId> "回复"` 全自动定位**：在本地 ACC 事件（`workspaces/*/events/*.json` 的 `message.recorded`）中反查 workspaceId + recipientParticipantIds（确定性，无猜测）→ 反查该 workspace 的 checkoutRoot → attach → acc reply。旧语法 `reply <participant> <messageId> "正文"` 兼容。**实测**：`hcb reply message_aFpPXnNk... "..."` → sent + ack，全程只给 messageId 和正文。
+6. **Skill 压缩为一句话**：生效版 `~/.workbuddy/skills/hcb-communication/SKILL.md` = frontmatter + 1 段入口说明（工具名 + 四命令 + status 语义）；其余参数全走 `hcb --help`。对照链保留：`skill/SKILL.full.md`（111 行完整版）→ `skill/SKILL.min.md`（20 行极简版）→ `skill/SKILL.md`（1 段生效版）。
+
+**实测证据（本轮，全部零模型额度）**：全局命令从 ~ 与 PowerShell 均可调用；`hcb list` 摘要 7 agy + 25 codex；`send unknown-id` → failed 提示清晰；`send <agy-id>` → 平台自动判定 + agentapi 注入 sent（recipientId 回执）；`inbox antigravity-hwBFIP` → workspace 自动反查 `D:\work\1.code\10.HB02` 并读到 5 条历史消息；`reply <messageId>` → sent + ack。`_resolve_platform` 三态（agy/codex/None）单测通过。
+
+**过程中发现并修复的坑（坑点 27）**：同一 participant 在 ACC 中可能有多条会话记录（state/ephemeral 各一份，重新 attach 又新增），部分记录 `checkoutRoot=null`——反查必须**优先取带 checkoutRoot 的最新记录**，否则 attach 会落到错误的派生 workspace（首次实测 inbox 读到假空收件箱后修复）。另一个相关事实：ACC hook 注册的身份（如 workbuddy）checkoutRoot 为 null 且其 workspace 无法从外部 cwd 复现派生（本 cwd attach 会派生出全新 workspace），因此对这类身份的操作依赖"同 workspace 内带 checkoutRoot 记录兜底"或显式 --cwd。
+
+**调研结论（两项，均不采用）**：
+- **CLI-to-MCP 包装工具**（cli2mcp / cli-to-mcp / CLI-as-MCP / mcp-cli-wrapper）：能一行把 hcb 暴露为 MCP 工具，但 (a) WorkBuddy 侧已有 Bash 工具，MCP 工具 schema 常驻每轮上下文，反而比按需加载的 Skill 更贵；(b) Antigravity/Codex 桌面会话不加载自定义 MCP（第三轮已实测），接收方不受益；(c) 引入 npm 依赖 + 逐 harness 配置 + trust = 组件与配置成本上升。→ 保留"Skill 一句话 + 全局 CLI"。
+- **开源替代**：`cross-harness`（AI-BizOS，TUI 编排器，需所有 agent 进它的 TUI）；`cospan`（keli-wen，agy/codex/claude/dsh 异步编排适配层，2026-11 新项目，走官方 CLI 后台调度，不针对"向正打开的原生会话注入"）；`Harness Link`（AbsoluteMode，三端各装插件共享房间，版本依赖 experimental plugin 机制，不支持 WorkBuddy）。均不能直接替代本机"WorkBuddy 主控 + 原生 UI 注入 + ACC 收件"组合，记录为生态观察。
+
+**收益对比（简化前 → 后）**：
+
+| 维度 | 第七轮（B 条件极简 Skill） | 第八轮（全局命令 + 一句话 Skill） |
+|---|---|---|
+| 模型操作步骤（发一条消息） | 读 Skill → cd 工程目录/写全路径 → `python hcb.py send --agy <id> "..." --title T` | `hcb send <id> "..."`（2 个参数，平台/标题自动） |
+| 模型操作步骤（回信） | `receive <participant> --cwd <dir>` + `reply <participant> <mid> "正文" --cwd <dir>`（6 参数） | `inbox <participant>` + `reply <mid> "正文"`（2 参数） |
+| Skill 上下文消耗 | 20 行（≈600 tokens） | 1 段（≈150 tokens，-75%） |
+| 必需组件 | hcb.py + native/* + Skill 文档 | 同左 + 2 个 2 行 shim（无新依赖、无服务） |
+| 配置成本 | 无（但模型需知道工程路径） | 一次性 shim 落盘，之后零路径记忆 |
+| 原生通信效果 | sent/queued 结构化判定 | 完全相同（内核 native-send.py 未动） |
+
+**结论**：简化成立且已落地；未新增服务/协议/数据库/调度器；resume 仍需显式 `--resume`，身份与工作区解析全部基于本地权威数据（ACC 会话记录/事件、agy 会话库、codex rollout 文件名），无猜测路径。
+
+**已记录的原生边界（重要限制）**：
+1. **agentapi 同项目限制仅适用于 agy 会话内发起的发送**——agy 会话 A（10.HB02 项目）向跨项目会话发消息报 `PermissionDenied: source project_id ... does not match target project_id ...`（18:41 实测）；**外部 CLI 注入（hcb.py send --agy，无 agy 会话上下文）不受此限**（20:53 从 abtest/b 注入 10.HB02 项目会话实测成功）。
+2. **Codex 桌面 App 正打开的线程被锁定**——外部 `codex exec resume` 报 `thread-store conflict: already has an active writer`；对未打开线程（如 01a216f8）正常。向"正打开"线程注入目前无解，需关闭该会话或换线程。**已关闭线程的 exec resume 成功 ≠ 向正打开的桌面窗口线程注入成功**——后者消息与处理过程无法实时出现在用户正在看的窗口里，只能在用户之后打开该线程时回看 rollout。
+3. **文件夹类 Antigravity 会话（非项目）走 generativelanguage.googleapis.com，被地区限制 400**（"User location is not supported"），项目会话走 cloud_code 端点正常但同样依赖代理在线——18:39 代理断开时所有 agy turn 一起失败，恢复后正常。
+4. **桌面会话内 ACC MCP 未加载**（agent 明确报"工具列表中未加载 acc-bridge MCP Server"），桌面 agent 回信无需 MCP：让它运行 `hcb.py receive <participant>` 拿 messageId、再 `hcb.py reply <participant> <messageId> "正文" --cwd <工程目录>`（两条命令，attach 凭据已封装；20:12 免费实测 receive 对 hook 注册的桌面 participant 可用）。
+
+### 第九轮：通信架构减法研究（2026-11-27 09:54-10:15，纯研究不开发）
+
+**目标**：暂停 HCB v2 开发，研究能否从架构源头取消解析需求——核心假设"会话主动加入通信网络，而不是由 HCB 扫描识别任意原生会话"。要求保留原生 Harness 的独立上下文/模型/工具/订阅/桌面窗口交互，重点考察消息能否进入**已有**原生桌面会话。
+
+**研究对象与本机事实核查**：
+1. **ACC 主动注册机制（本机核查）**：ACC 0.16.0 有 6 个官方 adapter：`antigravity|claude_code|codex|gemini_cli|grok|kimi`（`acc install --help`）。本机 `acc install` 已装 codex adapter（写 `~/.codex/config.toml` + plugins cache + `~/.agents/acc-local` marketplace）；投递策略 actionable 已保存，但 "Codex CLI live delivery: not active; local delivery service unavailable; **fallback: next-turn hooks (when enabled) or acc inbox**"——即 ACC 的注入路径本身就是 live delivery（即时）→ next-turn hook（轮次边界）→ acc inbox（被动拉取）三级回退。Antigravity 桌面 App 不在官方 adapter 覆盖内（`skip antigravity: Antigravity CLI is not installed`——官方只管 agy CLI），桌面版走第三轮手工配置的 relay/hooks（`~/.gemini/config/acc/`，已验证：hook 注册 + 消息注入下一轮 + 原生 UI 可见）。
+2. **Pachat**（pachat.ai）：SaaS 群聊平台，单文件 Node CLI + 轮询/唤醒。listener 唤醒时**新起 headless CLI 会话**（codex/claude/agy/opencode 等），**不注入已有桌面会话**，消息在 pachat.ai 网页与 API 间流转。组件最少，但消息不出现在原生窗口。
+3. **Cowchat**（cowboyinc/cowchat）：本机 Rust 服务器 + SQLite 持久化 + NDJSON 协议（TCP 9229/Unix socket）。agent 以客户端身份注册（name + 稳定 agent_id）加入房间。Codex 有实验性 wake 桥（本地 MCP 工具 → app-server thread 唤醒活跃会话——桌面会话不加载 MCP，故同样受阻）；Claude Code 靠 hooks+插件。**通用情况不能进入已有原生桌面会话**。组件重：Rust 工作区、服务器 daemon、数据库、租约/选举等协调机制。
+4. **Switchboard**（amahpour/switchboard）：自托管 Python 聊天服务器（uv 安装）+ Web UI。明确宣称 "**never launches, wraps or types into an agent**"——通过各 harness 的插件/hook 让**会话内**的 agent 自己收发（Claude Code plugin、每 harness 的 INSTALL 步骤）。支持 Claude Code/Codex/OpenCode/Cursor/Devin/Grok Build；**不支持 Antigravity 桌面与 WorkBuddy**。功能超集（会议/白板/评审板/ overnight）远超通信需求，引入服务器+Web UI+账户 token 体系。
+5. **agentchattr**（bcurts/agentchattr）：本机 FastAPI 聊天室（8300 端口）+ JSONL 存储 + 每 agent MCP proxy + 触发队列。@mention 注入的实现：**必须用它的 launcher 重新启动 agent**——Windows 是 wrapper 子进程 + `WriteConsoleInput` 注入按键，Mac/Linux 是 tmux 会话 + bracketed paste。明确**不能附加到已有桌面 App 会话**。支持 9 个 CLI agent（Claude Code/Codex/Gemini/Copilot/Kimi/Qwen/Kilo/CodeBuddy/MiniMax）。
+
+**四项目共同本质**：都实现了"主动加入"，但代价是**会话生命周期归聊天室管**（新启动 headless 会话 / wrapper 子进程 / 会话内 hook 唤醒）。无一能在不装 hook、不重启会话的前提下进入**已有**原生桌面窗口会话。其中 agentchattr 的 Windows 注入机制（WriteConsoleInput 仅对新启动控制台子进程有效）反向佐证了第三轮的结论：桌面 GUI 会话注入只能走 harness 自身的 agentapi/daemon 通道。
+
+**核心假设验证结论**：
+- 假设**部分成立，且最佳实现是 ACC 自己**——ACC adapter/hook 就是"主动加入"的原生形态（会话启动时自动 attach 注册），同时**不牺牲原生窗口**：消息经 live delivery / next-turn hook 进入原生会话（agy 桌面已实测：原生 UI 输出 + 会话 DB step 增长）。四个现成聊天室方案满足"主动加入"却牺牲原生窗口或已有会话，与"必须保留原生桌面交互"冲突。
+- **采用 ACC 主动注册可取消的解析（6 项 → 0-1 项）**：
+
+  | 解析需求 | 能否取消 | 依据 |
+  |---|---|---|
+  | cwd 身份推导 | ✅ | participant 由 hook 注册时已确定，无需推导 |
+  | workspace 自动反查 | ✅ | 会话用自己的 hook 凭据收发，外部代收场景消失 |
+  | messageId 身份反查 | ✅ | 同上，会话自己 reply |
+  | ACC 会话记录扫描 | ✅（移交） | `acc status` 原生列出成员，HCB 无需自研扫描 |
+  | 平台自动识别 | ✅（对已注册会话） | ACC session 记录带 `harness` 字段；未注册会话仍需判定 |
+  | 原生窗口扫描 | ⚠️ 放弃 | 主动注册不提供窗口标题/活动状态；放弃 `activeInWindow` |
+  | 自研原生适配（agentapi/codex daemon） | ❌ 不可取消 | hook/live-delivery 的注入实现就是这两条通道；且未注册会话仍需兜底注入 |
+
+- **HCB 剩余价值**（若走主动注册路线）：仅剩"向未注册会话的一次性兜底注入"（native-send.py 的 agentapi 直注）与临时会话发现——其余约 700 行解析/反查代码可退役。这是本轮找到的最大减法空间。
+- **代价（复杂度转移而非消灭）**：每个 harness 一次性 hook 安装（codex 官方一条命令；agy 桌面已手工配好；WorkBuddy 已有；**zcode/dsh/opencode 无官方 adapter**，仍需各自机制或放弃）；hook 未捕获的会话（外部启动、临时会话）不在网络内。
+- **`acc doctor` 当前提示的落地障碍**：codex hook readiness unverified（需在 codex /plugins /hooks 里启用并 trust ACC hook 后重启会话）；`~/.codex` 目录权限告警（another account can change...unreadable）；live delivery 服务未运行（fallback 到 next-turn hook 仍可用）。
+
+**三方案总复杂度与实际通信能力对比**：
+
+| 维度 | A：HCB v2（现状） | B：ACC 主动注册 | C：现成聊天室（四项目） |
+|---|---|---|---|
+| 组件 | hcb.py+native×2（≈950 行自研）+2 shim | ACC（已有）+各 harness hook 配置（一次性） | 单独服务器+客户端+UI（Pachat 最轻=云 SaaS；Cowchat 最重=Rust+SQLite） |
+| 自研代码 | 全部解析+适配自研 | ≈0（hook 由 ACC 提供） | 0，但受制于人 |
+| 配置成本 | 零（即扫即用） | 每 harness 一次 hook 安装+trust | 每会话装插件/重启为 wrapper 子进程 |
+| 消息进已有原生桌面会话 | ✅（agentapi 直注/daemon） | ✅（hook 下一轮注入，实测） | ❌ 全部（新起会话/聊天室 UI）；Cowchat 仅 codex MCP 桥（桌面亦受阻） |
+| 保留原生上下文/模型/订阅/窗口 | ✅ | ✅ | 部分（listener 新会话丢已有上下文；桌面窗口不可见） |
+| 覆盖 harness | agy 桌面+codex 全部+ACC 注册身份 | 6 官方 adapter+agy 桌面手工路径；zcode/dsh/opencode 无 adapter | 各自有限清单，均无 Antigravity 桌面/WorkBuddy |
+| 外部代读/代回（脚本/人代替会话） | ✅ inbox/reply | ❌ 会话自己收发 | ❌ |
+| 未注册会话寻址 | ✅ | ❌ | ❌ |
+
+**结论与建议（不进入开发，待决策）**：
+1. 现成聊天室方案与本机需求（已有桌面会话互通 + 保留原生窗口）**冲突，不引入**。
+2. 若接受"每 harness 一次性 hook 配置"，**ACC 主动注册是架构源头减法的正确方向**：6 项解析需求减至 1 项（未注册会话兜底注入），HCB 可退役为一个薄兜底（保留 native-send.py 即可）。前提障碍：codex hook 需在 codex 内 trust + 重启会话；zcode/dsh/opencode 无 adapter（接受失去或保留兜底）。
+3. 若坚持零配置（任何会话不装 hook 即通），保留 HCB v2 现状——解析逻辑是零配置的固有代价，无架构手段可绕过。
+4. 决策点交还给用户：**要不要为取消 6 项解析而给每个 harness 一次性装 hook**（其中 codex 需手动 trust，zcode/dsh 需放弃或另想办法）。
+
+### 第十轮：扩展支持 Claude 桌面端会话（2026-11-30 09:27-09:55，协议逆向 + 通道接入）
+
+**目标**：HCB 通信支持 Claude Desktop（Microsoft Store 版 6.x）的会话。全程零额度探测起步，真实投递仅一条极短验证消息。
+
+**本机形态（探测结论）**：
+- `claude.exe` 进程 = Claude Desktop（`C:\Program Files\WindowsApps\Claude_6.28899.6.0_x64__pzs8sxrjxfjjc`，Electron）；无独立 `claude` CLI 在 PATH。
+- Desktop 内置 Claude Code v2.1.330（`entrypoint: claude-desktop-3p`），CLI 二进制在 `%LOCALAPPDATA%\Claude-3p\claude-code\<ver>\<hash>\claude.exe`（387MB 自包含 Bun 打包，内嵌明文 JS chunk）。
+- 运行中会话注册表：`~/.claude/sessions/<pid>.json`（sessionId/cwd/name/status/messagingSocketPath/tempo/entrypoint），同目录 `<pid>.<sha256(socket)>.key` 发布鉴权 token：`{peerToken, procStartFt, pidDomain}`。
+- Desktop 会话清单（历史+运行中）：`%LOCALAPPDATA%\Claude-3p\claude-code-sessions\<profile>\<uuid>\local_*.json`（title/model/completedTurns/postTurnSummary）。
+- 历史转录：`~/.claude/projects/<cwd编码>/<cliSessionId>.jsonl`（cwd 非 ASCII 字符编为 `-`）。
+
+**管道协议（逆向自 claude.exe 内嵌 uds-messaging 模块 + 本机管道实测）**：
+- 官方机制为 Claude 会话间 peer messaging（teammates/swarm）：每会话开一个命名管道收件箱 `\\.\pipe\LOCAL\cc-msg-<32hex>`（Unix 为 `/tmp/cc-socks-<uid>/<pid>.sock`），帧 = 换行分隔 JSON。
+- 帧类型：`{"type":"auth","token":"<peerToken>"}` 必须首帧；`{"type":"user","message":{"content":"..."},"session_id":"<cliSessionId 可选>"}` 为消息帧；`type:"control"` 承载回执（`peer_message_status`: held/delivered/dropped/expired/refused、`peer_idle_notice`、`notify_when_idle`、`rename`）。
+- from 地址形如 `uds:\\.\pipe\LOCAL\cc-msg-...`；peer 回执要求发送方有可 vet 的 uds: 收件箱——外部进程无收件箱则拿不到回执，判定退化为"服务器已接受"（连接保持 = accepted）。
+- 鉴权：`authRequired = requireAuth ?? 平台默认`；Windows 上 self 判定靠 childToken（环境变量 `CLAUDE_CODE_MESSAGING_TOKEN`，会话子进程自动继承）；peer 间鉴权 token 经 sessions 目录 keyFile 发布（失败时 auth-optional 平台降级接受未鉴权消息）。3 秒内无完整首行连接被关。
+- `claude --messaging-socket-path` 可显式指定收件箱路径；`--bg/attach/agents/logs/stop/rm` 为官方后台会话管理。
+
+**接入实现（纯增量）**：
+- 新增 `native/native-claude.py`：会话发现（`--list`，扫 sessions/*.json + .key 匹配）+ 管道投递（auth→user 帧→探活判定 sent/failed，结构化无嗅探）。
+- `hcb.py`：`_resolve_platform` 加 claude 分支（sessionId/pid/name 精确匹配，agy→claude→codex 顺序）；`do_send` 加 claude 模式与 `--claude` 兼容旗标；`do_list` 摘要加 `claude` 行。
+- Skill 生效版描述加入 Claude；四命令用法不变。
+
+**验证记录**：
+1. 零额度：`--list` 发现运行中会话 ✅；`_resolve_platform` sessionId/pid→claude、未知→None ✅；auth 帧格式实测（正确 token 连接保持，裸 token 被拒=authRequired=true 且格式判定成立）✅。
+2. 真实投递（1 轮低 effort）：`hcb send 6163ce2f-... "…收到请只回复两个字：收到"` → `status=sent` → 转录尾部出现 assistant"收到"（09:50，mtime 佐证）→ **端到端全通**。
+
+**边界与未知**：
+- 管道通道仅对"运行中"会话有效（sessions/*.json 有注册且 keyFile 存在）；已关闭会话走转录恢复（未实现，需求出现再做）。
+- 外部进程无回执（from 不可 vet），`sent` 语义 = 服务器已接受进处理队列；排队/拒绝等细粒度状态拿不到。
+- Claude Desktop 纯聊天（非 Code tab）会话不经此机制——聊天版无本地收件箱。
+- `hcb inbox/reply`（ACC）不覆盖 Claude：Claude 侧收信需会话自身管道双向（外部可监听 user 帧以外的回执帧，未实现）。
+
+## 一、开源组件复用清单（全部已在本机安装验证）
+
+| 组件 | 版本 | 许可证 | 角色 | 来源 |
+|---|---|---|---|---|
+| agents-can-communicate (ACC) | 0.16.0 | MIT | 跨 Harness 实时双向消息总线：文件持久化 store + MCP 工具面（11 个 acc_* 工具）+ Codex 原生投递 | github.com/automatis-tools/agents-can-communicate |
+| sessionFlow (voyager) | 1.6.1 | MIT | 全平台会话发现/历史索引/状态查询/上下文交接（MCP + CLI） | github.com/HarryHeYu/sessionFlow |
+| codex-sendmessage | 0.2.1 | MIT | Codex 同 daemon 跨会话消息（threadId 寻址、运行中 turn 排队注入、receive_peer_message 信封） | github.com/fezdk/codex-sendmessage |
+| zcode-mcp | 0.1.0 | MIT | ZCode 会话控制面（new/send/wait/output/status/stop/set_model 等 18 工具） | github.com/Six6stRINgs/zcode-mcp |
+| dsh-bridge | 0.1.0-rc.17 | MIT | DSH 进程内会话互发插件（session_list/session_send/session_messages，可唤醒冷会话） | github.com/baixianger/dsh-bridge |
+
+**评估后弃用**（与原因）：
+- agent-intercom-codex：AGPL-3.0 传染性 + 2026-09 停更，功能与 ACC 重叠
+- cross-agent_mcp：明确不支持 Windows（bash shim + SIGUSR1）
+- mcp-agent-switchboard：PolyForm Noncommercial 禁止商用 + 2 万行单体
+- agent-bridge：Apache2+Commons Clause，跨机器 SSH 定位，同机场景过重
+- agent-client-protocol / openclaw/acpx：ACP 规范与通用驱动，保留作后续扩展（acpx 已验证能统一驱动 Codex/Antigravity/DSH/OpenCode，Windows 支持最好）
+
+## 二、本机通道盘点（实测确认）
+
+| Harness | CLI 位置 | MCP 配置通道 | 已完成接线 |
+|---|---|---|---|
+| Codex | `C:\Users\<you>\AppData\Local\OpenAI\Codex\bin\<hash>\codex.exe`（0.167.0-alpha.4.1；shim 在 `C:\Users\<you>\bin\codex.cmd`） | `~/.codex/config.toml` `[mcp_servers.*]` | ACC MCP×2（participant=codex **+ codex-2 双身份**）+ codex_sessions MCP + ACC 插件/实时投递授权 |
+| WorkBuddy | 本会话（CLI 直用 acc 命令） | `~/.workbuddy/mcp.json` | acc-bridge 已写入（participant=workbuddy，npm wrapper `acc-mcp.cmd` 已确认存在有效）；**需在连接器管理页 Trust 后新会话生效** |
+| OpenCode | `...\ai.opencode.desktop\resources\opencode-cli.exe`（v2.2.0） | `~/.config/opencode/opencode.json` `mcp` | acc-bridge 已写入（participant=opencode），实测生效 |
+| ZCode | `...\Programs\ZCode\resources\glm\zcode.cjs`（0.18.0，需 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指向 `resources\config\provider\zcode-builtin.json`） | `~/.zcode/cli/config.json` `mcp.servers` | acc-bridge 已写入（participant=zcode）；zcode-mcp 独立控制面可用；**turn 执行被账号余额阻塞** |
+| DSH | `D:\software\DeepSeek\resources\runtime\cli\bin\dsh.cmd`（0.2.2-rc.1） | `~/.dsh/profiles/<profile>/cordis.patch.yml` `dsh-mcp-client` 插入项 | dsh-bridge 插件已装（web profile）+ acc-bridge MCP（wrapper `C:\Users\<you>\bin\acc-mcp-dsh.cmd`，已在 cordis.patch.yml 确认挂载）；web harness 运行中 |
+| Antigravity | `C:\Users\<you>\AppData\Local\magpie-agy-cli\agy.exe`（1.5.17） | `~/.gemini/config/mcp_config.json`（Gemini CLI 格式，**双身份 acc-bridge + acc-bridge-2**）+ hooks.json | ✅ CLI 会话实测双向；桌面 relay/hooks 已装（`~/.gemini/config/acc/` 三个执行体齐全），桌面会话身份已出现在 ACC store（harness=antigravity） |
+
+**桥接工作区**：`C:\Users\<you>\.acc-bridge`（`acc.workspace.json`：workspace_3CLM1C3Q7d_oYWCjwdk7tg）。所有 Harness 的 acc MCP 都指向它。**ACC 全局存储/运行时**：`C:\Users\<you>\AppData\Local\acc\`（workspaces\<id>\state\ 存消息，runtime\ 存代次与租约）——WSL 侧共享 store 的关键即把 `ACC_DATA_HOME` 指到这个目录（见附录）。
+
+**Codex app-server daemon（Codex 跨会话通道）**：`codex app-server --listen ws://127.0.0.1:4599`（后台任务运行中；`codex_sessions` MCP 环境变量 `CODEX_SENDMESSAGE_URL=ws://127.0.0.1:4599`）。
+
+**DSH web harness**：`dsh web --port 4789` 运行中，访问 `http://127.0.0.1:4789/?token=<redacted>`。
+
+## 三、实测通信能力矩阵（第二轮更新）
+
+| 能力 | Codex | WorkBuddy | OpenCode | ZCode | DSH | Antigravity |
+|---|---|---|---|---|---|---|
+| 节点发现/身份（acc status/roster） | ✅ 双身份（codex+codex-2） | ✅（CLI 等价）⚙️ 原生 MCP 待 Trust | ✅（run 会话注册） | ⚙️ 配置就绪（账号余额阻塞 turn） | ⚙️ 配置就绪（待浏览器会话） | ✅ CLI 双身份 + 桌面原生身份在册 |
+| 跨 Harness 双向（ACC） | ✅ ↔WorkBuddy完整往返 ✅↔Antigravity完整往返 | ✅ ↔Codex/Antigravity/OpenCode | ✅ → 收发+回复 | 🟡 通道配好，turn 被账号阻塞 | ⚙️ 配置就绪 | ✅ ↔WorkBuddy ✅↔Codex 完整往返 |
+| 同 Harness 跨会话独立寻址 | ✅ codex↔codex-2 双身份闭环（store 双向记录）+ daemon threadId ping/pong | ✅ 多 CLI attach 会话各自 inbox | 同左 | ✅ 按 session_id 独立寻址 | ✅ dsh-bridge 按 id/标题 | ✅ antigravity↔antigravity-2 双 session 互发无歧义 |
+| 指定会话发送 | ✅ threadId/唯一名/participant | ✅ participant | ✅ | ✅ session_id | ✅ id/标题 | ✅ participant（多身份区分） |
+| 会话状态查询 | ✅ thread/list + acc_status | ✅ acc_status | ✅ session list | ✅ zcode_session_list/status | ✅ live/waking/archived/offline | ✅ acc_status（含 presence online/stale） |
+| 历史读取 | ✅ voyager 626 会话 + thread/turns/list | ✅ conversation_search（voyager 适配器布局不匹配³） | ✅ voyager | ✅ voyager 127 会话 + zcode_session_read | ✅ voyager 17 会话 | ✅ voyager 3 会话 + agy --conversation resume |
+| 唤醒冷会话 | ✅ thread/resume + send auto | ✅ 新会话继续（-s） | ✅ run -s | ✅（resume 后投递） | ✅ dsh-bridge 唤醒 | ✅ agy --conversation <id>（实测恢复同一 ACC participant session⁴） |
+| 运行中 turn 注入 | ✅ standalone toolOutput 排队 | ✅ inbox-wait 阻塞 | ✅ inbox 等待 | ⚠️ 协议互斥 -32010 需等待 idle | ✅ running 会话排队 follow-up | ✅ 离线排队（recipient_offline→上线即收）|
+| 空闲会话自动接收 | ✅（下轮 acc_inbox） | ✅ | ✅ | 🟡 账号阻塞 | ⚙️ | ✅（新 agy 会话启动即收到排队消息） |
+| Windows+WSL 互通 | ❌ 未实测（沙箱禁 wsl.exe）— 已交付一键脚本，见附录 | | | | | |
+
+¹ ACC 桌面 relay 身份（antigravity-EJ9jl7 / antigravity-4VCUvY，harness=antigravity）已在 store 注册——hooks 曾在桌面会话启动时运行过；完整桌面会话收发验证需重启桌面加载插件后人工测试。
+² Antigravity 桌面插件目录被运行中的桌面进程锁定（Access denied）；MCP 通道已等价接线。
+³ voyager 的 workbuddy 适配器探测 `~/.workbuddy-ai/projects/*/*.jsonl`，本机构建用 `~/.workbuddy-ai/sessions/*.json`，布局不匹配。
+⁴ agy 的 ACC session binding 按 `mcp:<participant>:<workspace>` 持久化——同一 participant 的后续 agy 会话（即使 resume 不同对话）恢复同一 ACC session，身份稳定。
+
+## 四、真实测试记录（关键证据）
+
+1. **WorkBuddy ↔ Codex（ACC，完整双向）**
+   - Codex exec 会话（participant=codex）调 acc_message → WorkBuddy inbox --wait 7 秒收到 `hello-from-codex-2`（message_QyRsDyRjJQbXLQnGytmoug）
+   - WorkBuddy acc reply → Codex 下一会话 acc_inbox 读取后 acc_reply `codex-got-reply`（15 字节）→ WorkBuddy inbox 确认
+   - 日志：`test-codex-4.log`、`test-codex-5.log`
+2. **WorkBuddy ↔ OpenCode（ACC，完整双向）**
+   - OpenCode headless（participant=opencode）调 acc_message → WorkBuddy 收到 `hello-from-opencode`（message_FGssUPfjmnx2oALdNPiY7g）
+   - WorkBuddy acc message → OpenCode `run -s ses_de9b61dfaffeqgSSXo5NbCYgNe` 续会话 acc_inbox(wait=60) 收到 `ping-from-workbuddy` → acc_reply `opencode-got-reply` → DONE
+   - 日志：`test-opencode-2.log`、`test-opencode-3.log`
+3. **Codex ↔ Codex 同 Harness 双会话（app-server daemon + codex-sendmessage）**
+   - daemon：`codex app-server --listen ws://127.0.0.1:4599`；两个 daemon 线程（bridge-test-a/b，均 glm-5.3-flash，danger-full-access + approvalPolicy never）
+   - A 调 send_message(target=B 的 threadId) → B 的 turn 收到 `receive_peer_message` standalone toolOutput（codex-session-message/v1 信封）
+   - B 调 send_message(target=A) → A 收到注入并输出 "Received peer reply: pong-from-b"
+   - 日志：`test-2threads-5.log`（注意：空 turn（零历史）线程不出现在 thread/list，发送前目标会话需至少一个 turn——已记入坑点）
+4. **ZCode 控制面（zcode-mcp 直连 daemon spawn）**
+   - session_list：返回真实会话（HB02/HB40/AX90ANC 项目）
+   - session_new → session_send（正确触发 -32010 互斥）→ wait/output 捕获 turn 失败原因（模型通道不可用：glm-5.3-flash-特价 无可用 channel，账号侧问题非桥问题）→ session_stop 成功
+   - 日志：`zcode-full-3.log`、`zcode-model.log`（切模型重试结果见该文件）
+5. **voyager 全平台索引**：scan --platform 分组共 806 会话（codex 626 / zcode 127 / antigravity 3 / dsh 17 / opencode 1 / workbuddy 0——见局限³）
+
+### 第二轮联调新增记录（2026-11-26 下午）
+
+6. **WorkBuddy ↔ Antigravity CLI（agy）完整双向**
+   - agy headless（`-p` + `--dangerously-skip-permissions`，participant=antigravity）调 acc_message → WorkBuddy 收到 `hello-from-agy-1`（message_4A2XW7tCq5MwVe0KUvI1Ag）
+   - WorkBuddy acc message `ping-from-workbuddy-2` → 新 agy 会话（`--conversation` resume）acc_inbox 收到 → acc_reply `agy-got-reply-2`（message_gZjdSLXqiHTVakZnGSnUnQ）→ history 全线程确认
+   - 日志：`test-agy-1.log`、`test-agy-4.log`、`hist-1.json`
+7. **Codex ↔ Antigravity 跨 Harness 完整双向**
+   - Codex exec（participant=codex）acc_message `codex-to-agy2` → antigravity-2 收到（message_TQBwQwdGK04LUnvYAZXkQw）→ acc_reply `agy2-replied-to-codex` → Codex acc_inbox(wait 90) 收到 `Re: codex-to-agy2` 并 ack，打印 DONE
+   - 日志：`test-cross-codex-agy.log`、`test-cross-agy2-reply.log`
+8. **同 Harness 双会话独立寻址（P0）**
+   - **Antigravity**：注册第二 MCP 身份 acc-bridge-2（ACC_MCP_PARTICIPANT=antigravity-2）。antigravity-2（session_wnRqfv2yX）发 `from-agy-2` → antigravity（session_DHCYdAq）收取并回 `agy-1-got-it`（message_sfZf6ODT9WEj1e7kY00f4A）。两 session 独立、无歧义
+   - **Codex**：注册 acc2 MCP（participant=codex-2）。codex-2（session_SCZj2Y0l）发 `from-codex-2`（message_PMVgLxO）→ codex（session_6_FOQnfrH）收取，回复 `codex-1-got-it`（message_aCzsUvkC，store 双向投递记录）并 ack
+   - Store 会话记录（`AppData\Local\acc\workspaces\workspace_3CLM...\state\session\`）：codex / codex-2 / antigravity / antigravity-2 / antigravity-EJ9jl7(桌面原生) / antigravity-4VCUvY(桌面原生) / opencode / workbuddy×2 全部独立在册
+   - 日志：`test-agy-dual-1.log`、`test-agy-dual-2.log`、`test-codex2-send.log`、`test-codex1-recv.log`
+9. **Antigravity 桌面原生通道状态**：relay/hooks 执行体齐全（`~/.gemini/config/acc/`：acc-hook.mjs/acc-relay.mjs/acc-cli.mjs），hooks.json 三事件（SessionStart/PreInvocation/Stop）已配置；桌面会话身份曾通过 hook 注册进 ACC store；测试消息 `desktop-inbox-test`（message_-8qMuKVyaeMLhj7t7QKLyA）已排队等桌面会话启动注入。插件本体（plugins/acc）因桌面进程锁未落地——重启 Antigravity 桌面后跑 `acc update` 补装。
+10. **ACC runtime 故障修复记录**：`acc update` 因 antigravity 插件锁失败后，后台 activation 循环反复把 `control.json` 的 phase 写回 "activating"，所有 acc 命令间歇性报 "runtime unavailable"。修复：`AppData\Local\acc\runtime\control.json` 置 `phase="ready"`、`pending=null`（校验只接受 ready/activating 两值，且 notice 必须为 null 或非空字符串）。根因链见坑点 10-12。
+
+## 五、独立会话寻址机制（P0 结论，源码依据 ACC 0.16.0）
+
+**ACC 的身份三层模型**：
+- **participant** = 身份名（`ACC_MCP_PARTICIPANT` env / `acc attach --participant`）。消息按 participant 寻址。
+- **session** = participant 的一次活跃连接。MCP 通道的 session 绑定 key 是 `mcp:<participant>:<workspaceId>`（mcp-server/src/server.mjs），持久化在 runtime binding——同 participant 的每个新会话进程都会**恢复同一个 ACC session**（身份稳定，不是每进程新身份）。
+- **generation** = session 的代次凭据（attach 返回 `session/generation` 对）。CLI 命令必须带这对凭据，旧 generation 过期后需要重新 attach。
+
+**同 Harness 多会话独立寻址的落地方式（纯配置，零开发）**：一个 Harness 若需要 N 个并发会话各自独立身份，在它的 MCP 配置里注册 N 个 acc-mcp 条目（同一命令，不同 `ACC_MCP_PARTICIPANT`），会话按所用 server 选择身份。已注册并实测：
+- Antigravity：`acc-bridge`(→antigravity) + `acc-bridge-2`(→antigravity-2)，`~/.gemini/config/mcp_config.json`
+- Codex：`acc`(→codex) + `acc2`(→codex-2)，`~/.codex/config.toml`
+- 会话内消息目标用 participant 名区分（如 `--to antigravity-2`），投递按 participant→其活跃 session，无歧义。
+
+**另一条独立寻址通道**（同 Harness 内按原生会话 ID）：codex-sendmessage 按 threadId 寻址（daemon），dsh-bridge 按 DSH session id，zcode-mcp 按 session_id——它们不依赖 participant，天然无同名歧义。
+
+## 六、Windows + WSL 安装配置说明
+
+Windows 侧已完成（本文件所有配置）。**WSL 一键验证包已交付**：`wsl/`（`wsl-setup-and-test.sh` + `acc-wsl-probe.mjs`）。
+
+**WSL 人工操作（最少步骤，二选一）**：
+1. 在 Windows 终端打开 WSL，执行：
+   ```bash
+   bash /mnt/c/<repo-path>/wsl/wsl-setup-and-test.sh
+   ```
+   脚本自动：报告网络模式（wslinfo --networking-mode：mirrored=与宿主共享 localhost / nat=需 NAT 网关）→ 选 node（优先 WSL 本地 node，缺失则回退 Windows node.exe interop，无需安装）→ 以 `ACC_DATA_HOME=/mnt/c/Users/<you>/AppData/Local` + `ACC_MCP_WORKSPACE=/mnt/c/Users/<you>/.acc-bridge` 启动 acc-mcp 加入同一工作区 → 向 workbuddy 发 `hello-from-wsl` 并等回复 90 秒。
+2. Windows 侧验证：任一已接线会话里 `acc inbox`（workbuddy 凭据见第八节），应收到 fromParticipantId=wsl-test。
+
+**关键设计（源码依据 cli/src/managed-runtime/entry.mjs managerLocation()）**：ACC 数据目录可被 `ACC_DATA_HOME` 覆盖。WSL 侧不设它时默认用 `~/.local/share/acc`——**独立 store，与 Windows 消息不互通**（workspaceId 相同也没用，消息物理上分居两个文件系统）。设 `ACC_DATA_HOME=/mnt/c/Users/<you>/AppData/Local` 后 WSL 与 Windows 共用同一 runtime/store， participant 直接互通。注意 NTFS 经 9P 的文件锁可靠性下降，低频消息场景可用；高频建议走 TCP（WSL2→Windows 宿主端口，mirrored 模式下 localhost 直达；nat 模式用 resolv.conf 里的网关 IP）。
+
+## 七、当前无法实现的功能及具体原因（第二轮更新）
+
+1. **Windows↔WSL 未真机实测**：执行环境沙箱 Program Blacklist 禁止 `wsl.exe`（安全中心可移除）。**已交付一键脚本**（见第六节），WSL 终端一条命令即可完成全部验证。
+2. **WorkBuddy 原生 MCP 会话**：acc-bridge 已写入 `~/.workbuddy/mcp.json`（npm wrapper 路径已确认有效）。新 MCP 服务器需在**连接器管理页 Trust** 且仅新会话加载。当前会话用 CLI 直连（功能等价，participant=workbuddy）——**Trust 后新开 WorkBuddy 会话即原生接入，验收标准可升级为原生**。
+3. **Antigravity 桌面插件本体**：`plugins/acc` 拷贝被运行中的桌面进程锁死（rename Access denied）。MCP 通道（mcp_config.json）与 relay/hooks（config/acc/ 三执行体 + hooks.json 三事件）已就位；桌面会话身份（antigravity-EJ9jl7，harness=antigravity）已在 store 注册，测试消息已排队。**人工步骤：完全退出 Antigravity 桌面 → `acc update` 补装插件 → 重开桌面 → 新会话应自动注入排队消息**。
+4. **Antigravity CLI 新建会话被桌面锁阻塞**：agy 与桌面共用 conversation 数据库（`~/.gemini/antigravity-cli/conversations/*.db`），桌面运行中新建会话报 "backend returned an empty conversation id"（its database was initialized by another opener）。**绕过方式（已实测有效）**：`agy --conversation <已有会话id>` resume 已有库；或关闭桌面后新建。
+5. **DSH 会话级 E2E**：dsh web harness 运行中（token 见 `dsh-web.log`），dsh-bridge 插件 + acc-bridge MCP 已挂载。remote-access HTTP API 认证方式未确认（Bearer/Cookie/query token 均 401），无法脚本建会话。**人工步骤：浏览器打开 `http://127.0.0.1:4789/?token=<redacted>` → 新建会话 → 输入"用 acc_message 工具给 workbuddy 发一条消息，subject 为 dsh-hello"→ Windows 侧 acc inbox 验证**。
+6. **ZCode turn 执行（第二轮结论）**：控制面全部打通（list/new/send/wait/output/stop/set_model/models）。指定可用模型 `zai-standard-api/GLM-5.3` 后 session_new 成功、模型选择生效，但 turn 失败：**"Insufficient balance or no resource package. Please recharge."——账号余额不足，需充值**。属 ZCode 账号问题，与桥无关；充值后运行 `zcode_p0_final.py` 即可完成收发闭环。
+7. **voyager 的 WorkBuddy 适配器**：探测布局与本机 WorkBuddy 构建不匹配（`projects/*/*.jsonl` vs `sessions/*.json`），历史读取走 conversation_search 原生通道。
+8. **运行中 turn 注入到 ZCode**：协议互斥（-32010），必须等 idle；排队注入能力仅 Codex/ACC-inbox 路径覆盖。
+
+### 用户待办（按优先级）
+
+| # | 动作 | 耗时 | 解锁能力 |
+|---|---|---|---|
+| 1 | WorkBuddy 连接器页 Trust acc-bridge，新开会话说 "list your MCP tools" | 1 分钟 | 原生 WorkBuddy 会话收发 |
+| 2 | 浏览器打开 DSH web URL，按第 5 条步骤测一发 | 3 分钟 | DSH 会话级验证 |
+| 3 | WSL 终端跑 wsl-setup-and-test.sh | 2 分钟 | Windows↔WSL 互通验证 |
+| 4 | 退出 Antigravity 桌面 → `acc update` → 重开桌面 → 新会话 | 5 分钟 | 桌面原生会话注入 + 插件补装 |
+| 5 | ZCode 充值后跑 `python zcode_p0_final.py` | 视充值 | ZCode 真实收发闭环 |
+
+## 八、快速使用（四动词入口，任意目录直接 `hcb ...`）
+
+```bash
+# 0) 全局命令（2026-11-26 起）：hcb / hcb.cmd 已装入 ~/.local/bin（PATH 内）
+#    旧调用 `python hcb.py ...`（工程目录下）仍然有效
+
+# 1) list — 发现会话（默认 = 快速模式 + 每会话一行摘要）
+hcb list                    # agy <conversationId> ... / codex <threadId> ... / claude <sessionId> ... / acc=<participant>
+hcb list --json             # 完整 JSON；--probe 加 agentapi 可达性探测（慢）
+
+# 2) send — 向指定原生会话发送（平台按 id 自动判定；默认遵循目标 Harness 自身配置）
+hcb send <conversationId或threadId或claude会话id> "消息"
+hcb send <threadId> "消息" --resume        # 显式 codex resume（触发对方模型一轮）
+#   结果 status: sent=已投递 / queued=已排队 / failed=失败(含原因) / unknown=超时未定
+#   claude 通道（Claude Desktop 内置 Code 会话，命名管道收件箱）：sent = 服务器已接受
+#   旧旗标 --agy / --codex / --codex-resume / --claude / --title / --codex-model / --bypass-sandbox 均兼容
+
+# 3) inbox — 读某身份的 ACC 收件箱（不触发对端模型；receive 为别名）
+hcb inbox [participant] [--wait 60] [--cwd <目录>]
+#   participant 可省略：按当前目录匹配会话 checkoutRoot（唯一才采用，歧义时列出候选）
+#   participant 给出时自动反查其工作区，通常无需 --cwd
+
+# 4) reply — 回复一条收到的消息（身份与工作区按 messageId 自动反查）
+hcb reply <messageId> "回复正文"           # 推荐：全自动
+hcb reply <participant> <messageId> "正文" [--cwd <工程目录>]   # 旧语法兼容
+```
+
+<details><summary>底层 CLI 等价命令（hcb.py 封装的就是它们）</summary>
+
+```bash
+# 参与者身份加入桥接工作区（CLI 方式，等价 MCP）
+cd C:\Users\<you>\.acc-bridge
+acc attach --participant <你的名字>       # 返回 session/generation，后续命令带上
+acc status                                # 谁在线
+acc message --to <对端> --subject "..." --body "..." --session <sid> --generation <gen>
+acc inbox  --session <sid> --generation <gen> --wait 60   # 阻塞收信
+acc reply  --message <msgId> --body "..." --session <sid> --generation <gen>
+acc sync   --session <sid> --generation <gen> --scope history   # 全量消息历史（最新在前）
+
+# Antigravity CLI 会话（headless）
+agy --dangerously-skip-permissions -p "..."           # 新会话（桌面运行时可能被锁，见坑点 11）
+agy --conversation <会话id> --dangerously-skip-permissions -p "..."   # resume 已有会话（稳定）
+
+# Codex 跨会话（daemon 需在运行）
+codex-sendmessage --url ws://127.0.0.1:4599 sessions
+codex-sendmessage --url ws://127.0.0.1:4599 send <threadId或唯一名> "消息"
+
+# ZCode 控制（充值后）
+python zcode_p0_final.py     # P0 收发闭环
+
+# 会话发现/历史
+voyager list --platform codex
+voyager search "关键词"
+voyager handoff <session_id> --target codex   # 生成上下文交接包
+```
+</details>
+
+## 九、文件索引
+
+**日常通信必需（四动词链路）**：
+- `hcb.py` — 四动词入口（list/send/receive/reply），attach 与凭据封装，**推荐入口**
+- `native/native-sessions.py` / `native/native-send.py` — 发现/发送底层实现
+- `skill/SKILL.min.md` — **极简 Communication Skill（AB 实测定案的生效版）**，用户级安装于 `~/.workbuddy/skills/hcb-communication/SKILL.md`
+
+**对照与按需组件（日常通信不依赖，保留备用）**：
+- `skill/SKILL.md` — 完整版 Skill（AB 对照保留；含场景归属表/结果语义详解/原生限制，供深度查阅）
+- `abtest/` — Skill 必要性三条件对照验证的 prompt 与运行日志（a/b/c 条件隔离实测）
+- `archive/tests-superseded/` — 被取代的早期测试脚本（zcode_probe / zcode_model_test / zcode_full_test）
+- `archive/research/` — 11 个候选开源项目完整克隆（源码审查参考资料，未删除；未纳入公开仓库）
+- `zcode_p0_final.py` — ZCode P0 收发测试（充值后运行；依赖 archive/research/zcode-mcp）
+- `test_2threads.py` — Codex 双线程互发测试（可复用为 adapter 范式）
+- `wsl/acc-wsl-probe.mjs` + `wsl/wsl-setup-and-test.sh` — WSL 一键验证包
+- `test-*.log`、`zcode-*.log` — 原始测试日志
+- `hist-1.json` / `inbox-*.json` / `attach-2.json` — 消息历史与投递证据快照
+- `shots/` — 原生窗口截图（PrintWindow 捕获）
+- `appserver-daemon.log` — Codex daemon 运行日志
+- `dsh-web.log` — DSH web harness 启动日志（含访问 token）
+
+## 十、已知坑点（实测得出）
+
+1. `codex exec` 后台运行必须 `< /dev/null`，否则挂在 "Reading additional input from stdin"。
+2. Codex 默认模型 `gpt-6-luna` 走 OpenAI 直连会 401；本机经 magpie 网关认证，需 `-m auto/glm-5.3-flash` 等 magpie 模型。
+3. daemon 线程需 `sandbox: "danger-full-access"`（字符串枚举，非对象）+ `approvalPolicy: "never"`，否则 MCP 工具调用等待审批失败。
+4. 零 turn 的空线程不出现在 thread/list，不能作为 send 目标——先给目标会话跑一个 turn。
+5. `codex-sendmessage --url` 是全局参数，必须放在子命令前。
+6. ACC MCP 工具面完整（11 工具），小模型可能误判"工具不存在"；提示词中显式列出工具名可解。
+7. ACC 的 reply/inbox 等命令必须带 `--session/--generation`（attach 时返回的那对），不许复用对端身份。
+8. ZCode CLI 需要 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=C:\...\ZCode\resources\config\provider\zcode-builtin.json`（桌面版打包布局与 CLI 预期不一致）。
+9. zcode-mcp 工具参数为 snake_case（`session_id`/`timeout_sec`），同协议字段（`sessionId`）不同。
+10. **agy 参数顺序**：`-p` 会吞掉紧随其后的 flag——把 `-p "prompt"` 放在命令末尾，或用 `-p="prompt"`。
+11. **agy 与桌面共用会话数据库**：桌面运行中 `agy -p` 新建会话报 "backend returned an empty conversation id"（trajectory db "initialized by another opener"）。绕过：`agy --conversation <已有id>` resume（实测有效）；会话库 WAL/-shm 残留会让 resume 报 "conversation ...-shm not found"，换一个会话库即可。
+12. **ACC control.json 手改需谨慎**：`phase` 合法值只有 `ready`/`activating`；`notice` 必须是 null 或非空字符串（空串直接校验失败）；`pending` 非空时每次 acc 调用都会重走 activation（重装全部 adapter，被锁的 adapter 会让 phase 反复回 activating）。修复卡死：置 `phase="ready"` + `pending=null`。
+13. **acc-mcp 身份来自 launch config**：同 participant 的多个会话进程共享同一 ACC session（binding 持久化）。同 Harness 并发多会话需各自独立身份时，注册多个 MCP 条目用不同 `ACC_MCP_PARTICIPANT`（见第五节）。
+14. **Codex 反循环保护**：小模型面对多 MCP server 同名工具时可能死循环调同一工具（8 次即被强制停轮）。提示词要明确"using ONLY server X"并给出具体动作序列。
+15. **WorkBuddy 沙箱内跑 acc**：`AppData\Local\acc\` 的锁/租约写入偶尔被沙箱拦截（admission.mjs 的 DENIED 判定），表现为间歇 "runtime unavailable"；必要时换非沙箱路径执行或重试。
+16. **Antigravity CSRF token 在 hub 文件**（Windows 2.35.2）：`~/.gemini/antigravity/daemon/hub_<httpPort>.json` 含 pid/httpsPort/httpPort/csrfToken；桌面重启后端口与 token 变化，工具按 mtime 取最新即可。
+17. **agentapi 同项目限制仅约束 agy 会话内发起的发送**：跨项目 PermissionDenied 由 LS 对调用方会话上下文判定 source project；外部 CLI 注入（`hcb.py send --agy` + env 指定目标）不带 agy 会话上下文，实测跨目录注入成功（20:53）。
+18. **Codex 线程独占**：桌面 App 打开的线程拒绝外部 exec resume（thread-store conflict）；rollout 文件允许多读，写入归活跃持有者。
+19. **ACC hook 是桌面会话的回信通道**：PreInvocation/Stop hook 会把收件箱排队消息以 `acc-peer-message` 注入下一轮上下文（EPHEMERAL_MESSAGE），Stop hook 甚至能"阻断终止"注入消息（transcript step 656）——桌面 agent 无需 MCP 也能收信。
+20. **desktop agent 回信用 hcb.py 两步**：给桌面 agent 的回信指令写 `python hcb.py receive <它的participant> --cwd <工程目录>` 拿 messageId，再 `python hcb.py reply <participant> <messageId> "正文" --cwd <工程目录>`；不要让它做 acc attach 凭据解析（hcb.py 已封装），也不要假设它有 acc MCP 工具。
+21. **最小化窗口截图**：EnumWindows 对最小化窗口返回小尺寸 rect，需按 IsIconic 分支处理；PrintWindow+PW_RENDERFULLCONTENT 可离屏截 Electron 窗口（沙箱禁 Add-Type 时用 python ctypes）。
+22. **窗口标题匹配是版本脆弱点**：native-sessions.py 用"会话标题包含于窗口标题"判定活动会话——这是 Antigravity UI 行为假设。`app_storage.json` 的 layout 条目证明单窗口可挂多会话而标题只显示其一；相似标题会误配；UI 改版会静默失效。升级 Antigravity 后如发现 activeInWindow 全为 null，优先怀疑此判定。
+23. **acc inbox 输出混排**：JSON 后跟一行人类可读文本（如 `no new message after 2s`），整段 `json.loads` 会报 Extra data；用 `json.JSONDecoder().raw_decode` 取首个 JSON 值（hcb.py 已内置）。
+24. **codex exec resume 的 trust check**：不带沙箱绕过时，在非信任目录执行会报 `Not inside a trusted directory`——resume 命令默认加 `--skip-git-repo-check`（仅跳过目录信任检查，不涉及审批/沙箱）。
+25. **agentapi 回执有两层形状**：`{"response":{"sendMessage":{"recipientId":...}}}` 或顶层 `{"sendMessage":...}`，判定需兼容两者（native-send.py 已内置）。
+26. **codex-sendmessage CLI 层错误退出码为 0**：如目标不存在时输出 `codex-sendmessage: No root Codex session matches ...` 但 RC=0——**不能靠退出码判定成功**。用 `send --json` 解析结构化 `delivery` 字段（`queued_on_active_turn`/`started_turn`，源码 service.py Delivery 数据类）；JSON 解析不出即 failed/unknown，不做字符串嗅探。
+27. **同一 participant 在 ACC 有多条会话记录且 checkoutRoot 可能为 null**：state/ 与 ephemeral/ 各存一份，重新 attach 又新增；ACC hook 注册的身份（如 workbuddy）checkoutRoot 全为 null，且其 workspace 的派生 cwd 无法从外部复现（在别处 attach 会派生出全新 workspace，读到假空收件箱）。hcb 反查规则：优先取带 checkoutRoot 的最新记录，其次用同 workspace 内其他记录的 checkoutRoot 兜底，都无则回退当前目录（attach 派生不匹配时 acc 会明确报错）。**推论：外部 cwd 的 attach 派生 ≠ hook 会话的 workspace，不要假设能复现。**

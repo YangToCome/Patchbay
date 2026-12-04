@@ -1,0 +1,33 @@
+# ---- 本机运行产物（不属于工具本体，一律不入库）----
+*.log
+__pycache__/
+*.py[cod]
+
+# 实测过程中落盘的消息/证据快照（含真实会话 ID 与投递凭据）
+.inbox.txt
+.att.txt
+inbox-*.json
+hist-*.json
+attach-*.json
+*-snapshot.json
+native/*.json
+
+# 研究用第三方仓库克隆（128MB，各自许可）、被取代的测试脚本、原生窗口截图
+archive/
+abtest/
+shots/
+agy-proj2/
+
+# 一次性验证脚本：路径写死在本机，且依赖未入库的 archive/research 克隆
+test_2threads.py
+zcode_p0_final.py
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 凭据
+.env
+*.token

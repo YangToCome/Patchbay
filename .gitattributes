@@ -1,0 +1,6 @@
+# Normalize line endings: source stays LF in the repo, checked out with the platform default.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.zip binary

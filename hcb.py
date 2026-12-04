@@ -1,0 +1,501 @@
+# -*- coding: utf-8 -*-
+"""
+hcb.py -- HCB 通信入口：list / send / inbox / reply
+
+设计原则: 全局命令（任意目录可调）、目标自动定位（不猜：只读权威数据源判定）、
+机械操作（attach/凭据/参数）全部封装，模型只需目标与消息。
+
+用法:
+  hcb list
+      每会话一行摘要（Antigravity 会话 + Codex 线程 + Claude 运行会话 + ACC 身份绑定）
+  hcb list --json     完整 JSON
+  hcb list --probe    加 agentapi 逐会话可达性探测（较慢）
+
+  hcb send <id> "消息"
+      向指定会话投递；平台按 id 自动判定
+      （agy 库 -> claude 运行会话注册表 -> codex rollout 文件），
+      判定只读权威数据源，不做猜测。
+  hcb send <id> "消息" --resume
+      显式恢复 codex 线程并跑一轮（触发对方模型；与普通投递分离）
+  旧参数仍兼容: --agy <id> / --codex <id> / --codex-resume <id> / --claude <id>
+  claude 通道: Claude Desktop 内置 Code 会话的命名管道收件箱
+  （协议与实现见 native/native-claude.py 头注释）。
+
+  hcb inbox [participant] [--wait N] [--cwd DIR]
+      读该身份的 ACC 收件箱（不触发对端）。
+      省略 participant 时按当前目录匹配会话 checkoutRoot（唯一才采用，
+      否则列出候选）。participant 给出时自动反查其工作区，通常无需 --cwd。
+
+  hcb reply <messageId> "回复正文"
+      以该消息收件人身份回复。messageId 在本地 ACC 事件中反查所属工作区
+      与收件人身份（确定性，无猜测）。旧语法
+      `reply <participant> <messageId> "正文"` 仍兼容。
+
+结果 JSON 顶层: {ok, action, status, ...}
+  status: sent / queued / received / failed / unknown（语义见 native-send.py）
+"""
+import argparse, glob, json, os, re, shutil, sqlite3, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOME = os.path.expanduser("~")
+ACC_WORKSPACES = os.path.join(HOME, "AppData", "Local", "acc", "workspaces")
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _acc_exe():
+    """acc CLI 路径：PATH 探测优先，回退 node versions 下最新 acc.cmd。"""
+    exe = shutil.which("acc")
+    if exe:
+        return exe
+    cands = glob.glob(os.path.join(HOME, ".workbuddy", "binaries", "node",
+                                   "versions", "*", "acc.cmd"))
+    return max(cands, key=os.path.getmtime) if cands else "acc"
+
+
+ACC_EXE = _acc_exe()
+
+
+def out(action, status, ok=None, **extra):
+    print(json.dumps({"ok": (status in ("sent", "queued", "received"))
+                      if ok is None else ok,
+                      "action": action, "status": status, **extra},
+                     ensure_ascii=False))
+    return status
+
+
+def _acc(args, cwd=None, timeout=60):
+    return subprocess.run([ACC_EXE] + args, cwd=cwd, capture_output=True,
+                          timeout=timeout, creationflags=CREATE_NO_WINDOW)
+
+
+def _attach(participant, cwd):
+    """attach 并解析凭据。返回 ((session, generation), None) 或 (None, 错误)。"""
+    p = _acc(["attach", "--participant", participant], cwd=cwd)
+    text = p.stdout.decode("utf-8", errors="replace")
+    if p.returncode != 0:
+        return None, ("attach failed: " + (text.strip()
+                      or p.stderr.decode("utf-8", errors="replace").strip())[:300])
+    s = re.search(r"session_[A-Za-z0-9_-]+", text)
+    g = re.search(r"generation_[A-Za-z0-9_-]+", text)
+    if not (s and g):
+        return None, f"attach output missing credentials: {text.strip()[:300]}"
+    return (s.group(0), g.group(0)), None
+
+
+# ---------------------------------------------------------------- 会话记录扫描
+
+def _norm(p):
+    p = os.path.normcase(os.path.normpath(p))
+    return p.replace("/", "\\")
+
+
+def scan_acc_sessions():
+    """全部 ACC 会话记录 -> [{participant, workspaceId, checkoutRoot, harness,
+    state, mtime}]。state/ 嵌套 record 与 ephemeral/ 平铺两种格式都解析。"""
+    recs = []
+    for wsdir in glob.glob(os.path.join(ACC_WORKSPACES, "workspace_*")):
+        wsid = os.path.basename(wsdir)
+        for sub in ("state", "ephemeral"):
+            for f in glob.glob(os.path.join(wsdir, sub, "session", "*.json")):
+                try:
+                    d = json.load(open(f, encoding="utf-8"))
+                except Exception:
+                    continue
+                if isinstance(d.get("record"), dict):
+                    d = d["record"]
+                pid = d.get("participantId")
+                if not pid:
+                    continue
+                recs.append({"participant": pid, "workspaceId": wsid,
+                             "checkoutRoot": d.get("checkoutRoot"),
+                             "harness": d.get("harness"), "state": d.get("state"),
+                             "mtime": os.path.getmtime(f)})
+    return recs
+
+
+def _attach_cwd(participant=None, workspace_id=None):
+    """attach 所需 cwd：ACC 按 cwd 哈希派生 workspace，故必须用与目标
+    workspace 一致的目录。解析链（确定性）：
+    1) 目标 workspace 内任一会话记录的 checkoutRoot（消息反查场景）
+    2) participant 自身记录的 checkoutRoot（inbox 场景）
+    3) 回退当前目录（派生不匹配时 acc 会报错，detail 可见，不猜）
+    """
+    recs = scan_acc_sessions()
+    if workspace_id:
+        same = [r for r in recs if r["workspaceId"] == workspace_id]
+        pool = [r for r in same if r["checkoutRoot"]]
+        if pool:
+            return max(pool, key=lambda r: r["mtime"])["checkoutRoot"]
+        return os.getcwd()
+    if participant:
+        own = [r for r in recs if r["participant"] == participant]
+        pool = [r for r in own if r["checkoutRoot"]]
+        if pool:
+            return max(pool, key=lambda r: r["mtime"])["checkoutRoot"]
+        if own:  # 自身无 root -> 同 workspace 其他会话兜底
+            wid = max(own, key=lambda r: r["mtime"])["workspaceId"]
+            peer = [r for r in recs
+                    if r["workspaceId"] == wid and r["checkoutRoot"]]
+            if peer:
+                return max(peer, key=lambda r: r["mtime"])["checkoutRoot"]
+    return os.getcwd()
+
+
+def _resolve_own_participant(cwd):
+    """按 cwd 匹配 open 会话的 checkoutRoot。唯一 -> participant；否则 None。"""
+    cwd_n = _norm(cwd)
+    cand = []
+    for r in scan_acc_sessions():
+        if r["state"] != "open" or not r["checkoutRoot"]:
+            continue
+        root_n = _norm(r["checkoutRoot"])
+        if cwd_n == root_n or cwd_n.startswith(root_n + "\\"):
+            cand.append(r)
+    uniq = {r["participant"]: r for r in cand}
+    return list(uniq.values()) if len(uniq) == 1 else None
+
+
+def _lookup_message(message_id):
+    """在本地 ACC 事件中反查 messageId -> {workspaceId, recipients} 或 None。
+    只匹配 type=message.recorded 的结构化字段，不做输出嗅探。"""
+    for wsdir in glob.glob(os.path.join(ACC_WORKSPACES, "workspace_*")):
+        for ev in glob.glob(os.path.join(wsdir, "events", "*.json")):
+            try:
+                d = json.load(open(ev, encoding="utf-8"))
+            except Exception:
+                continue
+            if (d.get("type") == "message.recorded"
+                    and (d.get("payload") or {}).get("messageId") == message_id):
+                return {"workspaceId": os.path.basename(wsdir),
+                        "recipients": (d.get("payload") or {}
+                                       ).get("recipientParticipantIds") or []}
+    return None
+
+
+# ---------------------------------------------------------------- 四动词
+
+def do_list(args):
+    cmd = [sys.executable, os.path.join(HERE, "native", "native-sessions.py")]
+    if not (args.probe or args.json):
+        cmd.append("--fast")  # 默认快速模式；--probe/--json 才做逐会话探测
+    if args.json_out:
+        cmd += ["--json-out", args.json_out]
+    p = subprocess.run(cmd, capture_output=True, timeout=240,
+                       creationflags=CREATE_NO_WINDOW)
+    text = p.stdout.decode("utf-8", errors="replace")
+    if not args.json:
+        try:
+            d = json.loads(text)
+            lines = []
+            for s in d["antigravity"]["sessions"]:
+                if s.get("_error") or not s.get("conversationId"):
+                    continue
+                lines.append("agy     %s  %s  status=%s active=%s acc=%s" % (
+                    s["conversationId"], str(s.get("title") or "")[:38],
+                    str(s.get("status") or "").replace("CASCADE_RUN_STATUS_", ""),
+                    bool(s.get("activeInWindow")),
+                    (s.get("acc") or {}).get("participant")))
+            for t in d["codex"]["sessions"][:15]:
+                lines.append("codex   %s  %s  cwd=%s last=%s acc=%s" % (
+                    t["threadId"], str(t.get("title") or "")[:38],
+                    str(t.get("cwd") or "")[:46],
+                    str(t.get("lastActivity") or "")[:19],
+                    (t.get("acc") or {}).get("participant")))
+            try:
+                for c in _load_native_claude().find_sessions()[:10]:
+                    lines.append("claude  %s  %s  cwd=%s status=%s" % (
+                        c.get("sessionId") or c["pid"],
+                        str(c.get("name") or "")[:38],
+                        str(c.get("cwd") or "")[:46],
+                        str(c.get("status") or "")))
+            except Exception:
+                pass
+            print("\n".join(lines) if lines else "(no sessions)")
+            return 0
+        except Exception:
+            pass
+    print(text)
+    return 0 if p.returncode == 0 else 2
+
+
+def _load_native_claude():
+    """加载 native-claude.py 模块（连字符目录名不能直接 import）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "native_claude", os.path.join(HERE, "native", "native-claude.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _resolve_platform(tid):
+    """id -> 'agy' | 'claude' | 'codex' | None。只读三个权威数据源：
+    agy 会话库 conversation_summaries.db、claude 运行会话注册表
+    ~/.claude/sessions/*.json（sessionId/pid 精确匹配）、codex rollout 文件名。"""
+    db = os.path.join(HOME, ".gemini", "antigravity", "conversation_summaries.db")
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        hit = con.execute(
+            "SELECT 1 FROM conversation_summaries WHERE conversation_id=? LIMIT 1",
+            (tid,)).fetchone()
+        con.close()
+        if hit:
+            return "agy"
+    except Exception:
+        pass
+    sys.path.insert(0, os.path.join(HERE, "native"))
+    try:
+        nc = _load_native_claude()
+        if nc._resolve(tid):
+            return "claude"
+    except Exception:
+        pass
+    sess = os.path.join(HOME, ".codex", "sessions")
+    if os.path.isdir(sess):
+        for dirpath, _dirs, names in os.walk(sess):
+            for n in names:
+                if n.endswith(".jsonl") and tid in n:
+                    return "codex"
+    return None
+
+
+def do_send(args):
+    tid = args.agy or args.codex or args.codex_resume or args.claude or args.target
+    if not tid:
+        print(json.dumps({"ok": False, "action": "send", "status": "failed",
+                          "detail": "missing target id; run 'hcb list' first"},
+                         ensure_ascii=False))
+        return 2
+    if args.agy:
+        mode = "agy"
+    elif args.codex:
+        mode = "codex"
+    elif args.codex_resume:
+        mode = "codex-resume"
+    elif args.claude:
+        mode = "claude"
+    elif args.resume:
+        if _resolve_platform(tid) == "agy":
+            print(json.dumps({"ok": False, "action": "send", "status": "failed",
+                              "detail": "--resume only applies to codex threads"},
+                             ensure_ascii=False))
+            return 2
+        mode = "codex-resume"
+    else:
+        plat = _resolve_platform(tid)
+        if plat is None:
+            print(json.dumps({"ok": False, "action": "send", "status": "failed",
+                              "target": tid,
+                              "detail": "unknown id; run 'hcb list' to get a "
+                                        "valid conversationId / threadId"},
+                             ensure_ascii=False))
+            return 2
+        mode = plat
+    if mode == "claude":
+        cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py"),
+               tid, args.message]
+        p = subprocess.run(cmd, capture_output=True, timeout=120,
+                           creationflags=CREATE_NO_WINDOW)
+        print(p.stdout.decode("utf-8", errors="replace").strip())
+        err = p.stderr.decode("utf-8", errors="replace").strip()
+        if err:
+            print(err, file=sys.stderr)
+        return p.returncode
+    cmd = [sys.executable, os.path.join(HERE, "native", "native-send.py")]
+    cmd += ["--agy" if mode == "agy" else
+            ("--codex-resume" if mode == "codex-resume" else "--codex"), tid]
+    cmd += ["--title", args.title]
+    if args.codex_model:
+        cmd += ["--codex-model", args.codex_model]
+    if args.bypass_sandbox:
+        cmd += ["--bypass-sandbox"]
+    cmd.append(args.message)
+    p = subprocess.run(cmd, capture_output=True, timeout=330,
+                       creationflags=CREATE_NO_WINDOW)
+    print(p.stdout.decode("utf-8", errors="replace").strip())
+    err = p.stderr.decode("utf-8", errors="replace").strip()
+    if err:
+        print(err, file=sys.stderr)
+    return p.returncode
+
+
+def _inbox_candidates(cwd):
+    """列出 open 且带 checkoutRoot 的全部会话身份（供歧义时报错输出）。"""
+    uniq = {}
+    for r in scan_acc_sessions():
+        if r["state"] == "open":
+            uniq[r["participant"]] = r
+    return [uniq[k] for k in sorted(uniq)]
+
+
+def do_receive(participant, wait, cwd):
+    if participant is None:
+        cwd = cwd or os.getcwd()
+        single = _resolve_own_participant(cwd)
+        if single:
+            participant = single[0]["participant"]
+        else:
+            lines = ["no unique ACC identity for cwd %s; pass a participant "
+                     "from 'hcb list'. open candidates:" % cwd]
+            for r in _inbox_candidates(cwd):
+                lines.append("  %-24s harness=%-12s root=%s" % (
+                    r["participant"], r.get("harness") or "-",
+                    str(r.get("checkoutRoot") or "-")[:60]))
+            out("receive", "failed", ok=False,
+                detail="\n".join(lines))
+            return 2
+    if cwd is None:
+        # participant -> 工作区反查（会话记录的 checkoutRoot），无需模型给 --cwd
+        cwd = _attach_cwd(participant=participant)
+    cred, err = _attach(participant, cwd)
+    if err:
+        out("receive", "failed", ok=False, detail=err, participant=participant)
+        return 2
+    sess, gen = cred
+    try:
+        p = _acc(["inbox", "--session", sess, "--generation", gen,
+                  "--wait", str(wait)],
+                 cwd=cwd, timeout=max(60, wait + 30))
+    except Exception as exc:
+        out("receive", "failed", ok=False, detail=f"inbox spawn failed: {exc}",
+            participant=participant)
+        return 2
+    text = p.stdout.decode("utf-8", errors="replace")
+    if p.returncode != 0:
+        out("receive", "failed", ok=False, detail=text.strip()[:400],
+            participant=participant)
+        return 2
+    msgs = []
+    parsed = None
+    # inbox 输出 = JSON + 尾部人类可读行；raw_decode 取首个完整 JSON 值
+    try:
+        parsed, _end = json.JSONDecoder().raw_decode(text)
+    except Exception:
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = None
+    if isinstance(parsed, dict) or isinstance(parsed, list):
+        items = parsed.get("items") if isinstance(parsed, dict) else parsed
+        for m in (items or []):
+            mm = m.get("message", m) if isinstance(m, dict) else {}
+            msgs.append({k: mm.get(k) for k in
+                         ("messageId", "fromParticipantId", "subject", "body",
+                          "sentAt", "bodyBytes") if mm.get(k) is not None})
+    out("receive", "received", count=len(msgs), messages=msgs,
+        participant=participant, workspace=str(cwd) if cwd else None,
+        raw=None if msgs else text.strip()[:600])
+    return 0
+
+
+def do_reply(first, second, third, cwd):
+    """新语法: reply <messageId> <body>；旧语法: reply <participant> <messageId> <body>。
+    messageId 反查 = 本地 ACC 事件中的 message.recorded（确定性）。"""
+    if first.startswith("message_"):
+        message_id, participant, body = first, None, second
+    else:
+        participant, message_id, body = first, second, third
+    if not message_id or not body:
+        out("reply", "failed", ok=False,
+            detail="usage: hcb reply <messageId> \"回复\"  |  "
+                   "reply <participant> <messageId> \"回复\"")
+        return 2
+    hit = None
+    if participant is None:
+        hit = _lookup_message(message_id)
+        if not hit:
+            out("reply", "failed", ok=False, target=message_id,
+                detail="messageId not found in local ACC events; "
+                       "pass participant explicitly")
+            return 2
+        rcpts = hit["recipients"]
+        if len(rcpts) == 1:
+            participant = rcpts[0]
+        else:
+            out("reply", "failed", ok=False, target=message_id,
+                detail="ambiguous recipients %s; pass participant explicitly"
+                       % rcpts, workspaceId=hit["workspaceId"])
+            return 2
+    if cwd is None:
+        # 优先消息所在 workspace 的 checkoutRoot（attach 派生必须与之一致）
+        cwd = _attach_cwd(participant=participant,
+                          workspace_id=(hit or {}).get("workspaceId"))
+    cred, err = _attach(participant, cwd)
+    if err:
+        out("reply", "failed", ok=False, detail=err, participant=participant)
+        return 2
+    sess, gen = cred
+    try:
+        p = _acc(["reply", "--message", message_id, "--body", body,
+                  "--session", sess, "--generation", gen],
+                 cwd=cwd)
+    except Exception as exc:
+        out("reply", "failed", ok=False, detail=f"reply spawn failed: {exc}")
+        return 2
+    text = p.stdout.decode("utf-8", errors="replace")
+    if p.returncode != 0:
+        out("reply", "failed", ok=False,
+            detail=(text.strip() or p.stderr.decode("utf-8", errors="replace").strip())[:400])
+        return 2
+    out("reply", "sent", detail=text.strip()[:400] or None,
+        participant=participant, inReplyTo=message_id)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="hcb", description="HCB 通信: list / send / inbox / reply（"
+        "目标自动定位，机械操作已封装）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_list = sub.add_parser("list", help="发现桌面窗口与会话（每行一个）")
+    p_list.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p_list.add_argument("--probe", action="store_true",
+                        help="加 agentapi 逐会话可达性探测（较慢）")
+    p_list.add_argument("--fast", action="store_true")  # 兼容旧调用，默认已 fast
+    p_list.add_argument("--summary", action="store_true")  # 兼容旧调用，默认摘要
+    p_list.add_argument("--json-out", default=None)
+
+    p_send = sub.add_parser("send", help="向指定会话投递（平台按 id 自动判定）")
+    p_send.add_argument("target", nargs="?", default=None,
+                        help="conversationId 或 threadId（来自 hcb list）")
+    g = p_send.add_mutually_exclusive_group()
+    g.add_argument("--agy", metavar="CONVERSATION_ID")
+    g.add_argument("--codex", metavar="THREAD_ID")
+    g.add_argument("--codex-resume", metavar="THREAD_ID", dest="codex_resume")
+    g.add_argument("--claude", metavar="SESSION_ID_OR_PID",
+                   help="显式走 Claude 管道通道（一般无需给出，id 自动判定）")
+    g.add_argument("--resume", action="store_true",
+                   help="对 target 显式执行 codex resume（触发对方模型一轮）")
+    p_send.add_argument("--title", default="ACC peer message")
+    p_send.add_argument("--codex-model", default=None)
+    p_send.add_argument("--bypass-sandbox", action="store_true")
+    p_send.add_argument("message")
+
+    p_recv = sub.add_parser("inbox", aliases=["receive"],
+                            help="读某身份的 ACC 收件箱（不触发对端）")
+    p_recv.add_argument("participant", nargs="?", default=None)
+    p_recv.add_argument("--wait", type=int, default=15)
+    p_recv.add_argument("--cwd", default=None)
+
+    p_reply = sub.add_parser("reply", help="回复一条已收到的消息（身份自动反查）")
+    p_reply.add_argument("first", help="messageId（新语法）或 participant（旧语法）")
+    p_reply.add_argument("second", nargs="?", default=None)
+    p_reply.add_argument("third", nargs="?", default=None)
+    p_reply.add_argument("--cwd", default=None)
+
+    args = ap.parse_args()
+    if args.cmd == "list":
+        sys.exit(do_list(args))
+    elif args.cmd == "send":
+        sys.exit(do_send(args))
+    elif args.cmd in ("inbox", "receive"):
+        sys.exit(do_receive(args.participant, args.wait, args.cwd))
+    elif args.cmd == "reply":
+        sys.exit(do_reply(args.first, args.second, args.third, args.cwd))
+
+
+if __name__ == "__main__":
+    main()
