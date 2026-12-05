@@ -136,9 +136,27 @@ native/native-sessions.py   发现：会话、线程、窗口、身份绑定
 native/native-send.py       投递：agentapi / codex daemon / codex resume
 native/native-claude.py     投递：Claude 命名管道
 skill/                      给 agent 看的 skill 文本（三个长度），让模型知道怎么调
+roles/                      两个角色提示词（用户侧 / 工程侧），用于契约驱动的协作
 wsl/                        WSL 一键验证脚本（实验性，未在真实 WSL 上验证）
 docs/JOURNAL.md             工程日志：每一轮的实测、每一次失败、每一条坑
 ```
+
+## 角色：认知层
+
+传输层只负责把消息送对地方，"该发什么"仍要有人决定。`roles/` 里随仓库带两个角色提示词：
+
+| 角色 | 立场 | 职责 |
+|---|---|---|
+| `huanguan`（宦官） | 用户侧 | 意图考古、反谄媚质询、逻辑排雷 —— 把模糊想法淬炼成白纸黑字的需求契约 |
+| `shouxiang`（首相） | 工程侧 | 实证优先的可行性裁决、事前验尸、建设性否决、最小落地路径 |
+
+它们是**与后端解耦的提示词，不属于传输层**。每个角色只声明两个抽象动作 `channel_send` /
+`channel_read`，部署时再绑定到实际存在的通道：agentchattr 的频道、ACC 的 `acc message` /
+`acc inbox`，或者 `hcb send` / `hcb inbox`。角色文本里不写死任何一种。
+
+两边共用同一套铁律，防止任何一方单方面漂移：每条消息必须以状态标签开头（`[DRAFT]` /
+`[CHALLENGE]` / `[EVIDENCE]` / `[LOCKED]` / `[ESCALATE]`），后续回合只做增量同步，同一议题拉扯三轮
+仍不收敛就停火，把选项的收益与代价列清后交给人类拍板。
 
 ## 致谢
 

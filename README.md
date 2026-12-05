@@ -146,9 +146,30 @@ native/native-sessions.py   discovery: conversations, threads, sessions, windows
 native/native-send.py       delivery: agentapi / codex daemon / codex resume
 native/native-claude.py     delivery: Claude named pipe
 skill/                  agent-facing skill text (three sizes) so a model knows how to call it
+roles/                  two role prompts (user side / engineering side) for contract-driven work
 wsl/                    one-shot WSL verification scripts (experimental, unverified on real WSL)
 docs/JOURNAL.md         the engineering log: every round, every measurement, every dead end
 ```
+
+## Roles: the cognitive layer
+
+The wire only carries messages. Someone still has to decide *what* to send. Two role prompts ship
+alongside it in `roles/`:
+
+| Role | Side | Job |
+|---|---|---|
+| `huanguan` (宦官) | user | intent archaeology, anti-sycophancy challenge, logic demining — turns a vague idea into a written requirement contract |
+| `shouxiang` (首相) | engineering | evidence-first feasibility ruling, pre-mortem, constructive veto, smallest viable path |
+
+They are **backend-agnostic prompts, not part of the transport.** Each role declares two abstract
+actions, `channel_send` / `channel_read`, and the deployment binds them to whatever exists: an
+agentchattr channel, ACC's `acc message` / `acc inbox`, or `hcb send` / `hcb inbox`. The role text
+never hardcodes one.
+
+Both files carry the same three constraints, so neither side can drift: every message opens with a
+status tag (`[DRAFT]` / `[CHALLENGE]` / `[EVIDENCE]` / `[LOCKED]` / `[ESCALATE]`), later rounds are
+delta-only, and a disagreement stops after three rounds and escalates to the human with the options
+priced out.
 
 ## Credits
 
