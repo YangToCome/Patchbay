@@ -66,7 +66,8 @@ def newest_hub():
     if not hubs:
         return None
     try:
-        return json.load(open(max(hubs, key=os.path.getmtime), encoding="utf-8"))
+        with open(max(hubs, key=os.path.getmtime), encoding="utf-8") as fh:
+            return json.load(fh)
     except Exception:
         return None
 
@@ -75,9 +76,14 @@ def send_agy(conv, text, title):
     hub = newest_hub()
     if not hub:
         return emit("failed", "agentapi", conv, "no antigravity desktop language server (hub file missing)")
+    http_port = hub.get("httpPort")
+    csrf_token = hub.get("csrfToken")
+    if not http_port or not csrf_token:
+        return emit("failed", "agentapi", conv,
+                    "hub file missing httpPort or csrfToken")
     env = dict(os.environ)
-    env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{hub['httpPort']}"
-    env["ANTIGRAVITY_CSRF_TOKEN"] = hub["csrfToken"]
+    env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{http_port}"
+    env["ANTIGRAVITY_CSRF_TOKEN"] = csrf_token
     env["ANTIGRAVITY_CONVERSATION_ID"] = conv
     try:
         p = subprocess.run([AGY_EXE, "agentapi", "send-message", "--title", title,

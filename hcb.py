@@ -112,7 +112,8 @@ def scan_acc_sessions():
         for sub in ("state", "ephemeral"):
             for f in glob.glob(os.path.join(wsdir, sub, "session", "*.json")):
                 try:
-                    d = json.load(open(f, encoding="utf-8"))
+                    with open(f, encoding="utf-8") as fh:
+                        d = json.load(fh)
                 except Exception:
                     continue
                 if isinstance(d.get("record"), dict):
@@ -176,7 +177,8 @@ def _lookup_message(message_id):
     for wsdir in glob.glob(os.path.join(ACC_WORKSPACES, "workspace_*")):
         for ev in glob.glob(os.path.join(wsdir, "events", "*.json")):
             try:
-                d = json.load(open(ev, encoding="utf-8"))
+                with open(ev, encoding="utf-8") as fh:
+                    d = json.load(fh)
             except Exception:
                 continue
             if (d.get("type") == "message.recorded"
@@ -227,15 +229,13 @@ def do_list(args):
                     str(t.get("cwd") or "")[:46],
                     str(t.get("lastActivity") or "")[:19],
                     (t.get("acc") or {}).get("participant")))
-            try:
-                for c in _load_native_claude().find_sessions()[:10]:
-                    lines.append("claude  %s  %s  cwd=%s status=%s" % (
-                        c.get("sessionId") or c["pid"],
-                        str(c.get("name") or "")[:38],
-                        str(c.get("cwd") or "")[:46],
-                        str(c.get("status") or "")))
-            except Exception:
-                pass
+            # 与 --json / --json-out 共用 native-sessions.py 的同一份数据
+            for c in (d.get("claude") or {}).get("sessions", [])[:10]:
+                lines.append("claude  %s  %s  cwd=%s status=%s" % (
+                    c.get("sessionId") or c.get("pid"),
+                    str(c.get("name") or "")[:38],
+                    str(c.get("cwd") or "")[:46],
+                    str(c.get("status") or "")))
             print("\n".join(lines) if lines else "(no sessions)")
             return 0
         except Exception:

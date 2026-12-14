@@ -19,17 +19,44 @@ import { spawn } from "node:child_process";
 const child = spawn(NODE, [MCP], {
   env: process.env, stdio: ["pipe", "pipe", "pipe"],
 });
+child.stdout.setEncoding("utf8");
+child.stderr.setEncoding("utf8");
 let buf = "";
 let idc = 0;
 const pending = new Map();
+const RPC_TIMEOUT_MS = Number(process.env.ACC_RPC_TIMEOUT_MS || 110000);
 
-function rpc(method, params) {
+function failPending(err) {
+  for (const entry of pending.values()) entry.reject(err);
+  pending.clear();
+}
+
+function rpc(method, params, timeoutMs = RPC_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const id = ++idc;
-    pending.set(id, { resolve, reject });
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`RPC timeout after ${timeoutMs}ms: ${method}`));
+    }, timeoutMs);
+    pending.set(id, {
+      resolve: value => { clearTimeout(timer); resolve(value); },
+      reject: err => { clearTimeout(timer); reject(err); },
+    });
+    try {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    } catch (err) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(err);
+    }
   });
 }
+
+// Never hang on a crashed/silent child: fail every in-flight request.
+child.on("error", err => failPending(err));
+child.on("exit", (code, signal) => {
+  failPending(new Error(`acc-mcp child exited (code=${code}, signal=${signal})`));
+});
 
 child.stdout.on("data", d => {
   buf += d;
