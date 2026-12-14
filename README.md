@@ -44,14 +44,17 @@ it differently and none of them document it. Patchbay reverse-engineers those do
      your shell ───────▶│  hcb   list / send / inbox / reply│
                         └──────┬─────────────────┬──────────┘
                                │                 │
-              ┌────────────────┘                 └────────────────┐
-              ▼                                                   ▼
-   native/native-sessions.py                           native/native-send.py
-   "what is running"                                   "put bytes in the right door"
-     • Antigravity conversation DB                       • Antigravity → agentapi HTTP
-     • Codex rollout files + thread store                • Codex       → app-server WS
-     • Claude sessions/<pid>.json + auth key             • Claude      → named pipe
-     • OS windows (EnumWindows) + ACC identity bindings
+        ┌──────────────────────┘                 └──────────────────────┐
+        ▼                                                               ▼
+ native/native-sessions.py                                  native/native-send.py
+ "what is running"                                          "put bytes in the right door"
+   • Antigravity conversation DB                              • Antigravity → agentapi HTTP
+   • Codex rollout files + thread store                       • Codex       → app-server WS
+   • OS windows (EnumWindows) + ACC identity bindings
+
+ native/native-claude.py
+   • Claude sessions/<pid>.json + <pid>.<hash>.key
+   • Claude      → named pipe
 ```
 
 `list` resolves three layers that the harnesses keep separate: an OS window, an internal conversation
@@ -77,22 +80,30 @@ guess — then hands off to the channel that can actually reach that session.
 Windows 10/11, Python 3.9+. Nothing to `pip install`.
 
 ```bash
-git clone https://github.com/<you>/patchbay.git
-cd patchbay
+git clone https://github.com/YangToCome/Patchbay.git
+cd Patchbay
 python hcb.py --help
 python hcb.py list
 ```
 
 Optional — make `hcb` callable from anywhere (this is how it is meant to be used, since agents run
-in project directories):
+in project directories). Use the shim that matches your shell:
 
 ```bash
+# Git Bash / WSL
 mkdir -p ~/.local/bin
 printf '#!/usr/bin/env sh\nexec python "%s/hcb.py" "$@"\n' "$PWD" > ~/.local/bin/hcb
 chmod +x ~/.local/bin/hcb
 ```
 
-Then add `%USERPROFILE%\.local\bin` to `PATH`.
+```powershell
+# Windows PowerShell / CMD
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
+$shim = "$env:USERPROFILE\.local\bin\hcb.cmd"
+"@echo off`r`npython `"$PWD\hcb.py`" %*" | Set-Content -Encoding ASCII $shim
+```
+
+Then add `%USERPROFILE%\.local\bin` to `PATH` (or `~/.local/bin` under Git Bash).
 
 Prerequisites by channel — install only what you use:
 
@@ -110,7 +121,11 @@ Prerequisites by channel — install only what you use:
 | `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` to block. |
 | `hcb reply <messageId> "msg"` | Reply as the recipient of that message. Workspace and identity are looked up from the local ACC event log. |
 
-Every command prints a JSON object with `ok`, `action`, `status` and a `detail.reason` on failure.
+`send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
+carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
+object, carrying `detail.reason` on classified failures. `hcb list --json` (and
+`--json-out <file>`) prints the discovery record: `antigravity`, `codex`, `claude`, and
+`accBindingsTotal`.
 
 ## Status
 
@@ -138,13 +153,26 @@ Measured on one Windows 11 machine, against real harness builds. Honest rather t
 - **Closed sessions cannot be replayed.** The Claude pipe only exists while the session is alive.
 - **One machine.** Cross-machine messaging is out of scope.
 
+## Development
+
+Standard library only — there is nothing to `pip install`. The suite runs on Python 3.9+:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Repository rules (stable branch, scopes, merge topology, gates) are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Layout
 
 ```
 hcb.py                  the four verbs; identity and workspace resolution
 native/native-sessions.py   discovery: conversations, threads, sessions, windows, bindings
 native/native-send.py       delivery: agentapi / codex daemon / codex resume
-native/native-claude.py     delivery: Claude named pipe
+native/native-claude.py     discovery + delivery: Claude named pipe
+tests/                  stdlib unittest suite (python -m unittest discover -s tests -v)
+CONTRIBUTING.md         repo-level git rules: stable branch, scopes, gates
 skill/                  agent-facing skill text (three sizes) so a model knows how to call it
 roles/                  two role prompts (user side / engineering side) for contract-driven work
 wsl/                    one-shot WSL verification scripts (experimental, unverified on real WSL)

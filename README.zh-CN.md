@@ -40,14 +40,17 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
      终端 ─────────────▶│  hcb   list / send / inbox / reply │
                         └──────┬─────────────────┬──────────┘
                                │                 │
-              ┌────────────────┘                 └────────────────┐
-              ▼                                                   ▼
-   native/native-sessions.py                           native/native-send.py
-   "谁在跑"                                            "把字节放进正确的门"
-     • Antigravity 会话库                                • Antigravity → agentapi HTTP
-     • Codex rollout 文件 + 线程存储                     • Codex       → app-server WS
-     • Claude sessions/<pid>.json + 鉴权 key             • Claude      → 命名管道
-     • 系统窗口（EnumWindows）+ ACC 身份绑定
+        ┌──────────────────────┘                 └──────────────────────┐
+        ▼                                                               ▼
+ native/native-sessions.py                                  native/native-send.py
+ "谁在跑"                                                   "把字节放进正确的门"
+   • Antigravity 会话库                                       • Antigravity → agentapi HTTP
+   • Codex rollout 文件 + 线程存储                            • Codex       → app-server WS
+   • 系统窗口（EnumWindows）+ ACC 身份绑定
+
+ native/native-claude.py
+   • Claude sessions/<pid>.json + <pid>.<hash>.key
+   • Claude      → 命名管道
 ```
 
 `list` 会把 harness 自己拆成三层的东西重新对齐：一个 OS 窗口、一个内部会话（Antigravity conversation /
@@ -76,15 +79,24 @@ python hcb.py --help
 python hcb.py list
 ```
 
-可选 —— 让 `hcb` 在任意目录可用（本来就是这么设计的，因为 agent 都跑在工程目录里）：
+可选 —— 让 `hcb` 在任意目录可用（本来就是这么设计的，因为 agent 都跑在工程目录里）。
+按所用 shell 选择一种 shim：
 
 ```bash
+# Git Bash / WSL
 mkdir -p ~/.local/bin
 printf '#!/usr/bin/env sh\nexec python "%s/hcb.py" "$@"\n' "$PWD" > ~/.local/bin/hcb
 chmod +x ~/.local/bin/hcb
 ```
 
-然后把 `%USERPROFILE%\.local\bin` 加进 `PATH`。
+```powershell
+# Windows PowerShell / CMD
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
+$shim = "$env:USERPROFILE\.local\bin\hcb.cmd"
+"@echo off`r`npython `"$PWD\hcb.py`" %*" | Set-Content -Encoding ASCII $shim
+```
+
+然后把 `%USERPROFILE%\.local\bin` 加进 `PATH`（Git Bash 下为 `~/.local/bin`）。
 
 各通道的前置条件 —— 用到哪个装哪个：
 
@@ -102,7 +114,10 @@ chmod +x ~/.local/bin/hcb
 | `hcb inbox [participant]` | 读 ACC 收件箱，不唤醒对端。省略 `participant` 时按当前目录解析。`--wait N` 阻塞等。 |
 | `hcb reply <messageId> "消息"` | 以该消息收件人的身份回复。工作区与身份从本地 ACC 事件日志反查。 |
 
-每条命令输出一个 JSON：`ok`、`action`、`status`，失败时带 `detail.reason`。
+`send`、`inbox`、`reply` 输出 JSON：`ok`、`action`、`status`；`send` 在选定投递通道后另带
+`channel`。`detail` 为说明字符串或结构化对象，分类失败时带 `detail.reason`。
+`hcb list --json`（以及 `--json-out <file>`）输出发现记录：`antigravity`、`codex`、`claude`、
+`accBindingsTotal`。
 
 ## 状态
 
@@ -128,13 +143,25 @@ chmod +x ~/.local/bin/hcb
 - **已关闭的会话追不回来。** Claude 的管道只在会话存活期间存在。
 - **单机。** 跨机器通信不在范围内。
 
+## 开发
+
+只用标准库，无需 `pip install`。Python 3.9+ 可运行单测：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+仓库级规则（稳定分支、scope、合并拓扑、门禁）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 目录
 
 ```
 hcb.py                      四个动词；身份与工作区解析
 native/native-sessions.py   发现：会话、线程、窗口、身份绑定
 native/native-send.py       投递：agentapi / codex daemon / codex resume
-native/native-claude.py     投递：Claude 命名管道
+native/native-claude.py     发现与投递：Claude 命名管道
+tests/                      标准库单测（python -m unittest discover -s tests -v）
+CONTRIBUTING.md             仓库级 Git 规则：稳定分支、scope、门禁
 skill/                      给 agent 看的 skill 文本（三个长度），让模型知道怎么调
 roles/                      两个角色提示词（用户侧 / 工程侧），用于契约驱动的协作
 wsl/                        WSL 一键验证脚本（实验性，未在真实 WSL 上验证）
