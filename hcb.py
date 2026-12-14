@@ -79,7 +79,12 @@ def _acc(args, cwd=None, timeout=60):
 
 def _attach(participant, cwd):
     """attach 并解析凭据。返回 ((session, generation), None) 或 (None, 错误)。"""
-    p = _acc(["attach", "--participant", participant], cwd=cwd)
+    try:
+        p = _acc(["attach", "--participant", participant], cwd=cwd)
+    except subprocess.TimeoutExpired:
+        return None, "attach timed out"
+    except OSError as exc:
+        return None, f"attach spawn failed: {exc}"
     text = p.stdout.decode("utf-8", errors="replace")
     if p.returncode != 0:
         return None, ("attach failed: " + (text.strip()
@@ -158,7 +163,8 @@ def _resolve_own_participant(cwd):
         if r["state"] != "open" or not r["checkoutRoot"]:
             continue
         root_n = _norm(r["checkoutRoot"])
-        if cwd_n == root_n or cwd_n.startswith(root_n + "\\"):
+        # 盘符根（D:\）normpath 后仍带尾部反斜杠，拼接前先去掉避免双反斜杠
+        if cwd_n == root_n or cwd_n.startswith(root_n.rstrip("\\") + "\\"):
             cand.append(r)
     uniq = {r["participant"]: r for r in cand}
     return list(uniq.values()) if len(uniq) == 1 else None
@@ -185,12 +191,23 @@ def _lookup_message(message_id):
 
 def do_list(args):
     cmd = [sys.executable, os.path.join(HERE, "native", "native-sessions.py")]
-    if not (args.probe or args.json):
-        cmd.append("--fast")  # 默认快速模式；--probe/--json 才做逐会话探测
+    if not args.probe:
+        cmd.append("--fast")  # 默认快速；仅显式 --probe 才逐会话探测
     if args.json_out:
         cmd += ["--json-out", args.json_out]
-    p = subprocess.run(cmd, capture_output=True, timeout=240,
-                       creationflags=CREATE_NO_WINDOW)
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=240,
+                           creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        print(json.dumps({"ok": False, "action": "list", "status": "failed",
+                          "detail": "session discovery timed out"},
+                         ensure_ascii=False))
+        return 2
+    except OSError as exc:
+        print(json.dumps({"ok": False, "action": "list", "status": "failed",
+                          "detail": f"session discovery spawn failed: {exc}"},
+                         ensure_ascii=False))
+        return 2
     text = p.stdout.decode("utf-8", errors="replace")
     if not args.json:
         try:
@@ -357,43 +374,83 @@ def _resolve_platform(tid):
     return res.get("platform") if res.get("ok") else None
 
 
+def _send_fail(detail, tid=None, status="failed", **extra):
+    payload = {"ok": False, "action": "send", "status": status}
+    if tid is not None:
+        payload["target"] = tid
+    payload["detail"] = detail
+    payload.update(extra)
+    print(json.dumps(payload, ensure_ascii=False))
+    return 3 if status == "unknown" else 2
+
+
+def _ambiguity(tid, platform, matches):
+    rows = _candidate_rows({platform: matches})
+    return ("ambiguous id %r matched multiple targets:\n%s"
+            % (tid, _describe_candidates(rows))), rows
+
+
 def do_send(args):
-    tid = args.agy or args.codex or args.codex_resume or args.claude or args.target
+    explicit = None
+    explicit_val = None
+    for name, val in (("agy", args.agy), ("codex", args.codex),
+                      ("codex-resume", args.codex_resume),
+                      ("claude", args.claude)):
+        if val:
+            explicit, explicit_val = name, val
+            break
+    if explicit_val and args.target and args.target != explicit_val:
+        return _send_fail(
+            "conflicting target %r and explicit --%s %r; pass only one"
+            % (args.target, explicit, explicit_val), args.target)
+    tid = explicit_val or args.target
     if not tid:
-        print(json.dumps({"ok": False, "action": "send", "status": "failed",
-                          "detail": "missing target id; run 'hcb list' first"},
-                         ensure_ascii=False))
-        return 2
-    if args.agy:
-        mode = "agy"
-    elif args.codex:
-        mode = "codex"
-    elif args.codex_resume:
-        mode = "codex-resume"
-    elif args.claude:
-        mode = "claude"
+        return _send_fail("missing target id; run 'hcb list' first")
+
+    if explicit:
+        mode = explicit
+        matcher = {"agy": _agy_matches, "codex": _codex_matches,
+                   "codex-resume": _codex_matches,
+                   "claude": _claude_matches}[mode]
+        matches = matcher(tid)
+        if len(matches) > 1:
+            platform = "claude" if mode == "claude" else (
+                "agy" if mode == "agy" else "codex")
+            detail, rows = _ambiguity(tid, platform, matches)
+            return _send_fail(detail, tid, candidates=rows)
+        if matches:
+            if mode == "claude":
+                tid = matches[0].get("sessionId") or str(matches[0]["pid"])
+            else:
+                tid = matches[0]
     elif args.resume:
-        if _resolve_platform(tid) == "agy":
-            print(json.dumps({"ok": False, "action": "send", "status": "failed",
-                              "detail": "--resume only applies to codex threads"},
-                             ensure_ascii=False))
-            return 2
+        res = resolve_target(tid)
+        if not res["ok"]:
+            return _send_fail(res["detail"], tid,
+                              candidates=res.get("candidates", []))
+        if res["platform"] != "codex":
+            return _send_fail("--resume only applies to codex threads", tid)
+        tid = res["id"]
         mode = "codex-resume"
     else:
         res = resolve_target(tid)
         if not res["ok"]:
-            print(json.dumps({"ok": False, "action": "send", "status": "failed",
-                              "target": tid, "detail": res["detail"],
-                              "candidates": res.get("candidates", [])},
-                             ensure_ascii=False))
-            return 2
+            return _send_fail(res["detail"], tid,
+                              candidates=res.get("candidates", []))
         tid = res["id"]
         mode = res["platform"]
+
     if mode == "claude":
         cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py"),
-               tid, args.message]
-        p = subprocess.run(cmd, capture_output=True, timeout=120,
-                           creationflags=CREATE_NO_WINDOW)
+               "--", tid, args.message]
+        try:
+            p = subprocess.run(cmd, capture_output=True, timeout=120,
+                               creationflags=CREATE_NO_WINDOW)
+        except subprocess.TimeoutExpired:
+            return _send_fail("claude channel timed out; result unknown",
+                              tid, status="unknown")
+        except OSError as exc:
+            return _send_fail(f"claude channel spawn failed: {exc}", tid)
         print(p.stdout.decode("utf-8", errors="replace").strip())
         err = p.stderr.decode("utf-8", errors="replace").strip()
         if err:
@@ -407,9 +464,16 @@ def do_send(args):
         cmd += ["--codex-model", args.codex_model]
     if args.bypass_sandbox:
         cmd += ["--bypass-sandbox"]
-    cmd.append(args.message)
-    p = subprocess.run(cmd, capture_output=True, timeout=330,
-                       creationflags=CREATE_NO_WINDOW)
+    # `--` 终止选项解析：以 - 开头的消息不被 argparse 当成旗标
+    cmd += ["--", args.message]
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=330,
+                           creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return _send_fail("native-send timed out; result unknown", tid,
+                          status="unknown")
+    except OSError as exc:
+        return _send_fail(f"native-send spawn failed: {exc}", tid)
     print(p.stdout.decode("utf-8", errors="replace").strip())
     err = p.stderr.decode("utf-8", errors="replace").strip()
     if err:
@@ -418,10 +482,14 @@ def do_send(args):
 
 
 def _inbox_candidates(cwd):
-    """列出 open 且带 checkoutRoot 的全部会话身份（供歧义时报错输出）。"""
+    """列出 open 会话身份（供歧义时报错输出）；同一 participant 保留
+    最新一条 open 记录，避免旧记录覆盖新工作区。"""
     uniq = {}
     for r in scan_acc_sessions():
-        if r["state"] == "open":
+        if r["state"] != "open":
+            continue
+        cur = uniq.get(r["participant"])
+        if cur is None or r["mtime"] > cur["mtime"]:
             uniq[r["participant"]] = r
     return [uniq[k] for k in sorted(uniq)]
 
@@ -486,13 +554,22 @@ def do_receive(participant, wait, cwd):
     return 0
 
 
+def _parse_reply_args(first, second, third):
+    """位置参数个数决定语法，不靠 message_ 前缀猜测：
+    3 个 -> 旧语法 <participant> <messageId> <body>；
+    2 个 -> 新语法 <messageId> <body>。"""
+    if third is not None:
+        return {"participant": first, "message_id": second, "body": third}
+    return {"participant": None, "message_id": first, "body": second}
+
+
 def do_reply(first, second, third, cwd):
     """新语法: reply <messageId> <body>；旧语法: reply <participant> <messageId> <body>。
     messageId 反查 = 本地 ACC 事件中的 message.recorded（确定性）。"""
-    if first.startswith("message_"):
-        message_id, participant, body = first, None, second
-    else:
-        participant, message_id, body = first, second, third
+    parsed = _parse_reply_args(first, second, third)
+    participant = parsed["participant"]
+    message_id = parsed["message_id"]
+    body = parsed["body"]
     if not message_id or not body:
         out("reply", "failed", ok=False,
             detail="usage: hcb reply <messageId> \"回复\"  |  "
@@ -515,7 +592,10 @@ def do_reply(first, second, third, cwd):
                        % rcpts, workspaceId=hit["workspaceId"])
             return 2
     if cwd is None:
-        # 优先消息所在 workspace 的 checkoutRoot（attach 派生必须与之一致）
+        # 新旧语法一致：优先消息所在 workspace 的 checkoutRoot
+        # （attach 派生必须与之一致）
+        if hit is None:
+            hit = _lookup_message(message_id)
         cwd = _attach_cwd(participant=participant,
                           workspace_id=(hit or {}).get("workspaceId"))
     cred, err = _attach(participant, cwd)
