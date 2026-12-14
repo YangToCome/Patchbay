@@ -58,15 +58,28 @@ def find_sessions():
     return out
 
 
+def find_matches(target):
+    """全部命中会话，按解析优先级：pid/完整 sessionId -> 唯一前缀 -> name。
+
+    同名会话必须全部收集，由调用方在 len(matches) > 1 时判歧义；
+    这里绝不返回“列表第一条”。"""
+    sessions = find_sessions()
+    exact = [s for s in sessions
+             if target == str(s["pid"]) or target == s.get("sessionId")]
+    if exact:
+        return exact
+    if target and len(target) >= 6:
+        prefixed = [s for s in sessions
+                    if (s.get("sessionId") or "").startswith(target)]
+        if prefixed:
+            return prefixed
+    return [s for s in sessions if target and s.get("name") == target]
+
+
 def _resolve(target):
-    """sessionId / pid / name -> 会话记录（确定性：sessions/*.json 权威源）。"""
-    for s in find_sessions():
-        if target in (str(s["pid"]), s.get("sessionId")):
-            return s
-    for s in find_sessions():  # name 次之（可重复，同名单一才采用）
-        if s.get("name") == target:
-            return s
-    return None
+    """sessionId / pid / 唯一前缀 / 唯一同名 -> 会话记录；有歧义返回 None。"""
+    matches = find_matches(target)
+    return matches[0] if len(matches) == 1 else None
 
 
 def send(target, message, timeout=20):

@@ -151,6 +151,10 @@ def acc_bindings():
             for sf in glob.glob(os.path.join(wsdir, sub, "session", "*.json")):
                 try:
                     d = json.load(open(sf, encoding="utf-8"))
+                    # state/session 记录外层包 {"record": {...}}，与 hcb.py
+                    # scan_acc_sessions() 一致，先解包再取字段。
+                    if isinstance(d.get("record"), dict):
+                        d = d["record"]
                     if d.get("sessionId"):
                         sess_part[d["sessionId"]] = d.get("participantId")
                 except Exception:
