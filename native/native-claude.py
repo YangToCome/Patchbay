@@ -21,7 +21,7 @@ native-claude.py -- Claude Code 会话管道投递（Claude Desktop 内置 Code 
   python native-claude.py <sessionId|pid> "消息"
   python native-claude.py --list            # 列运行中的 Claude 会话（JSON）
 """
-import glob, json, os, sys, time
+import argparse, glob, json, os, sys, time
 
 HOME = os.path.expanduser("~")
 SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
@@ -82,6 +82,42 @@ def _resolve(target):
     return matches[0] if len(matches) == 1 else None
 
 
+def _pipe_alive(pipe):
+    """只读探活：Win32 PeekNamedPipe 不向 NDJSON 协议流写任何字节。
+    返回 (alive, detail)。仅把已知断开错误判为失败，其余错误不臆断。"""
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+    except ImportError as exc:
+        return True, "liveness probe unavailable: %s" % exc
+    try:
+        handle = msvcrt.get_osfhandle(pipe.fileno())
+    except (OSError, ValueError) as exc:
+        return False, "cannot get pipe handle: %s" % exc
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        peek = kernel32.PeekNamedPipe
+        peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                         ctypes.POINTER(wintypes.DWORD),
+                         ctypes.POINTER(wintypes.DWORD),
+                         ctypes.POINTER(wintypes.DWORD)]
+        peek.restype = wintypes.BOOL
+        avail = wintypes.DWORD(0)
+        left = wintypes.DWORD(0)
+        ok = peek(wintypes.HANDLE(handle), None, 0, ctypes.byref(avail),
+                  ctypes.byref(left), None)
+        if ok:
+            return True, None
+        err = ctypes.get_last_error()
+    except OSError as exc:
+        return False, "PeekNamedPipe failed: %s" % exc
+    # 109 ERROR_BROKEN_PIPE / 232 ERROR_NO_DATA / 233 ERROR_PIPE_NOT_CONNECTED
+    if err in (109, 232, 233):
+        return False, "pipe closed by server (win32 error %d)" % err
+    return True, "PeekNamedPipe error %d treated as alive" % err
+
+
 def send(target, message, timeout=20):
     """投递消息 -> (status, detail)。status: sent/failed/unknown。"""
     s = _resolve(target)
@@ -107,10 +143,9 @@ def send(target, message, timeout=20):
                        ensure_ascii=False) + "\n"
     try:
         pipe = open(s["socket"], "r+b", buffering=0)
-    except FileNotFoundError:
-        return "failed", f"pipe not found (session dead?): {s['socket']}"
-    except PermissionError as exc:
-        return "failed", f"pipe open denied: {exc}"
+    except OSError as exc:
+        # FileNotFoundError / PermissionError / ERROR_PIPE_BUSY 全部覆盖
+        return "failed", f"pipe open failed (session dead or busy?): {exc}"
     try:
         try:
             pipe.write((json.dumps({"type": "auth", "token": token},
@@ -122,15 +157,16 @@ def send(target, message, timeout=20):
             pipe.write(frame.encode("utf-8"))
         except OSError as exc:
             return "failed", f"connection closed before user frame: {exc}"
-        time.sleep(min(timeout, 2.5))
-        try:
-            pipe.write(b"\n")  # 探活：服务器关连接则此写失败
-            alive = True
-        except OSError:
-            alive = False
-        if not alive:
-            return "failed", ("connection closed after user frame "
-                              "(session_id mismatch or auth revoked)")
+        # 短间隔只读轮询：不写空帧污染 NDJSON 流，仍能发现服务器断连
+        deadline = time.time() + min(timeout, 2.5)
+        while True:
+            alive, why = _pipe_alive(pipe)
+            if not alive:
+                return "failed", ("connection closed after user frame (%s; "
+                                  "session_id mismatch or auth revoked)" % why)
+            if time.time() >= deadline:
+                break
+            time.sleep(0.1)
         return "sent", None
     finally:
         try:
@@ -139,17 +175,25 @@ def send(target, message, timeout=20):
             pass
 
 
-def main():
-    args = sys.argv[1:]
-    if args and args[0] == "--list":
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="Deliver a message into a running Claude session's pipe.")
+    ap.add_argument("--list", action="store_true",
+                    help="list running Claude sessions as JSON")
+    ap.add_argument("target", nargs="?",
+                    help="sessionId, pid, unique prefix or unique name")
+    ap.add_argument("message", nargs="?")
+    args = ap.parse_args(argv)
+    if args.list:
         print(json.dumps(find_sessions(), ensure_ascii=False, indent=1))
         return 0
-    if len(args) < 2:
+    if args.target is None or args.message is None:
         print(__doc__)
         return 2
-    status, detail = send(args[0], args[1])
-    print(json.dumps({"ok": status == "sent", "action": "send", "status": status,
-                      "platform": "claude", "target": args[0],
+    status, detail = send(args.target, args.message)
+    print(json.dumps({"ok": status == "sent", "action": "send",
+                      "status": status, "channel": "claude-pipe",
+                      "platform": "claude", "target": args.target,
                       "detail": detail}, ensure_ascii=False))
     return 0 if status == "sent" else 2
 

@@ -53,9 +53,10 @@ CODEX_EXE = _resolve("codex", [os.path.join(HOME, "bin", "codex.cmd")])
 
 
 def emit(status, channel, target, detail):
-    print(json.dumps({"ok": status in ("sent", "queued"), "status": status,
-                      "channel": channel, "target": target,
-                      "detail": detail}, ensure_ascii=False))
+    print(json.dumps({"ok": status in ("sent", "queued"), "action": "send",
+                      "status": status, "channel": channel,
+                      "target": target, "detail": detail},
+                     ensure_ascii=False))
     return status
 
 
@@ -202,6 +203,29 @@ def send_codex(tid, text):
     return emit("failed", "codex-daemon", tid, detail)
 
 
+def _rollout_snapshot(paths):
+    """{path: (mtime, size)}，用于判定 resume 是否真的追加了内容。"""
+    snap = {}
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        snap[path] = (st.st_mtime, st.st_size)
+    return snap
+
+
+def _rollout_changed(before, after):
+    """出现新 rollout 文件，或任一文件 mtime/size 增长 -> 已投递。"""
+    for path, sig in after.items():
+        old = before.get(path)
+        if old is None:
+            return True
+        if sig[0] > old[0] or sig[1] > old[1]:
+            return True
+    return False
+
+
 def resume_codex(tid, text, model=None, bypass=False):
     """resume 模式（显式）：codex exec resume，恢复线程并跑一轮。
     判定 = 退出码 + rollout 追加（文件系统证据）；超时 -> unknown，不重发。"""
@@ -213,7 +237,7 @@ def resume_codex(tid, text, model=None, bypass=False):
                     "thread not found in CODEX_HOME sessions")
     tid = thread
     rollout = rollouts[0]
-    before = os.path.getmtime(rollout)
+    before = _rollout_snapshot(rollouts)
     cmd = [CODEX_EXE, "exec", "--skip-git-repo-check"]  # 仅跳过目录信任检查, 不涉及审批/沙箱
     if model:
         cmd += ["-m", model]
@@ -228,7 +252,9 @@ def resume_codex(tid, text, model=None, bypass=False):
         timed_out = True
     except Exception as exc:
         return emit("failed", "codex-exec-resume", tid, f"spawn failed: {exc}")
-    delivered = os.path.getmtime(rollout) > before
+    # resume 可能新建同 threadId 的 rollout 文件，重新扫描全部文件再比较
+    _thread, after_files, _err = _resolve_rollout(tid)
+    delivered = _rollout_changed(before, _rollout_snapshot(after_files or rollouts))
     if timed_out:
         note = ("timeout; message appended to rollout (turn may still be running)"
                 if delivered else "timeout; no rollout change observed")
