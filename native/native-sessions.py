@@ -13,15 +13,17 @@ native-sessions.py -- HCB 原生桌面会话发现
 用法: python native-sessions.py [--fast] [--json-out <path>]
   --fast  跳过 agentapi 逐会话可达性探测
 """
-import argparse, ctypes, glob, json, os, re, sqlite3, subprocess, sys
+import argparse, ctypes, glob, json, os, re, shutil, sqlite3, subprocess, sys
 from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
 AGY_DIR = os.path.join(HOME, ".gemini", "antigravity")
-AGY_EXE = os.path.join(HOME, "AppData", "Local", "magpie-agy-cli", "agy.exe")
+AGY_EXE = shutil.which("agy") or os.path.join(
+    HOME, "AppData", "Local", "magpie-agy-cli", "agy.exe")
 ACC_DATA = os.path.join(HOME, "AppData", "Local", "acc", "workspaces")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
-CODEX_SEND = os.path.join(HOME, ".local", "bin", "codex-sendmessage.exe")
+CODEX_SEND = shutil.which("codex-sendmessage") or os.path.join(
+    HOME, ".local", "bin", "codex-sendmessage.exe")
 CODEX_WS_URL = "ws://127.0.0.1:4599"
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -34,7 +36,8 @@ def newest_hub():
         return None
     hub = max(hubs, key=os.path.getmtime)
     try:
-        data = json.load(open(hub, encoding="utf-8"))
+        with open(hub, encoding="utf-8") as fh:
+            data = json.load(fh)
         data["_path"] = hub
         data["_mtime"] = os.path.getmtime(hub)
         return data
@@ -43,52 +46,87 @@ def newest_hub():
 
 
 def enum_windows():
-    """可见顶层窗口 -> [(hwnd, pid, title, w, h, exeName)]"""
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    """可见顶层窗口 -> [{hwnd, pid, title, w, h, exe, minimized}]。
+
+    Win64 下 HWND/HANDLE 是 64 位值：所有 Win32 入口显式声明 argtypes/restype，
+    避免默认 c_int 截断高地址句柄或抛出 OverflowError。"""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     rows = []
 
     class RECT(ctypes.Structure):
-        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                    ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
 
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND,
+                                     wintypes.LPARAM)
     WM_GETTEXTLENGTH = 0x000E
-    proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_long)
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                    wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = wintypes.LPARAM
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR,
+                                      ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD)]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
 
     def get_exe(pid):
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not h:
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
+                                      False, pid)
+        if not handle:
             return None
         try:
             buf = ctypes.create_unicode_buffer(512)
-            size = ctypes.c_uint(512)
-            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            size = wintypes.DWORD(512)
+            if kernel32.QueryFullProcessImageNameW(
+                    handle, 0, buf, ctypes.byref(size)):
                 return os.path.basename(buf.value)
         finally:
-            kernel32.CloseHandle(h)
+            kernel32.CloseHandle(handle)
         return None
 
     def cb(hwnd, _l):
-        if user32.IsWindowVisible(hwnd):
-            pid = ctypes.c_ulong()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            length = user32.SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0)
-            buf = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buf, length + 1)
-            r = RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(r))
-            w, h = r.right - r.left, r.bottom - r.top
-            mini = bool(user32.IsIconic(hwnd))
-            # 最小化窗口的 rect 缩成小条，不能按尺寸过滤掉
-            if (w > 250 and h > 150) or (mini and h > 20):
-                rows.append({"hwnd": int(hwnd), "pid": pid.value, "title": buf.value,
-                             "w": w, "h": h, "exe": get_exe(pid.value),
-                             "minimized": mini})
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        length = user32.SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0)
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        r = RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        w, h = r.right - r.left, r.bottom - r.top
+        mini = bool(user32.IsIconic(hwnd))
+        # 最小化窗口的 rect 缩成小条，不能按尺寸过滤掉
+        if (w > 250 and h > 150) or (mini and h > 20):
+            rows.append({"hwnd": int(hwnd), "pid": pid.value,
+                         "title": buf.value, "w": w, "h": h,
+                         "exe": get_exe(pid.value), "minimized": mini})
         return True
 
-    CBENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_long)
-    user32.EnumWindows(CBENUMPROC(cb), 0)
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
     return rows
 
 
@@ -98,6 +136,7 @@ def read_summaries():
     if not os.path.exists(db):
         return []
     out = []
+    con = None
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         cols = [r[1] for r in con.execute("PRAGMA table_info(conversation_summaries)")]
@@ -115,18 +154,24 @@ def read_summaries():
                 "source": d.get("source") or "desktop",
                 "parent": d.get("parent_conversation_id") or None,
             })
-        con.close()
     except Exception as exc:
         out.append({"_error": f"summaries db: {exc}"})
+    finally:
+        if con is not None:
+            con.close()
     return out
 
 
 def agentapi_reachable(hub, conv_id, timeout=8):
     if not hub or "_error" in hub:
         return False
+    port = hub.get("httpPort")
+    token = hub.get("csrfToken")
+    if not port or not token:
+        return False
     env = dict(os.environ)
-    env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{hub['httpPort']}"
-    env["ANTIGRAVITY_CSRF_TOKEN"] = hub["csrfToken"]
+    env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{port}"
+    env["ANTIGRAVITY_CSRF_TOKEN"] = token
     env["ANTIGRAVITY_CONVERSATION_ID"] = conv_id
     try:
         p = subprocess.run([AGY_EXE, "agentapi", "get-conversation-metadata", conv_id],
@@ -150,7 +195,8 @@ def acc_bindings():
         for sub in ("state", "ephemeral"):
             for sf in glob.glob(os.path.join(wsdir, sub, "session", "*.json")):
                 try:
-                    d = json.load(open(sf, encoding="utf-8"))
+                    with open(sf, encoding="utf-8") as fh:
+                        d = json.load(fh)
                     # state/session 记录外层包 {"record": {...}}，与 hcb.py
                     # scan_acc_sessions() 一致，先解包再取字段。
                     if isinstance(d.get("record"), dict):
@@ -162,7 +208,8 @@ def acc_bindings():
         bdir = os.path.join(wsdir, "bindings")
         for bf in glob.glob(os.path.join(bdir, "*.json")):
             try:
-                b = json.load(open(bf, encoding="utf-8"))
+                with open(bf, encoding="utf-8") as fh:
+                    b = json.load(fh)
             except Exception:
                 continue
             hs = b.get("harnessSessionId")
@@ -242,18 +289,34 @@ def codex_threads():
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--fast", action="store_true", help="跳过 agentapi 可达性探测")
-    ap.add_argument("--json-out", default=None)
-    args = ap.parse_args()
+def _load_claude_sessions():
+    """调用 native-claude.py 的 find_sessions()，让 list --json 与文本摘要
+    共用同一份 Claude 会话数据源。"""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "native-claude.py")
+    spec = importlib.util.spec_from_file_location("native_claude_sessions",
+                                                  path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.find_sessions()
 
+
+def codex_installed(codex_windows=None):
+    """桌面 App 是否可用的确定性判定，不再硬编码 True。"""
+    return bool(codex_windows or os.path.isdir(CODEX_SESSIONS)
+                or shutil.which("codex"))
+
+
+def build_result(fast=False):
     hub = newest_hub()
     wins = enum_windows()
     bindings = acc_bindings()
 
-    agy_windows = [w for w in wins if (w.get("exe") or "").lower().startswith("antigravity")]
-    codex_windows = [w for w in wins if (w.get("exe") or "").lower() == "codex.exe"]
+    agy_windows = [w for w in wins
+                   if (w.get("exe") or "").lower().startswith("antigravity")]
+    codex_windows = [w for w in wins
+                     if (w.get("exe") or "").lower() == "codex.exe"]
 
     agy_sessions = []
     for s in read_summaries():
@@ -272,7 +335,7 @@ def main():
         bind = bindings.get(cid) or bindings.get(cid.upper())
         agy_sessions.append({**s,
             "activeInWindow": active_in,
-            "agentapi": None if args.fast else
+            "agentapi": None if fast else
                 {"httpPort": hub.get("httpPort") if hub else None,
                  "reachable": agentapi_reachable(hub, cid)},
             "acc": bind})
@@ -286,22 +349,40 @@ def main():
         t["acc"] = bind
         t["activeInWindow"] = None  # Codex 桌面窗口标题不含会话名（目前无法静态映射）
 
-    result = {
+    try:
+        claude_block = {"sessions": _load_claude_sessions()}
+    except Exception as exc:
+        claude_block = {"sessions": [], "_error": str(exc)}
+
+    return {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "antigravity": {
-            "desktopEndpoint": ({k: hub[k] for k in ("pid", "httpsPort", "httpPort", "lsVersion")}
+            "desktopEndpoint": ({k: hub.get(k) for k in
+                                 ("pid", "httpsPort", "httpPort", "lsVersion")}
                                 if hub and "_error" not in hub else hub),
-            "windows": [{k: w[k] for k in ("pid", "title", "w", "h", "minimized")} for w in agy_windows],
+            "windows": [{k: w[k] for k in ("pid", "title", "w", "h", "minimized")}
+                        for w in agy_windows],
             "sessions": agy_sessions,
         },
         "codex": {
-            "desktopApp": {"installed": True,
-                           "windows": [{k: w[k] for k in ("pid", "title", "w", "h", "minimized")}
+            "desktopApp": {"installed": codex_installed(codex_windows),
+                           "windows": [{k: w[k] for k in
+                                        ("pid", "title", "w", "h", "minimized")}
                                        for w in codex_windows]},
             "sessions": codex_sessions,
         },
+        "claude": claude_block,
         "accBindingsTotal": len(bindings),
     }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fast", action="store_true", help="跳过 agentapi 可达性探测")
+    ap.add_argument("--json-out", default=None)
+    args = ap.parse_args()
+
+    result = build_result(fast=args.fast)
     text = json.dumps(result, ensure_ascii=False, indent=1)
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as fh:

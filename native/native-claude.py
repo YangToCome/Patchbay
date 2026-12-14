@@ -37,7 +37,8 @@ def find_sessions():
         if not base.isdigit():
             continue
         try:
-            d = json.load(open(f, encoding="utf-8"))
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
         except Exception:
             continue
         sock = d.get("messagingSocketPath")
@@ -131,7 +132,8 @@ def send(target, message, timeout=20):
         return "failed", (f"no auth key published for pid {s['pid']} "
                           "(session may be shutting down)")
     try:
-        token = json.load(open(s["keyFile"], encoding="utf-8")).get("peerToken")
+        with open(s["keyFile"], encoding="utf-8") as fh:
+            token = json.load(fh).get("peerToken")
     except Exception as exc:
         return "failed", f"key file unreadable: {exc}"
     if not token:

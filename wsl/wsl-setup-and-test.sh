@@ -43,8 +43,30 @@ else
   echo "using Windows node interop: $WSL_NODE"
 fi
 
-# acc-mcp is shipped by agents-can-communicate; pass its path explicitly if the glob misses it.
-ACC_MCP_JS="${ACC_MCP_JS:-$(ls -1t "$WIN_HOME"/.workbuddy/binaries/node/versions/*/node_modules/agents-can-communicate/bin/acc-mcp.mjs 2>/dev/null | head -1)}"
+# acc-mcp is shipped by agents-can-communicate. Probe the npm global root
+# (WSL first, then Windows npm through interop), then fall back to .workbuddy.
+find_acc_mcp() {
+  local root
+  if command -v npm >/dev/null 2>&1; then
+    root="$(npm root -g 2>/dev/null || true)"
+    if [ -n "$root" ] && [ -f "$root/agents-can-communicate/bin/acc-mcp.mjs" ]; then
+      printf '%s\n' "$root/agents-can-communicate/bin/acc-mcp.mjs"
+      return 0
+    fi
+  fi
+  if command -v cmd.exe >/dev/null 2>&1; then
+    root="$(cmd.exe /c npm root -g 2>/dev/null | tr -d '\r')"
+    if [ -n "$root" ]; then
+      root="$(wslpath -u "$root" 2>/dev/null || true)"
+      if [ -n "$root" ] && [ -f "$root/agents-can-communicate/bin/acc-mcp.mjs" ]; then
+        printf '%s\n' "$root/agents-can-communicate/bin/acc-mcp.mjs"
+        return 0
+      fi
+    fi
+  fi
+  ls -1t "$WIN_HOME"/.workbuddy/binaries/node/versions/*/node_modules/agents-can-communicate/bin/acc-mcp.mjs 2>/dev/null | head -1
+}
+ACC_MCP_JS="${ACC_MCP_JS:-$(find_acc_mcp)}"
 if [ -z "${ACC_MCP_JS:-}" ]; then
   echo "acc-mcp.mjs not found. Install agents-can-communicate, or set ACC_MCP_JS=<path to acc-mcp.mjs>"
   exit 1
@@ -55,8 +77,20 @@ echo "== 3. join the bridge workspace via /mnt/c and send a message =="
 export ACC_DATA_HOME="${ACC_DATA_HOME:-$WIN_HOME/AppData/Local}"
 export ACC_MCP_WORKSPACE="${ACC_MCP_WORKSPACE:-$WIN_HOME/.acc-bridge}"
 export ACC_MCP_PARTICIPANT="${ACC_MCP_PARTICIPANT:-wsl-test}"
-export ACC_MCP_JS WSL_NODE REPO_WSL
-"$WSL_NODE" "$REPO_WSL/wsl/acc-wsl-probe.mjs"
+PROBE_JS="$REPO_WSL/wsl/acc-wsl-probe.mjs"
+NODE_WIN=0
+case "$WSL_NODE" in
+  *.exe|*.EXE) NODE_WIN=1 ;;
+esac
+if [ "$NODE_WIN" = "1" ]; then
+  # Windows node.exe interop cannot resolve /mnt/c or WSL absolute paths.
+  ACC_DATA_HOME="$(wslpath -w "$ACC_DATA_HOME")"
+  ACC_MCP_WORKSPACE="$(wslpath -w "$ACC_MCP_WORKSPACE")"
+  ACC_MCP_JS="$(wslpath -w "$ACC_MCP_JS")"
+  PROBE_JS="$(wslpath -w "$PROBE_JS")"
+fi
+export ACC_DATA_HOME ACC_MCP_WORKSPACE ACC_MCP_JS PROBE_JS WSL_NODE REPO_WSL
+"$WSL_NODE" "$PROBE_JS"
 
 echo
 echo "== 4. verify on the Windows side =="
