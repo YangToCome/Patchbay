@@ -56,6 +56,13 @@ def _acc_exe():
 
 ACC_EXE = _acc_exe()
 
+AGY_DIR = os.path.join(HOME, ".gemini", "antigravity")
+AGY_DB = os.path.join(AGY_DIR, "conversation_summaries.db")
+CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
+ROLLOUT_RE = re.compile(
+    r"^rollout-.+?-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
+
 
 def out(action, status, ok=None, **extra):
     print(json.dumps({"ok": (status in ("sent", "queued", "received"))
@@ -230,35 +237,124 @@ def _load_native_claude():
     return mod
 
 
+def _agy_matches(tid):
+    """conversation_id 精确匹配；否则长度 >= 6 的唯一前缀（LIKE 已转义）。"""
+    if not tid or not os.path.exists(AGY_DB):
+        return []
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{AGY_DB}?mode=ro", uri=True)
+        rows = con.execute(
+            "SELECT conversation_id FROM conversation_summaries "
+            "WHERE conversation_id = ? LIMIT 50", (tid,)).fetchall()
+        if rows:
+            return [r[0] for r in rows]
+        if len(tid) < 6:
+            return []
+        esc = tid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = con.execute(
+            "SELECT conversation_id FROM conversation_summaries "
+            "WHERE conversation_id LIKE ? ESCAPE '\\' LIMIT 50",
+            (esc + "%",)).fetchall()
+        return [r[0] for r in rows]
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _codex_rollouts():
+    """threadId -> [rollout 路径]。文件名严格按 UUID 尾段正则提取，
+    不做无边界子串匹配（避免 "2026" / "11" 误命中日期前缀）。"""
+    out = {}
+    if not os.path.isdir(CODEX_SESSIONS):
+        return out
+    for dirpath, _dirs, names in os.walk(CODEX_SESSIONS):
+        for n in names:
+            m = ROLLOUT_RE.match(n)
+            if m:
+                out.setdefault(m.group(1).lower(), []).append(
+                    os.path.join(dirpath, n))
+    return out
+
+
+def _codex_matches(tid):
+    """完整 threadId 或长度 >= 6 的前缀；同 threadId 多 rollout 收敛为一个。"""
+    if not tid:
+        return []
+    rollouts = _codex_rollouts()
+    low = tid.lower()
+    if low in rollouts:
+        return [low]
+    if len(tid) < 6:
+        return []
+    return sorted(t for t in rollouts if t.startswith(low))
+
+
+def _claude_matches(tid):
+    try:
+        return _load_native_claude().find_matches(tid)
+    except Exception:
+        return []
+
+
+def _candidate_rows(cands):
+    rows = []
+    for platform in ("agy", "claude", "codex"):
+        for c in cands.get(platform, []):
+            if platform == "claude":
+                rows.append({"platform": "claude",
+                             "id": c.get("sessionId") or str(c.get("pid")),
+                             "pid": c.get("pid"), "name": c.get("name"),
+                             "cwd": c.get("cwd")})
+            else:
+                rows.append({"platform": platform, "id": c})
+    return rows
+
+
+def _describe_candidates(rows):
+    lines = []
+    for r in rows:
+        if r["platform"] == "claude":
+            lines.append("  claude %s pid=%s name=%s cwd=%s" % (
+                r["id"], r.get("pid"), r.get("name") or "-",
+                r.get("cwd") or "-"))
+        else:
+            lines.append("  %-6s %s" % (r["platform"], r["id"]))
+    return "\n".join(lines)
+
+
+def resolve_target(tid):
+    """把 id 解析为三端权威数据源中的唯一目标。
+
+    返回 {ok: True, platform, id} 或 {ok: False, detail, candidates}。
+    跨平台同时命中、或单平台多会话命中，一律拒绝投递并列出候选。"""
+    cands = {}
+    for platform, matches in (
+            ("agy", _agy_matches(tid)),
+            ("claude", _claude_matches(tid)),
+            ("codex", _codex_matches(tid))):
+        if matches:
+            cands[platform] = matches
+    rows = _candidate_rows(cands)
+    if len(rows) > 1:
+        return {"ok": False, "status": "failed",
+                "detail": "ambiguous id %r matched multiple targets:\n%s"
+                          % (tid, _describe_candidates(rows)),
+                "candidates": rows}
+    if len(rows) == 1:
+        return {"ok": True, "platform": rows[0]["platform"],
+                "id": rows[0]["id"]}
+    return {"ok": False, "status": "failed",
+            "detail": "unknown id %r; run 'hcb list' to get a valid "
+                      "conversationId / sessionId / threadId" % (tid,)}
+
+
 def _resolve_platform(tid):
-    """id -> 'agy' | 'claude' | 'codex' | None。只读三个权威数据源：
-    agy 会话库 conversation_summaries.db、claude 运行会话注册表
-    ~/.claude/sessions/*.json（sessionId/pid 精确匹配）、codex rollout 文件名。"""
-    db = os.path.join(HOME, ".gemini", "antigravity", "conversation_summaries.db")
-    try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        hit = con.execute(
-            "SELECT 1 FROM conversation_summaries WHERE conversation_id=? LIMIT 1",
-            (tid,)).fetchone()
-        con.close()
-        if hit:
-            return "agy"
-    except Exception:
-        pass
-    sys.path.insert(0, os.path.join(HERE, "native"))
-    try:
-        nc = _load_native_claude()
-        if nc._resolve(tid):
-            return "claude"
-    except Exception:
-        pass
-    sess = os.path.join(HOME, ".codex", "sessions")
-    if os.path.isdir(sess):
-        for dirpath, _dirs, names in os.walk(sess):
-            for n in names:
-                if n.endswith(".jsonl") and tid in n:
-                    return "codex"
-    return None
+    """兼容包装：id -> 'agy' | 'claude' | 'codex' | None。"""
+    res = resolve_target(tid)
+    return res.get("platform") if res.get("ok") else None
 
 
 def do_send(args):
@@ -284,15 +380,15 @@ def do_send(args):
             return 2
         mode = "codex-resume"
     else:
-        plat = _resolve_platform(tid)
-        if plat is None:
+        res = resolve_target(tid)
+        if not res["ok"]:
             print(json.dumps({"ok": False, "action": "send", "status": "failed",
-                              "target": tid,
-                              "detail": "unknown id; run 'hcb list' to get a "
-                                        "valid conversationId / threadId"},
+                              "target": tid, "detail": res["detail"],
+                              "candidates": res.get("candidates", [])},
                              ensure_ascii=False))
             return 2
-        mode = plat
+        tid = res["id"]
+        mode = res["platform"]
     if mode == "claude":
         cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py"),
                tid, args.message]

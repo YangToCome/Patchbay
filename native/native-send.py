@@ -25,7 +25,7 @@ native-send.py -- 向一个原生会话发送消息（在原生界面可见、�
 
 返回 JSON: {ok, status, channel, target, detail}   ok = status in (sent, queued)
 """
-import argparse, glob, json, os, shutil, subprocess, sys
+import argparse, glob, json, os, re, shutil, subprocess, sys
 
 HOME = os.path.expanduser("~")
 AGY_DAEMON = os.path.join(HOME, ".gemini", "antigravity", "daemon")
@@ -107,15 +107,52 @@ def send_agy(conv, text, title):
                 {"response": (out.strip() or err.strip())[:400]})
 
 
-def _find_rollout(tid):
-    """按 threadId（支持前缀）定位 rollout 文件，用于 resume 投递证据。"""
+ROLLOUT_RE = re.compile(
+    r"^rollout-.+?-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
+
+
+def _scan_rollouts():
+    """threadId -> [rollout 路径]。严格按文件名 UUID 尾段提取，
+    不做无边界子串匹配。"""
+    out = {}
     if not os.path.isdir(CODEX_SESSIONS):
-        return None
+        return out
     for dirpath, _dirs, names in os.walk(CODEX_SESSIONS):
         for n in names:
-            if n.endswith(".jsonl") and tid in n:
-                return os.path.join(dirpath, n)
-    return None
+            m = ROLLOUT_RE.match(n)
+            if m:
+                out.setdefault(m.group(1).lower(), []).append(
+                    os.path.join(dirpath, n))
+    return out
+
+
+def _resolve_rollout(tid):
+    """-> (thread_id, [路径，新->旧], error)。完整 id 或 >= 6 的唯一前缀；
+    前缀命中多个不同 threadId 时报歧义。"""
+    rollouts = _scan_rollouts()
+    low = (tid or "").lower()
+    if low in rollouts:
+        return (low,
+                sorted(rollouts[low], key=os.path.getmtime, reverse=True),
+                None)
+    prefixes = sorted(t for t in rollouts
+                      if len(low) >= 6 and t.startswith(low))
+    if len(prefixes) == 1:
+        return (prefixes[0],
+                sorted(rollouts[prefixes[0]], key=os.path.getmtime,
+                       reverse=True),
+                None)
+    if len(prefixes) > 1:
+        return None, [], ("ambiguous threadId %r matched %d threads: %s"
+                          % (tid, len(prefixes), ", ".join(prefixes)))
+    return None, [], None
+
+
+def _find_rollout(tid):
+    """该 threadId 最新 rollout 文件（兼容旧调用）。"""
+    _thread, files, _err = _resolve_rollout(tid)
+    return files[0] if files else None
 
 
 def _classify_send_error(text):
@@ -168,10 +205,14 @@ def send_codex(tid, text):
 def resume_codex(tid, text, model=None, bypass=False):
     """resume 模式（显式）：codex exec resume，恢复线程并跑一轮。
     判定 = 退出码 + rollout 追加（文件系统证据）；超时 -> unknown，不重发。"""
-    rollout = _find_rollout(tid)
-    if not rollout:
+    thread, rollouts, err = _resolve_rollout(tid)
+    if err:
+        return emit("failed", "codex-exec-resume", tid, err)
+    if not rollouts:
         return emit("failed", "codex-exec-resume", tid,
                     "thread not found in CODEX_HOME sessions")
+    tid = thread
+    rollout = rollouts[0]
     before = os.path.getmtime(rollout)
     cmd = [CODEX_EXE, "exec", "--skip-git-repo-check"]  # 仅跳过目录信任检查, 不涉及审批/沙箱
     if model:
