@@ -1,6 +1,36 @@
 # Patchbay
 
+[![Version](https://img.shields.io/badge/version-v0.1.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Patch any two AI coding sessions together.**
+
+English | [简体中文](README.zh-CN.md)
+
+## Table of contents
+
+- [Overview](#overview)
+- [Main features](#main-features)
+- [Current version](#current-version)
+- [Requirements](#requirements)
+- [Install and run](#install-and-run)
+- [Usage](#usage)
+- [How it works](#how-it-works)
+- [Design rules](#design-rules)
+- [Configuration](#configuration)
+- [Project structure](#project-structure)
+- [Dependencies and development](#dependencies-and-development)
+- [Status](#status)
+- [Versioning and compatibility](#versioning-and-compatibility)
+- [Known limits](#known-limits)
+- [Contributing](#contributing)
+- [Security](#security)
+- [Role prompts](#role-prompts)
+- [Credits](#credits)
+- [License](#license)
+- [More resources](#more-resources)
+
+## Overview
 
 You have four coding agents open in four windows — Antigravity, Codex, Claude Desktop, and whatever
 shipped this month. Each has its own context, its own model, its own subscription. None of them can
@@ -11,16 +41,21 @@ desktop and delivers your message *into* the one you name — inside its native 
 context and tools. No restart, no wrapper process, no chat server, no second UI.
 
 ```bash
-hcb list                                  # what is running right now
+hcb --version                             # print the runtime version
+hcb list                                  # what is running right now (local reads only)
 hcb send 01a216f8 "run the tests, report failures"
 hcb inbox                                 # read your own inbox
 hcb reply message_PNjCQHn1fRcv0Dp7 "done, 3 failures"
 ```
 
+`hcb send` and `hcb reply` write into a live session, so they can trigger model usage on the peer
+side; `hcb send --resume` explicitly runs a turn on a Codex thread. `hcb list` and `hcb inbox` only
+read local stores.
+
 <sub>The command is still called `hcb` (Harness Communication Bridge) — the original working name.
 The project is Patchbay. Both are fine to say.</sub>
 
-## The problem
+### The problem
 
 Multi-agent tooling usually assumes the tool owns the session: it spawns the agent, wraps it in a
 PTY, or asks you to join *its* chat room. That is a fine model until the agent you actually care
@@ -36,6 +71,106 @@ it differently and none of them document it. Patchbay reverse-engineers those do
 | **Codex** | `app-server` daemon over WebSocket; `send --json` returns a structured delivery verdict |
 | **Claude Desktop** (Code tab) | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*`; newline-delimited JSON, `auth` frame first |
 | **Inbox / reply** | [ACC](https://github.com/automatis-tools/agents-can-communicate) — a file-backed message store shared across harnesses |
+
+**Scope boundary.** Patchbay is a transport layer only. It does not plan tasks, choose models, wrap
+or supervise agents, or replace their native UI and context. It does not verify that a peer read or
+answered a message.
+
+## Main features
+
+- **Four verbs, one CLI**: `list` discovers sessions, `send` delivers into one, `inbox` reads an ACC
+  inbox without waking the peer, `reply` answers a recorded message, and `--version` reports the
+  runtime version.
+- **Three native delivery channels**: Antigravity `agentapi` HTTP, Codex `app-server` daemon
+  (plus explicit `--resume`), and the Claude Desktop Code named pipe.
+- **ACC inbox and reply**: attaches with the local ACC CLI, resolves workspaces from session records
+  and the event log, and never guesses an identity.
+- **Identity resolution without guessing**: exact ids or unique prefixes of at least six characters
+  across the Antigravity conversation DB, the Claude session registry, and Codex rollout files.
+  Duplicate names, ambiguous prefixes, and cross-platform collisions return `failed` with a
+  candidate list.
+- **Structured verdicts**: `sent`, `queued`, `failed`, and `unknown` come from JSON receipts,
+  delivery enums, exit codes, and rollout file evidence — never from substring sniffing.
+- **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
+  packages. 1,591 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
+  2026-12-15 with `wc -l hcb.py native/*.py`).
+
+## Current version
+
+**v0.1.0** — 2026-12-15 — [Release v0.1.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
+
+Local acceptance on 2026-12-15: `python -m unittest discover -s tests -v` → 77 cases pass;
+`python hcb.py --version` → `hcb 0.1.0`; `git diff --check` is clean. No CI pipeline is configured.
+Release history is recorded in [CHANGELOG.md](CHANGELOG.md).
+
+## Requirements
+
+- **Operating system**: Windows 10/11. Window enumeration and named pipes are Win32 APIs; the ACC
+  and Codex paths are portable, while the Claude pipe is Windows-only.
+- **Python**: 3.9 or newer, standard library only. Nothing to `pip install`.
+- **Prerequisites by channel** — install only what you use:
+  - **Antigravity** — the desktop app installed and running.
+  - **Codex** — `codex app-server --listen ws://127.0.0.1:4599` running in the background.
+  - **Claude Desktop** — the Code tab session open (the pipe only exists while the session lives).
+  - **`inbox` / `reply`** — ACC installed (`acc` on `PATH`) and this host attached as a participant.
+
+## Install and run
+
+Patchbay is not published to PyPI or any package manager; install it by cloning the repository.
+
+```bash
+git clone https://github.com/YangToCome/Patchbay.git
+cd Patchbay
+python hcb.py --version
+python hcb.py --help
+python hcb.py list
+```
+
+Optional — make `hcb` callable from anywhere (this is how it is meant to be used, since agents run
+in project directories). Use the shim that matches your shell:
+
+```bash
+# Git Bash / WSL
+mkdir -p ~/.local/bin
+printf '#!/usr/bin/env sh\nexec python "%s/hcb.py" "$@"\n' "$PWD" > ~/.local/bin/hcb
+chmod +x ~/.local/bin/hcb
+```
+
+```powershell
+# Windows PowerShell / CMD
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
+$shim = "$env:USERPROFILE\.local\bin\hcb.cmd"
+"@echo off`r`npython `"$PWD\hcb.py`" %*" | Set-Content -Encoding ASCII $shim
+```
+
+Then add `%USERPROFILE%\.local\bin` to `PATH` (or `~/.local/bin` under Git Bash).
+
+Quick run: `python hcb.py list` prints one line per discovered session; pick an id from that output
+and run `python hcb.py send <id> "message"`. Sending into an Antigravity, Codex, or Claude session
+reaches that harness and may consume model usage there.
+
+## Usage
+
+| Command | What it does |
+|---|---|
+| `hcb --version` / `hcb -V` | Print `hcb <version>` from the runtime version source and exit `0`. |
+| `hcb list` | One line per session: `agy <conversationId> …`, `codex <threadId> …`, `claude <sessionId> …`, `acc=<participant>`. `--json` prints the full discovery record, `--json-out <file>` also writes it, `--probe` adds per-session `agentapi` reachability checks (slow). |
+| `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id (exact or unique prefix of at least six characters). `--resume` resumes a Codex thread and runs one turn (this triggers the other agent's model — it is deliberately *not* the default). Compatible explicit flags: `--agy`, `--codex`, `--codex-resume`, `--claude`. |
+| `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` blocks up to `N` seconds; `--cwd DIR` pins the workspace directory. Alias: `receive`. |
+| `hcb reply <messageId> "msg"` | Reply as the recipient of that message. Workspace and identity are looked up from the local ACC event log. The legacy form `hcb reply <participant> <messageId> "msg"` remains supported; `--cwd DIR` overrides workspace lookup. |
+
+`send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
+carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
+object, carrying `detail.reason` on classified failures. `hcb list --json` (and `--json-out <file>`)
+prints the discovery record: `antigravity`, `codex`, `claude`, and `accBindingsTotal`.
+
+| status | Meaning | Exit code |
+|---|---|---|
+| `sent` | Accepted with a structured receipt or exit code `0` | `0` |
+| `queued` | Queued behind an active turn (agentapi or Codex daemon) | `0` |
+| `received` | `inbox` returned messages | `0` |
+| `failed` | Rejected or unreachable; see `detail` / `detail.reason` | `2` |
+| `unknown` | No structured receipt and not failed; never retried automatically | `3` |
 
 ## How it works
 
@@ -73,59 +208,95 @@ guess — then hands off to the channel that can actually reach that session.
 3. **`unknown` never retries.** An ambiguous result stays ambiguous. Silent re-send of a message into
    someone's context is worse than a failed command.
 4. **Four verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
-   packages. ~1,100 lines of stdlib Python. The thing you install is the thing that runs.
+   packages. 1,591 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
+   the thing that runs.
 
-## Install
+## Configuration
 
-Windows 10/11, Python 3.9+. Nothing to `pip install`.
+Patchbay has no configuration file. Behaviour is controlled by CLI flags and by the local stores the
+harnesses publish under the user profile:
 
-```bash
-git clone https://github.com/YangToCome/Patchbay.git
-cd Patchbay
-python hcb.py --help
-python hcb.py list
-```
-
-Optional — make `hcb` callable from anywhere (this is how it is meant to be used, since agents run
-in project directories). Use the shim that matches your shell:
-
-```bash
-# Git Bash / WSL
-mkdir -p ~/.local/bin
-printf '#!/usr/bin/env sh\nexec python "%s/hcb.py" "$@"\n' "$PWD" > ~/.local/bin/hcb
-chmod +x ~/.local/bin/hcb
-```
-
-```powershell
-# Windows PowerShell / CMD
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
-$shim = "$env:USERPROFILE\.local\bin\hcb.cmd"
-"@echo off`r`npython `"$PWD\hcb.py`" %*" | Set-Content -Encoding ASCII $shim
-```
-
-Then add `%USERPROFILE%\.local\bin` to `PATH` (or `~/.local/bin` under Git Bash).
-
-Prerequisites by channel — install only what you use:
-
-- **Antigravity** — the desktop app installed and running.
-- **Codex** — `codex app-server --listen ws://127.0.0.1:4599` running in the background.
-- **Claude Desktop** — the Code tab session open (the pipe only exists while the session lives).
-- **`inbox` / `reply`** — ACC installed (`acc` on `PATH`) and this host attached as a participant.
-
-## Commands
-
-| Command | What it does |
+| Store | Default location |
 |---|---|
-| `hcb list` | One line per session: `agy <conversationId> …`, `codex <threadId> …`, `claude <sessionId> …`, `acc=<participant>`. `--json` for the full record, `--probe` to test reachability per session (slow). |
-| `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id. `--resume` resumes a Codex thread and runs one turn (this triggers the other agent's model — it is deliberately *not* the default). |
-| `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` to block. |
-| `hcb reply <messageId> "msg"` | Reply as the recipient of that message. Workspace and identity are looked up from the local ACC event log. |
+| Antigravity | `~/.gemini/antigravity/` (`conversation_summaries.db`, `daemon/hub_*.json`) |
+| Codex | `~/.codex/sessions/` and the local `app-server` on `ws://127.0.0.1:4599` |
+| Claude Desktop | `~/.claude/sessions/<pid>.json` and `<pid>.<hash>.key` |
+| ACC | `~/AppData/Local/acc/workspaces/` |
 
-`send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
-carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
-object, carrying `detail.reason` on classified failures. `hcb list --json` (and
-`--json-out <file>`) prints the discovery record: `antigravity`, `codex`, `claude`, and
-`accBindingsTotal`.
+| Item | Default | Notes |
+|---|---|---|
+| Identity prefix minimum | 6 characters | Shorter prefixes are never matched |
+| `hcb list` mode | fast | `--probe` adds per-session `agentapi` reachability checks (8 s timeout each) |
+| `hcb list` process timeout | 240 s | Timeout returns `failed` JSON, exit `2` |
+| `hcb inbox --wait` | 15 s | Inbox call timeout is `max(60, wait + 30)` s |
+| `hcb send` process timeout | 120 s (Claude) / 330 s (`native-send.py`) | Timeout returns `unknown` JSON, exit `3` |
+| Antigravity `agentapi` send timeout | 30 s | |
+| Codex daemon send timeout | 60 s | |
+| Codex `--resume` timeout | 300 s | Timeout returns `unknown`; rollout files are re-checked |
+| Claude pipe auth settle | 0.8 s | Then read-only liveness polling every 0.1 s up to 2.5 s |
+| Codex discovery cap | 25 newest rollout files | Older threads are not listed |
+| `hcb list` text caps | 15 Codex lines / 10 Claude lines | `--json` returns the full set |
+
+The experimental `wsl/` scripts additionally read `WIN_USER`, `WSL_NODE`, `ACC_MCP_JS`,
+`ACC_DATA_HOME`, `ACC_MCP_WORKSPACE`, `ACC_MCP_PARTICIPANT`, and `ACC_RPC_TIMEOUT_MS`; they are not
+required for normal use.
+
+## Project structure
+
+```
+.
+├── .gitattributes
+├── .gitignore
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── LICENSE
+├── README.md
+├── README.zh-CN.md
+├── hcb.py
+├── docs/
+│   └── JOURNAL.md
+├── native/
+│   ├── native-claude.py
+│   ├── native-send.py
+│   └── native-sessions.py
+├── roles/
+│   ├── huanguan/SKILL.md
+│   └── shouxiang/SKILL.md
+├── skill/
+│   ├── SKILL.full.md
+│   ├── SKILL.md
+│   └── SKILL.min.md
+├── tests/
+│   ├── support.py
+│   ├── test_cli.py
+│   ├── test_docs_contract.py
+│   ├── test_identity.py
+│   ├── test_sessions.py
+│   └── test_version.py
+└── wsl/
+    ├── acc-wsl-probe.mjs
+    └── wsl-setup-and-test.sh
+```
+
+Local generated artifacts are gitignored and not part of the distribution: `__pycache__/`,
+`*.py[cod]`, `*.log`, and evidence snapshots such as `.inbox.txt`, `inbox-*.json`, `hist-*.json`,
+`attach-*.json`, and `*-snapshot.json`.
+
+## Dependencies and development
+
+- **Runtime dependencies**: Python 3.9+ standard library only.
+- **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
+  `unittest.mock`).
+- **Test suite**: 77 cases (counted 2026-12-15 with `python -m unittest discover -s tests -v`).
+
+```bash
+python -m unittest discover -s tests -v
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py
+git diff --check
+```
+
+Repository rules (stable branch, scopes, merge topology, gates) are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Status
 
@@ -141,6 +312,15 @@ Measured on one Windows 11 machine, against real harness builds. Honest rather t
 | ACC inbox / reply | ✅ |
 | ZCode / DSH / OpenCode | ⚪ not covered here — they speak ACC natively, use that |
 
+## Versioning and compatibility
+
+Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
+`hcb.py:__version__`; `hcb --version` prints it, and release history lives in
+[CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
+change without notice, so pin to a tag and check the changelog before upgrading. Upgrading is a
+`git pull` to the chosen tag; there is no migration step or state to convert. `hcb list --json`
+only adds fields within a minor series and never removes existing keys.
+
 ## Known limits
 
 - **Windows only.** Window enumeration and named pipes are Windows APIs; the ACC and Codex paths would
@@ -153,33 +333,26 @@ Measured on one Windows 11 machine, against real harness builds. Honest rather t
 - **Closed sessions cannot be replayed.** The Claude pipe only exists while the session is alive.
 - **One machine.** Cross-machine messaging is out of scope.
 
-## Development
+## Contributing
 
-Standard library only — there is nothing to `pip install`. The suite runs on Python 3.9+:
+Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md): work on a short-lived branch from `main`,
+keep commits atomic with the four-part body (impact, decisions, verification, risks), merge with
+`git merge --no-ff`, and run the standard-library test suite plus `git diff --check` before
+committing. No third-party Python packages are accepted.
 
-```bash
-python -m unittest discover -s tests -v
-```
+## Security
 
-Repository rules (stable branch, scopes, merge topology, gates) are in
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Report vulnerabilities privately through GitHub's security advisory form on the repository's
+Security tab (`https://github.com/YangToCome/Patchbay/security/advisories/new`). If private
+reporting is unavailable, open a minimal issue asking for a private channel — do not post exploit
+details publicly.
 
-## Layout
+Trust boundary: Patchbay runs as your local user, reads harness stores under your profile, and uses
+credentials those harnesses publish on the same machine to inject messages into local sessions. It
+opens no network listener of its own. Run it only on a machine and account you trust, review what
+you send, and use `--bypass-sandbox` deliberately (it only affects `codex exec resume`).
 
-```
-hcb.py                  the four verbs; identity and workspace resolution
-native/native-sessions.py   discovery: conversations, threads, sessions, windows, bindings
-native/native-send.py       delivery: agentapi / codex daemon / codex resume
-native/native-claude.py     discovery + delivery: Claude named pipe
-tests/                  stdlib unittest suite (python -m unittest discover -s tests -v)
-CONTRIBUTING.md         repo-level git rules: stable branch, scopes, gates
-skill/                  agent-facing skill text (three sizes) so a model knows how to call it
-roles/                  two role prompts (user side / engineering side) for contract-driven work
-wsl/                    one-shot WSL verification scripts (experimental, unverified on real WSL)
-docs/JOURNAL.md         the engineering log: every round, every measurement, every dead end
-```
-
-## Roles: the cognitive layer
+## Role prompts
 
 The wire only carries messages. Someone still has to decide *what* to send. Two role prompts ship
 alongside it in `roles/`:
@@ -214,6 +387,12 @@ Patchbay stands on other people's work, deliberately: it does not reimplement a 
 
 MIT — see [LICENSE](LICENSE).
 
----
+## More resources
 
-中文说明见 [README.zh-CN.md](README.zh-CN.md)。
+- [CHANGELOG.md](CHANGELOG.md) — release history and known platform limits.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — branch, commit, gate, and release rules.
+- [docs/JOURNAL.md](docs/JOURNAL.md) — the engineering log with every measurement and dead end.
+- [skill/SKILL.full.md](skill/SKILL.full.md) — agent-facing usage guide.
+- [roles/huanguan/SKILL.md](roles/huanguan/SKILL.md) and
+  [roles/shouxiang/SKILL.md](roles/shouxiang/SKILL.md) — the two role prompts.
+- [README.zh-CN.md](README.zh-CN.md) — 简体中文说明。
