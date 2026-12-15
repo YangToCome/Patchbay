@@ -6,6 +6,7 @@ hcb.py -- HCB 通信入口：list / send / inbox / reply
 机械操作（attach/凭据/参数）全部封装，模型只需目标与消息。
 
 用法:
+  hcb --version       输出版本号并退出（-V 等价；版本单一来源 hcb.__version__）
   hcb list
       每会话一行摘要（Antigravity 会话 + Codex 线程 + Claude 运行会话 + ACC 身份绑定）
   hcb list --json     完整 JSON
@@ -35,6 +36,9 @@ hcb.py -- HCB 通信入口：list / send / inbox / reply
   status: sent / queued / received / failed / unknown（语义见 native-send.py）
 """
 import argparse, glob, json, os, re, shutil, sqlite3, subprocess, sys
+
+# 运行时版本单一来源（§2.5：日常开发保持 -dev，仅发布聚合提交定版）
+__version__ = "0.0.0-dev"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
@@ -624,6 +628,9 @@ def main():
     ap = argparse.ArgumentParser(
         prog="hcb", description="HCB 通信: list / send / inbox / reply（"
         "目标自动定位，机械操作已封装）")
+    ap.add_argument("-V", "--version", action="version",
+                    version="%(prog)s " + __version__,
+                    help="输出版本号并退出")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_list = sub.add_parser("list", help="发现桌面窗口与会话（每行一个）")
