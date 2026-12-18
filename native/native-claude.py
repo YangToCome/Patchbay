@@ -231,12 +231,17 @@ def _registry_status(pid, session_id):
     return record.get("status"), record.get("updatedAt")
 
 
-def _settle(pid, session_id, before_updated, window=1.2):
-    """短观察窗内检查目标是否进入 busy / updatedAt 增长。"""
+def _settle(pid, session_id, before_status, before_updated, window=1.2):
+    """短观察窗内检查目标是否“新进入 busy”或 updatedAt 增长。
+
+    目标发送前就已 busy 且 updatedAt 未变化，不足以证明开始处理本条消息。
+    """
     deadline = time.time() + window
     while True:
         status, updated = _registry_status(pid, session_id)
-        if status == "busy" or (updated or 0) > (before_updated or 0):
+        became_busy = status == "busy" and before_status != "busy"
+        grew = (updated or 0) > (before_updated or 0)
+        if became_busy or grew:
             return True
         if time.time() >= deadline:
             return False
@@ -323,7 +328,8 @@ def send(target, message, timeout=20):
                      or (perm is not None and perm not in DIRECT_MODES))
         if hold_mode:
             # 权限门会暂挂外部消息；只有目标真的开始处理才可判 sent
-            if _settle(s["pid"], s.get("sessionId"), before_updated):
+            if _settle(s["pid"], s.get("sessionId"), before_status,
+                       before_updated):
                 return "sent", {"delivery": "accepted", "permissionMode": perm}
             return "unknown", {
                 "delivery": "held_for_approval",

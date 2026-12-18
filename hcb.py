@@ -966,14 +966,20 @@ def main():
     elif args.cmd == "reply":
         if args.stdin or args.message_file:
             try:
-                if args.stdin or args.message_file == "-":
-                    args.third = _resolve_message(None, True, None)
-                else:
-                    args.third = _resolve_message(None, False,
-                                                  args.message_file)
+                body = _resolve_message(None, bool(args.stdin),
+                                        args.message_file)
             except (ValueError, OSError) as exc:
                 out("reply", "failed", ok=False, detail=str(exc))
                 sys.exit(2)
+            if args.third is not None:
+                out("reply", "failed", ok=False,
+                    detail="cannot combine three positional arguments with "
+                           "--stdin/--message-file")
+                sys.exit(2)
+            if args.second is None:
+                args.second = body      # 新语法: reply <messageId> --stdin
+            else:
+                args.third = body       # 旧语法: reply <participant> <mid> --stdin
         sys.exit(do_reply(args.first, args.second, args.third, args.cwd))
 
 
