@@ -99,7 +99,7 @@ answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. 2,444 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
+  packages. 2,456 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
   2026-12-18 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -108,7 +108,7 @@ answered a message.
 
 Release acceptance on 2026-12-15: `python -m unittest discover -s tests -v` → 77 cases pass;
 `python hcb.py --version` → `hcb 0.1.0`; `git diff --check` is clean. The current development
-suite has 140 cases (2026-12-18); unreleased changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+suite has 144 cases (2026-12-18); unreleased changes are recorded in [CHANGELOG.md](CHANGELOG.md).
 No CI pipeline is configured.
 
 ## Requirements
@@ -222,7 +222,7 @@ guess — then hands off to the channel that can actually reach that session.
 3. **`unknown` never retries.** An ambiguous result stays ambiguous. Silent re-send of a message into
    someone's context is worse than a failed command.
 4. **Four verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
-   packages. 2,444 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
+   packages. 2,456 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
    the thing that runs.
 
 ## Configuration
@@ -306,7 +306,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 140 cases (counted 2026-12-18 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 144 cases (counted 2026-12-18 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v

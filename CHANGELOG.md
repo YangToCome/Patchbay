@@ -28,6 +28,12 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `detail.delivery = "held_for_approval"` and `detail.reason =
   "claude_inbound_held"`. `refuse` fails before writing; direct modes return
   `queued` for busy targets and `sent` for idle ones.
+- **Reply stdin routing**: `hcb reply --stdin` / `--message-file` routes the body to
+  the correct positional slot for both new and legacy syntax and rejects three
+  positionals combined with stdin.
+- **Held observation window**: a `bypassPermissions` / `hold` target that was
+  already busy before the send and shows no `updatedAt` growth stays `unknown`
+  with `held_for_approval` instead of a false `sent`.
 - **Unloaded Claude sessions**: when a session is absent from the running
   registry but its transcript remains, normal `send` fails with
   `detail.reason = "claude_session_unloaded"`; explicit `--resume` /
@@ -45,7 +51,7 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `--message-file` (UTF-8, BOM stripped); child messages are passed over stdin.
 - **ACC visibility**: `hcb list --json` exposes `acc.openSessions`; `hcb inbox`
   failures include runnable candidate commands.
-- **Tests**: 140 standard-library `unittest` cases (up from 77).
+- **Tests**: 144 standard-library `unittest` cases (up from 77).
 
 ## v0.1.0 — 2026-12-15
 

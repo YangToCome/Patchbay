@@ -209,6 +209,47 @@ class MessageInputTests(_TempCase):
         send.assert_called_once_with(SID, "multi\nline\n")
 
 
+class ReplyStdinRoutingTests(_TempCase):
+    def setUp(self):
+        super().setUp()
+        self.hcb = support.load("hcb")
+
+    def run_main(self, argv, body="reply body\n"):
+        captured = {}
+
+        def fake_reply(first, second, third, cwd):
+            captured.update(first=first, second=second, third=third, cwd=cwd)
+            return 0
+
+        stdin = io.TextIOWrapper(io.BytesIO(body.encode("utf-8")),
+                                 encoding="utf-8")
+        with mock.patch.object(self.hcb.sys, "argv", argv), \
+                mock.patch.object(self.hcb.sys, "stdin", stdin), \
+                mock.patch.object(self.hcb, "do_reply", side_effect=fake_reply):
+            with self.assertRaises(SystemExit) as ctx:
+                self.hcb.main()
+        return ctx.exception.code, captured
+
+    def test_new_syntax_reply_stdin(self):
+        code, got = self.run_main(["hcb", "reply", "message_1", "--stdin"])
+        self.assertEqual(code, 0)
+        self.assertEqual((got["first"], got["second"], got["third"]),
+                         ("message_1", "reply body\n", None))
+
+    def test_old_syntax_reply_stdin(self):
+        code, got = self.run_main(
+            ["hcb", "reply", "part", "message_1", "--stdin"])
+        self.assertEqual(code, 0)
+        self.assertEqual((got["first"], got["second"], got["third"]),
+                         ("part", "message_1", "reply body\n"))
+
+    def test_three_positionals_plus_stdin_is_refused(self):
+        code, got = self.run_main(
+            ["hcb", "reply", "part", "message_1", "inline", "--stdin"])
+        self.assertEqual(code, 2)
+        self.assertEqual(got, {})
+
+
 class AccSummaryTests(_TempCase):
     def setUp(self):
         super().setUp()
