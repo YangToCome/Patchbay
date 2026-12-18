@@ -79,18 +79,23 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **ACC 收件箱与回复**：通过本机 ACC CLI attach，依据会话记录与事件日志解析工作区，不猜身份。
 - **不猜身份的目标解析**：在 Antigravity 会话库、Claude 会话注册表与 Codex rollout 文件之间，仅接受
   完整 ID 或至少 6 位的唯一前缀；同名、歧义前缀与跨平台碰撞一律返回 `failed` 并列出候选。
-- **只认结构化判定**：`sent`、`queued`、`failed`、`unknown` 来自 JSON 回执、投递枚举、退出码与
-  rollout 文件证据，绝不从人类可读输出里嗅子串。
+- **只认结构化判定**：`sent`、`queued`、`failed`、`unknown` 来自 JSON 回执、投递枚举、退出码、
+  权限门与 rollout 文件证据，绝不从人类可读输出里嗅子串。Claude 目标处于 `bypassPermissions` 或
+  `hold` 模式时返回 `unknown` 且 `detail.delivery = "held_for_approval"`，不再假报 `sent`。
+- **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
+  `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
+- **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
+  stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 合计 1,591 行标准库 Python（2026-12-15 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 合计 2,444 行标准库 Python（2026-12-18 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
 **v0.1.0** —— 2026-12-15 —— [Release v0.1.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
 
-2026-12-15 本地验收：`python -m unittest discover -s tests -v` 77 项全部通过；
-`python hcb.py --version` 输出 `hcb 0.1.0`；`git diff --check` 无输出。项目未配置 CI。
-版本历史记录在 [CHANGELOG.md](CHANGELOG.md)。
+2026-12-15 发布验收：`python -m unittest discover -s tests -v` 77 项全部通过；
+`python hcb.py --version` 输出 `hcb 0.1.0`；`git diff --check` 无输出。当前开发分支单测为 140 项
+（2026-12-18）；未发布变更记录在 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -143,23 +148,28 @@ $shim = "$env:USERPROFILE\.local\bin\hcb.cmd"
 | 命令 | 作用 |
 |---|---|
 | `hcb --version` / `hcb -V` | 输出 `hcb <版本号>` 并以退出码 `0` 结束，版本来自运行时单一来源。 |
-| `hcb list` | 每会话一行：`agy <conversationId> …`、`codex <threadId> …`、`claude <sessionId> …`、`acc=<participant>`。`--json` 输出完整发现记录，`--json-out <file>` 同时写入文件，`--probe` 追加逐会话 `agentapi` 可达性探测（慢）。 |
-| `hcb send <id> "消息"` | 投递进该会话，平台按 ID 自动推断（完整 ID 或至少 6 位的唯一前缀）。`--resume` 恢复 Codex 线程并跑一轮（会触发对方模型 —— 所以刻意不做默认）。兼容的显式旗标：`--agy`、`--codex`、`--codex-resume`、`--claude`。 |
+| `hcb list` | 每会话一行：`agy <conversationId> …`、`codex <threadId> …`、`claude <sessionId> … perm=<permissionMode>`、`acc=<participant>`。`--json` 输出完整发现记录，`--json-out <file>` 同时写入文件，`--probe` 追加逐会话 `agentapi` 可达性探测（慢）。`--self` 只输出当前 AI 会话的确定性身份（无法证明时 failed，退出码 `2`）。 |
+| `hcb send <id> "消息"` | 投递进该会话，平台按 ID 自动推断（完整 ID 或至少 6 位的唯一前缀）。`--resume` 对 Codex 线程跑一轮，或唤醒已卸载的 Claude 会话（Claude 亦可用 `--claude-resume <id>`）；会触发对方模型，刻意不做默认。`--from <platform:id>` / `--raw` 控制回邮信封。`--stdin` 或 `--message-file <path>` 免 Shell 转义读入正文。兼容显式旗标：`--agy`、`--codex`、`--codex-resume`、`--claude`。 |
 | `hcb inbox [participant]` | 读 ACC 收件箱，不唤醒对端。省略 `participant` 时按当前目录解析；`--wait N` 最多阻塞 `N` 秒；`--cwd DIR` 指定工作区目录。别名：`receive`。 |
-| `hcb reply <messageId> "消息"` | 以该消息收件人的身份回复。工作区与身份从本地 ACC 事件日志反查。旧语法 `hcb reply <participant> <messageId> "消息"` 仍兼容；`--cwd DIR` 可覆盖工作区反查。 |
+| `hcb reply <messageId> "消息"` | 以该消息收件人的身份回复 ACC 消息。工作区与身份从本地 ACC 事件日志反查。旧语法 `hcb reply <participant> <messageId> "消息"` 仍兼容；`--cwd DIR` 可覆盖工作区反查；`--stdin` / `--message-file` 提供正文。 |
 
 `send`、`inbox`、`reply` 输出 JSON：`ok`、`action`、`status`；`send` 在选定投递通道后另带
-`channel`。`detail` 为说明字符串或结构化对象，分类失败时带 `detail.reason`。
-`hcb list --json`（以及 `--json-out <file>`）输出发现记录：`antigravity`、`codex`、`claude`、
-`accBindingsTotal`。
+`channel`。`detail` 为说明字符串或结构化对象，分类失败时带 `detail.reason`，投递细节见
+`detail.delivery`。`hcb list --json`（以及 `--json-out <file>`）输出发现记录：`antigravity`、
+`codex`、`claude`、`accBindingsTotal` 与 `acc.openSessions`；与当前调用者匹配的会话带 `self=true`。
+
+**回信方式。** 有两条路径：由 AI 会话经 `hcb send` 直投的消息以单行信封开头
+`[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]`，用 `hcb send <id> "..."` 回复；
+从 `hcb inbox` 读取的 ACC 消息带 `messageId`，用 `hcb reply <messageId> "..."` 回复。普通人工
+终端不会注入信封。
 
 | status | 含义 | 退出码 |
 |---|---|---|
-| `sent` | 已接受，有结构化回执或退出码 `0` | `0` |
-| `queued` | 排在正在运行的回合之后（agentapi 或 Codex daemon） | `0` |
+| `sent` | 有结构化回执、退出码 `0`，或 Claude 直投模式空闲时接受 | `0` |
+| `queued` | 排在正在运行的回合之后（agentapi、Codex daemon 或忙碌的 Claude 直投会话） | `0` |
 | `received` | `inbox` 返回了消息 | `0` |
-| `failed` | 被拒绝或不可达，原因见 `detail` / `detail.reason` | `2` |
-| `unknown` | 没有结构化回执且未失败，不会自动重试 | `3` |
+| `failed` | 被拒绝或不可达，原因见 `detail` / `detail.reason`（如 `claude_session_unloaded`、`cross_session_refused`、`daemon_unreachable`） | `2` |
+| `unknown` | 没有结构化回执且未失败，不会自动重试。Claude `bypassPermissions` / `hold` 目标在用户批准前返回 `detail.delivery = "held_for_approval"` | `3` |
 
 ## 怎么工作
 
@@ -194,7 +204,7 @@ Codex thread / Claude session）、一个消息身份（ACC participant）。`se
    的错误退出码是 `0`。
 3. **`unknown` 永不重试。** 说不清就是说不清。往别人的上下文里悄悄重发一条消息，比一条报错的命令更糟。
 4. **四个动词，零基础设施。** 没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。
-   `hcb.py` 与 `native/*.py` 合计 1,591 行标准库代码。你装的东西就是你跑的东西。
+   `hcb.py` 与 `native/*.py` 合计 2,444 行标准库代码。你装的东西就是你跑的东西。
 
 ## 配置
 
@@ -213,12 +223,14 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | `hcb list` 模式 | 快速 | `--probe` 追加逐会话 `agentapi` 可达性探测（每个 8 秒超时） |
 | `hcb list` 子进程超时 | 240 秒 | 超时返回 `failed` JSON，退出码 `2` |
 | `hcb inbox --wait` | 15 秒 | 收件箱调用超时为 `max(60, wait + 30)` 秒 |
-| `hcb send` 子进程超时 | 120 秒（Claude）/ 330 秒（`native-send.py`） | 超时返回 `unknown` JSON，退出码 `3` |
+| `hcb send` 子进程超时 | 330 秒（Claude / `native-send.py`） | 超时返回 `unknown` JSON，退出码 `3` |
 | Antigravity `agentapi` 投递超时 | 30 秒 | |
 | Codex daemon 投递超时 | 60 秒 | |
 | Codex `--resume` 超时 | 300 秒 | 超时返回 `unknown`，并重新检查 rollout 文件 |
 | Claude 管道鉴权等待 | 0.8 秒 | 之后每 0.1 秒只读探活一次，最多 2.5 秒 |
-| Codex 发现上限 | 最新 25 个 rollout 文件 | 更早的线程不会列出 |
+| Claude 暂挂观察窗 | 1.2 秒 | `bypassPermissions` / `hold` 目标必须出现 busy 或 `updatedAt` 增长才判 `sent` |
+| Claude `--resume` 超时 | 300 秒 | 超时返回 `unknown`，并重新检查转录文件 `(mtime, size)` |
+| Codex 发现上限 | 最新 25 个线程 | 更早的线程不会列出 |
 | `hcb list` 文本行数上限 | Codex 15 行 / Claude 10 行 | `--json` 返回全量 |
 
 实验性的 `wsl/` 脚本还会读取 `WIN_USER`、`WSL_NODE`、`ACC_MCP_JS`、`ACC_DATA_HOME`、
@@ -251,9 +263,12 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   └── SKILL.min.md
 ├── tests/
 │   ├── support.py
+│   ├── test_claude_verdict.py
 │   ├── test_cli.py
 │   ├── test_docs_contract.py
+│   ├── test_envelope_self_stdin.py
 │   ├── test_identity.py
+│   ├── test_rollout_and_hub.py
 │   ├── test_sessions.py
 │   └── test_version.py
 └── wsl/
@@ -268,7 +283,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **单测规模**：77 项（2026-12-15 以 `python -m unittest discover -s tests -v` 统计）。
+- **单测规模**：140 项（2026-12-18 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -305,8 +320,10 @@ tag，没有迁移步骤或需要转换的状态。同一 minor 系列内 `hcb l
 - **逆向往后再升版就可能失效。** 这些都是私有协议，harness 一次更新就可能静默打断某条通道。
   升级后突然不通，先怀疑这个 —— [`docs/JOURNAL.md`](docs/JOURNAL.md) 记着每条结论是在哪个版本上测的。
 - **`sent` 表示已接受，不等于已回应。** Claude 管道上，外部进程自己没有收件箱，拿不到投递回执，
-  `sent` 只代表服务器收下了。
-- **已关闭的会话追不回来。** Claude 的管道只在会话存活期间存在。
+  `sent` 只代表服务器收下了。目标处于 `bypassPermissions` 或 `hold` 模式时，外部消息会被暂挂等待用户
+  批准，此时返回 `unknown` 且 `detail.delivery = "held_for_approval"`，绝不报 `sent`。
+- **已关闭的 Claude 会话需要 `--resume`。** 命名管道只在会话 worker 存活期间存在；已卸载标签页在
+  显式 `--resume` 唤醒前会返回 `claude_session_unloaded`。
 - **单机。** 跨机器通信不在范围内。
 
 ## 贡献指南
@@ -350,7 +367,7 @@ Patchbay 刻意站在别人的工作上，不重造消息总线：
   `inbox` / `reply` 背后的跨 harness 存储。
 - [sessionFlow](https://github.com/HarryHeYu/sessionFlow)（MIT）—— 会话发现与历史索引。
 - [codex-sendmessage](https://github.com/fezdk/codex-sendmessage)（MIT）—— Codex daemon 消息。
-- Claude Code 的 peer-messaging 管道协议注释，来自 2.1.330 随包发布的 `uds-messaging` 模块。
+- Claude Code 的 peer-messaging 管道协议注释，来自 2.1.347 随包发布的 `uds-messaging` 模块。
 
 ## 许可
 
