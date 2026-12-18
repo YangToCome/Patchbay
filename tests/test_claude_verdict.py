@@ -210,6 +210,19 @@ class DeliveryVerdictTests(_TempCase):
         self.assertEqual(status, "queued")
         self.assertEqual(detail["delivery"], "queued_on_busy_session")
 
+    def test_bypass_mode_already_busy_without_growth_is_unknown(self):
+        self.set_mode("bypassPermissions")
+        support.write(os.path.join(self.sessions, "100.json"),
+                      json.dumps({"sessionId": SID, "name": "demo",
+                                  "cwd": self.cwd, "status": "busy",
+                                  "updatedAt": 1, "hostSessionId": HOST_ID,
+                                  "messagingSocketPath":
+                                      "\\\\.\\pipe\\LOCAL\\cc-msg-" + "b" * 32})
+                      + "\n")
+        status, detail = self.run_send(status_after="busy", updated_after=1)
+        self.assertEqual(status, "unknown")
+        self.assertEqual(detail["delivery"], "held_for_approval")
+
     def test_closed_pipe_is_failed(self):
         self.set_mode("auto")
         status, detail = self.run_send(alive=False)
