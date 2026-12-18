@@ -424,6 +424,14 @@ def resume_session(session_id, message, timeout=300):
                       "tail": (out or err)[-500:] or None}
 
 
+def _read_stdin_message():
+    """--stdin：读取 UTF-8（去 BOM）正文；空输入抛 ValueError。"""
+    text = sys.stdin.buffer.read().decode("utf-8-sig")
+    if not text.strip():
+        raise ValueError("stdin message is empty")
+    return text
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Deliver a message into a running Claude session's pipe.")
@@ -431,6 +439,8 @@ def main(argv=None):
                     help="list running Claude sessions as JSON")
     ap.add_argument("--resume", action="store_true",
                     help="wake an unloaded session via claude -p --resume")
+    ap.add_argument("--stdin", action="store_true",
+                    help="read the message body from standard input")
     ap.add_argument("target", nargs="?",
                     help="sessionId, pid, unique prefix or unique name")
     ap.add_argument("message", nargs="?")
@@ -438,13 +448,27 @@ def main(argv=None):
     if args.list:
         print(json.dumps(find_sessions(), ensure_ascii=False, indent=1))
         return 0
-    if args.target is None or args.message is None:
+    if args.target is None:
+        print(__doc__)
+        return 2
+    if args.stdin:
+        try:
+            message = _read_stdin_message()
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "action": "send",
+                              "status": "failed", "channel": "claude-pipe",
+                              "platform": "claude", "target": args.target,
+                              "detail": str(exc)}, ensure_ascii=False))
+            return 2
+    else:
+        message = args.message
+    if message is None:
         print(__doc__)
         return 2
     if args.resume:
-        status, detail = resume_session(args.target, args.message)
+        status, detail = resume_session(args.target, message)
     else:
-        status, detail = send(args.target, args.message)
+        status, detail = send(args.target, message)
     print(json.dumps({"ok": status in ("sent", "queued"), "action": "send",
                       "status": status, "channel": "claude-pipe",
                       "platform": "claude", "target": args.target,
