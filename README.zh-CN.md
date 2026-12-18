@@ -87,14 +87,14 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 合计 2,444 行标准库 Python（2026-12-18 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 合计 2,456 行标准库 Python（2026-12-18 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
 **v0.1.0** —— 2026-12-15 —— [Release v0.1.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
 
 2026-12-15 发布验收：`python -m unittest discover -s tests -v` 77 项全部通过；
-`python hcb.py --version` 输出 `hcb 0.1.0`；`git diff --check` 无输出。当前开发分支单测为 140 项
+`python hcb.py --version` 输出 `hcb 0.1.0`；`git diff --check` 无输出。当前开发分支单测为 144 项
 （2026-12-18）；未发布变更记录在 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
@@ -204,7 +204,7 @@ Codex thread / Claude session）、一个消息身份（ACC participant）。`se
    的错误退出码是 `0`。
 3. **`unknown` 永不重试。** 说不清就是说不清。往别人的上下文里悄悄重发一条消息，比一条报错的命令更糟。
 4. **四个动词，零基础设施。** 没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。
-   `hcb.py` 与 `native/*.py` 合计 2,444 行标准库代码。你装的东西就是你跑的东西。
+   `hcb.py` 与 `native/*.py` 合计 2,456 行标准库代码。你装的东西就是你跑的东西。
 
 ## 配置
 
@@ -283,7 +283,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **单测规模**：140 项（2026-12-18 以 `python -m unittest discover -s tests -v` 统计）。
+- **单测规模**：144 项（2026-12-18 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
