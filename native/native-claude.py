@@ -34,20 +34,34 @@ failed + reason=claude_session_unloaded，提示显式 --resume；--resume 走
   python native-claude.py --resume <sessionId> "消息"
   python native-claude.py --list            # 列运行中的 Claude 会话（JSON）
 """
-import argparse, glob, json, os, subprocess, sys, time
+import argparse, glob, json, os, shutil, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
 PROJECTS_DIR = os.path.join(HOME, ".claude", "projects")
-HOST_SESSIONS_DIR = os.path.join(
-    os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local"),
-    "Claude-3p", "claude-code-sessions")
-CLAUDE_EXE = "claude"
+LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or os.path.join(
+    HOME, "AppData", "Local")
+HOST_SESSIONS_DIR = os.path.join(LOCALAPPDATA, "Claude-3p",
+                                 "claude-code-sessions")
+CLAUDE_3P_DIR = os.path.join(LOCALAPPDATA, "Claude-3p", "claude-code")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 DIRECT_MODES = ("auto", "acceptEdits", "default", "plan")
 HOLD_MODE = "bypassPermissions"
+
+
+def _find_claude_exe():
+    """claude 可执行文件发现：PATH 优先，其次本地 Claude-3p 最新副本。"""
+    exe = shutil.which("claude")
+    if exe:
+        return exe
+    candidates = glob.glob(os.path.join(CLAUDE_3P_DIR, "**", "claude.exe"),
+                           recursive=True)
+    existing = [c for c in candidates if os.path.isfile(c)]
+    if existing:
+        return max(existing, key=os.path.getmtime)
+    return "claude"
 
 
 def _read_json(path):
@@ -381,16 +395,62 @@ def _is_live(session_id):
     return None
 
 
-def resume_session(session_id, message, timeout=300):
-    """显式唤醒已卸载会话：claude -p --resume <sessionId> <message>。
+def _transcript_cwd(transcripts, max_lines=50):
+    """扫描转录前若干行 JSON，取首个字符串 cwd 字段。"""
+    for path in transcripts:
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                for _ in range(max_lines):
+                    line = fh.readline()
+                    if not line:
+                        break
+                    try:
+                        record = json.loads(line)
+                    except Exception:
+                        continue
+                    cwd = record.get("cwd") if isinstance(record, dict) else None
+                    if isinstance(cwd, str) and cwd.strip():
+                        return cwd
+        except OSError:
+            continue
+    return None
 
-    先确认该会话当前不在运行注册表中（防并发写冲突），
-    再以转录文件 (mtime, size) 增长作为结构化投递证据。
+
+def _session_cwd(session_id, transcripts):
+    """会话所属项目目录：host 记录优先，转录回退；非真实目录返回 None。"""
+    host = _host_record(session_id)
+    cwd = (host or {}).get("cwd")
+    if not (isinstance(cwd, str) and os.path.isdir(cwd)):
+        cwd = _transcript_cwd(transcripts)
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        return cwd
+    return None
+
+
+def resume_session(target, message, timeout=300):
+    """显式唤醒已卸载会话：claude -p --resume <sessionId>（正文经 stdin）。
+
+    先解析 target（完整 id / >= 6 位唯一前缀），多候选判歧义；
+    确认会话未在运行注册表中（防并发写冲突），再以转录文件
+    (mtime, size) 增长作为结构化投递证据。
     """
+    matches = find_matches(target)
+    if not matches:
+        return "failed", {
+            "reason": "claude_session_not_found",
+            "note": "no running session or transcript matches %r" % (target,)}
+    if len(matches) > 1:
+        return "failed", {
+            "reason": "claude_session_ambiguous",
+            "candidates": sorted(m.get("sessionId") for m in matches),
+            "note": "target %r matched %d sessions; pass the full sessionId"
+                    % (target, len(matches))}
+    session_id = matches[0].get("sessionId") or target
     live_pid = _is_live(session_id)
     if live_pid:
         return "failed", {
             "reason": "claude_session_already_live",
+            "sessionId": session_id,
             "pid": int(live_pid),
             "note": "session is already running; use a normal send instead "
                     "of --resume"}
@@ -398,34 +458,42 @@ def resume_session(session_id, message, timeout=300):
     if not transcripts:
         return "failed", {
             "reason": "claude_session_not_found",
+            "sessionId": session_id,
             "note": "no transcript found for sessionId %s under projects dir"
                     % session_id}
     before = _transcript_snapshot(transcripts)
-    cmd = [CLAUDE_EXE, "-p", "--resume", session_id, message]
+    cwd = _session_cwd(session_id, transcripts)
+    cmd = [_find_claude_exe(), "-p", "--resume", session_id]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL,
+                           input=message.encode("utf-8"),
+                           cwd=cwd,
                            creationflags=CREATE_NO_WINDOW)
         timed_out = False
     except subprocess.TimeoutExpired:
         timed_out = True
         p = None
     except OSError as exc:
-        return "failed", f"claude CLI spawn failed: {exc}"
+        return "failed", {"reason": "claude_resume_failed",
+                          "sessionId": session_id,
+                          "note": "claude CLI spawn failed: %s" % exc}
 
     after = _transcript_snapshot(_transcripts(session_id) or transcripts)
     grew = _transcript_grew(before, after)
     if timed_out:
         return ("unknown", {"delivery": "resume_timeout",
+                            "sessionId": session_id,
                             "note": "claude --resume timed out; transcript "
                                     "changed=%s" % grew})
     out = (p.stdout or b"").decode("utf-8", errors="replace").strip()
     err = (p.stderr or b"").decode("utf-8", errors="replace").strip()
     if p.returncode == 0:
         return "sent", {"delivery": "resumed_turn",
+                        "sessionId": session_id,
                         "transcriptGrew": grew,
                         "tail": out[-400:] or None}
     return "failed", {"reason": "claude_resume_failed",
+                      "sessionId": session_id,
                       "exitCode": p.returncode,
                       "tail": (out or err)[-500:] or None}
 
@@ -473,11 +541,14 @@ def main(argv=None):
         return 2
     if args.resume:
         status, detail = resume_session(args.target, message)
+        resolved = detail.get("sessionId") if isinstance(detail, dict) else None
+        target = resolved or args.target
     else:
         status, detail = send(args.target, message)
+        target = args.target
     print(json.dumps({"ok": status in ("sent", "queued"), "action": "send",
                       "status": status, "channel": "claude-pipe",
-                      "platform": "claude", "target": args.target,
+                      "platform": "claude", "target": target,
                       "detail": detail}, ensure_ascii=False))
     if status in ("sent", "queued"):
         return 0

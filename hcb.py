@@ -212,11 +212,14 @@ def do_list(args):
                        "/ CODEX_THREAD_ID in local registries)"},
             ensure_ascii=False))
         return 2
+    if self_only and not args.json_out:
+        # 自身身份已由 detect_self() 确定性得到，无需再枚举桌面会话
+        print(json.dumps({"ok": True, "action": "list", "status": "self",
+                          "self": me}, ensure_ascii=False))
+        return 0
     cmd = [sys.executable, os.path.join(HERE, "native", "native-sessions.py")]
     if not args.probe:
         cmd.append("--fast")  # 默认快速；仅显式 --probe 才逐会话探测
-    if args.json_out:
-        cmd += ["--json-out", args.json_out]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=240,
                            creationflags=CREATE_NO_WINDOW)
@@ -231,13 +234,23 @@ def do_list(args):
                          ensure_ascii=False))
         return 2
     text = p.stdout.decode("utf-8", errors="replace")
+    try:
+        record = json.loads(text)
+    except Exception:
+        record = None
+    if isinstance(record, dict):
+        record = _mark_self(record, me)
+        record["acc"] = {"openSessions": acc_summary()}
+        if args.json_out:
+            with open(args.json_out, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False, indent=1))
     if self_only:
         print(json.dumps({"ok": True, "action": "list", "status": "self",
                           "self": me}, ensure_ascii=False))
         return 0
-    if not args.json:
+    if not args.json and isinstance(record, dict):
         try:
-            d = _mark_self(json.loads(text), me)
+            d = record
             lines = []
             for s in d["antigravity"]["sessions"]:
                 if s.get("_error") or not s.get("conversationId"):
@@ -268,14 +281,9 @@ def do_list(args):
             return 0
         except Exception:
             pass
-    if args.json:
-        try:
-            d = _mark_self(json.loads(text), me)
-            d["acc"] = {"openSessions": acc_summary()}
-            print(json.dumps(d, ensure_ascii=False, indent=1))
-            return 0 if p.returncode == 0 else 2
-        except Exception:
-            pass
+    if args.json and isinstance(record, dict):
+        print(json.dumps(record, ensure_ascii=False, indent=1))
+        return 0 if p.returncode == 0 else 2
     print(text)
     return 0 if p.returncode == 0 else 2
 
@@ -500,7 +508,10 @@ def do_send(args):
     except OSError as exc:
         return _send_fail("message input unreadable: %s" % exc,
                           getattr(args, "target", None))
-    sender = _parse_from(getattr(args, "from_", None)) or detect_self()
+    try:
+        sender = _parse_from(getattr(args, "from_", None)) or detect_self()
+    except ValueError as exc:
+        return _send_fail(str(exc), getattr(args, "target", None))
     body = _with_envelope(body, sender, bool(getattr(args, "raw", False)))
 
     claude_resume = getattr(args, "claude_resume", None)
@@ -714,13 +725,25 @@ def _mark_self(data, me):
 
 
 def _parse_from(value):
-    """--from <platform:id> 或 <id> -> {platform, id}。"""
-    if not value:
+    """--from <platform:id> 或 <id> -> {platform, id}；非法输入抛 ValueError。"""
+    if value is None:
         return None
-    if ":" in value:
-        platform, _, sid = value.partition(":")
-        return {"platform": platform or None, "id": sid}
-    return {"platform": None, "id": value}
+    raw = value.strip()
+    if not raw:
+        raise ValueError("--from requires a non-empty sender id")
+    if ":" in raw:
+        platform, _, sid = raw.partition(":")
+        platform, sid = platform.strip(), sid.strip()
+    else:
+        platform, sid = None, raw
+    if not sid:
+        raise ValueError("--from requires a non-empty sender id "
+                         "(got %r)" % value)
+    for part in (platform, sid):
+        if part and any(ch.isspace() for ch in part):
+            raise ValueError("--from must not contain whitespace: %r"
+                             % value)
+    return {"platform": platform or None, "id": sid}
 
 
 def _with_envelope(message, me, raw=False):

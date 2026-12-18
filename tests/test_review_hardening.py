@@ -147,7 +147,6 @@ class ResumeTargetResolutionTests(_TempCase):
                 fh.write('{"type":"assistant"}\n')
             return mock.Mock(returncode=0, stdout=b"ok", stderr=b"")
 
-        stdin = io.TextIOWrapper(io.BytesIO(b"hello"), encoding="utf-8")
         with mock.patch.object(self.nc.subprocess, "run",
                                side_effect=fake_run), \
                 mock.patch.object(self.nc.sys, "argv",
@@ -207,7 +206,8 @@ class HcbListHardeningTests(_TempCase):
         self.assertEqual(code, 0)
         self.assertNotIn("--json-out", run.call_args.args[0])
         stdout_payload = json.loads(out)
-        file_payload = json.load(open(out_path, encoding="utf-8"))
+        with open(out_path, encoding="utf-8") as fh:
+            file_payload = json.load(fh)
         self.assertEqual(stdout_payload, file_payload)
         self.assertEqual(file_payload["acc"], {"openSessions": acc})
         self.assertTrue(file_payload["claude"]["sessions"][0]["self"])
@@ -224,7 +224,8 @@ class HcbListHardeningTests(_TempCase):
                 Namespace(probe=False, json=False, json_out=out_path,
                           self_only=False))
         self.assertEqual(code, 0)
-        payload = json.load(open(out_path, encoding="utf-8"))
+        with open(out_path, encoding="utf-8") as fh:
+            payload = json.load(fh)
         self.assertIn("acc", payload)
         self.assertTrue(payload["claude"]["sessions"][0]["self"])
 
