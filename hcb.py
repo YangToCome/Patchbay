@@ -65,7 +65,12 @@ AGY_DB = os.path.join(AGY_DIR, "conversation_summaries.db")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
 ROLLOUT_RE = re.compile(
     r"^rollout-.+?-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?\.jsonl$")
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 def out(action, status, ok=None, **extra):
@@ -285,18 +290,52 @@ def _agy_matches(tid):
             con.close()
 
 
+def _read_session_meta_id(path):
+    """rollout 首行 session_meta.payload.id/session_id 是权威 threadId。"""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            first = fh.readline()
+        d = json.loads(first)
+    except Exception:
+        return None
+    if d.get("type") != "session_meta":
+        return None
+    payload = d.get("payload") or {}
+    for key in ("id", "session_id"):
+        val = payload.get(key)
+        if isinstance(val, str) and UUID_RE.match(val):
+            return val.lower()
+    return None
+
+
+def _rollout_thread_id(path):
+    """rollout 文件 -> 权威 threadId 或 None。
+
+    Codex 0.178 起文件名可能是
+    ``rollout-<ts>-<uuid1>_<historyBaseUuid>.jsonl``（分页历史）。
+    优先取首行 session_meta 的 id/session_id，回退取文件名首段 UUID。
+    """
+    name = os.path.basename(path)
+    m = ROLLOUT_RE.match(name)
+    if not m:
+        return None
+    meta_id = _read_session_meta_id(path)
+    return meta_id or m.group(1).lower()
+
+
 def _codex_rollouts():
-    """threadId -> [rollout 路径]。文件名严格按 UUID 尾段正则提取，
-    不做无边界子串匹配（避免 "2026" / "11" 误命中日期前缀）。"""
+    """threadId -> [rollout 路径]。同一线程的单/双 UUID 文件归并到一起。"""
     out = {}
     if not os.path.isdir(CODEX_SESSIONS):
         return out
     for dirpath, _dirs, names in os.walk(CODEX_SESSIONS):
         for n in names:
-            m = ROLLOUT_RE.match(n)
-            if m:
-                out.setdefault(m.group(1).lower(), []).append(
-                    os.path.join(dirpath, n))
+            if not (n.startswith("rollout-") and n.endswith(".jsonl")):
+                continue
+            path = os.path.join(dirpath, n)
+            tid = _rollout_thread_id(path)
+            if tid:
+                out.setdefault(tid, []).append(path)
     return out
 
 
@@ -394,6 +433,32 @@ def _ambiguity(tid, platform, matches):
             % (tid, _describe_candidates(rows))), rows
 
 
+def _relay_child_output(p, tid):
+    """转发子进程 JSON；空输出或非 JSON 时兜底合成标准 failed JSON。"""
+    text = p.stdout.decode("utf-8", errors="replace").strip()
+    err = p.stderr.decode("utf-8", errors="replace").strip()
+    parsed = None
+    if text:
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = None
+    if isinstance(parsed, dict):
+        print(text)
+        if err:
+            print(err, file=sys.stderr)
+        return p.returncode
+    detail = {"reason": "child_output_invalid",
+              "childExit": p.returncode,
+              "stdout": text[:400] or None,
+              "stderr": err[:400] or None}
+    print(json.dumps({"ok": False, "action": "send", "status": "failed",
+                      "target": tid, "detail": detail}, ensure_ascii=False))
+    if err and not text:
+        print(err, file=sys.stderr)
+    return p.returncode if p.returncode not in (0,) else 2
+
+
 def do_send(args):
     explicit = None
     explicit_val = None
@@ -455,11 +520,7 @@ def do_send(args):
                               tid, status="unknown")
         except OSError as exc:
             return _send_fail(f"claude channel spawn failed: {exc}", tid)
-        print(p.stdout.decode("utf-8", errors="replace").strip())
-        err = p.stderr.decode("utf-8", errors="replace").strip()
-        if err:
-            print(err, file=sys.stderr)
-        return p.returncode
+        return _relay_child_output(p, tid)
     cmd = [sys.executable, os.path.join(HERE, "native", "native-send.py")]
     cmd += ["--agy" if mode == "agy" else
             ("--codex-resume" if mode == "codex-resume" else "--codex"), tid]
@@ -478,11 +539,7 @@ def do_send(args):
                           status="unknown")
     except OSError as exc:
         return _send_fail(f"native-send spawn failed: {exc}", tid)
-    print(p.stdout.decode("utf-8", errors="replace").strip())
-    err = p.stderr.decode("utf-8", errors="replace").strip()
-    if err:
-        print(err, file=sys.stderr)
-    return p.returncode
+    return _relay_child_output(p, tid)
 
 
 def _inbox_candidates(cwd):

@@ -13,7 +13,7 @@ native-sessions.py -- HCB 原生桌面会话发现
 用法: python native-sessions.py [--fast] [--json-out <path>]
   --fast  跳过 agentapi 逐会话可达性探测
 """
-import argparse, ctypes, glob, json, os, re, shutil, sqlite3, subprocess, sys
+import argparse, ctypes, glob, json, os, re, shutil, socket, sqlite3, subprocess, sys
 from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
@@ -24,25 +24,99 @@ ACC_DATA = os.path.join(HOME, "AppData", "Local", "acc", "workspaces")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
 CODEX_SEND = shutil.which("codex-sendmessage") or os.path.join(
     HOME, ".local", "bin", "codex-sendmessage.exe")
-CODEX_WS_URL = "ws://127.0.0.1:4599"
+CODEX_WS_HOST = "127.0.0.1"
+CODEX_WS_PORT = 4599
+CODEX_WS_URL = "ws://%s:%d" % (CODEX_WS_HOST, CODEX_WS_PORT)
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
-def newest_hub():
-    """桌面 LS 端点：hub_<httpPort>.json（pid/端口/CSRF token）。"""
-    hubs = glob.glob(os.path.join(AGY_DIR, "daemon", "hub_*.json"))
-    if not hubs:
-        return None
-    hub = max(hubs, key=os.path.getmtime)
+def daemon_reachable(port=CODEX_WS_PORT, timeout=1.0, host=CODEX_WS_HOST):
+    """Codex app-server 端口是否可连接（只读探测）。"""
     try:
-        with open(hub, encoding="utf-8") as fh:
-            data = json.load(fh)
-        data["_path"] = hub
-        data["_mtime"] = os.path.getmtime(hub)
-        return data
-    except Exception as exc:
-        return {"_error": str(exc), "_path": hub}
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _pid_alive(pid):
+    """Win32 OpenProcess + GetExitCodeProcess 判定 PID 存活（259=STILL_ACTIVE）。"""
+    try:
+        from ctypes import wintypes
+    except ImportError:
+        return None
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
+                                            ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = wintypes.DWORD(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _port_open(port, timeout=0.3, host="127.0.0.1"):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def live_hub():
+    """-> (存活 hub 或 None, 僵尸 hub 文件数)。
+
+    遍历全部 hub_*.json（mtime 降序），逐个校验字段齐全、PID 存活、
+    端口可连接；返回首个存活 hub，并统计所有非存活文件数量。
+    """
+    hubs = glob.glob(os.path.join(AGY_DIR, "daemon", "hub_*.json"))
+    hubs.sort(key=os.path.getmtime, reverse=True)
+    live = None
+    stale = 0
+    for path in hubs:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            stale += 1
+            continue
+        ok = (data.get("pid") and data.get("httpPort")
+              and data.get("csrfToken")
+              and _pid_alive(data.get("pid"))
+              and _port_open(data["httpPort"]))
+        if not ok:
+            stale += 1
+            continue
+        if live is None:
+            data["alive"] = True
+            data["_path"] = path
+            data["_mtime"] = os.path.getmtime(path)
+            live = data
+    return live, stale
+
+
+def newest_hub():
+    """兼容包装：首个存活 hub（无存活则为 None）。"""
+    hub, _stale = live_hub()
+    return hub
 
 
 def enum_windows():
@@ -221,6 +295,41 @@ def acc_bindings():
     return result
 
 
+ROLLOUT_RE = re.compile(
+    r"^rollout-.+?-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?\.jsonl$")
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _read_session_meta_id(path):
+    """rollout 首行 session_meta.payload.id/session_id 是权威 threadId。"""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            d = json.loads(fh.readline())
+    except Exception:
+        return None
+    if d.get("type") != "session_meta":
+        return None
+    payload = d.get("payload") or {}
+    for key in ("id", "session_id"):
+        val = payload.get(key)
+        if isinstance(val, str) and UUID_RE.match(val):
+            return val.lower()
+    return None
+
+
+def _rollout_thread_id(path):
+    """rollout 文件 -> 权威 threadId 或 None（优先 session_meta，回退首段 UUID）。"""
+    m = ROLLOUT_RE.match(os.path.basename(path))
+    if not m:
+        return None
+    return _read_session_meta_id(path) or m.group(1).lower()
+
+
 def codex_threads():
     """Codex 线程清单（与桌面 App 共享 CODEX_HOME）。
     codex-sendmessage sessions 给名称/预览/CWD；rollout 文件给完整 id 与 mtime。"""
@@ -237,20 +346,21 @@ def codex_threads():
                     {"status": m.group(2), "title": m.group(3).strip(), "cwd": m.group(4).strip()})
     except Exception:
         pass
-    # 2) rollout 文件（完整 threadId + 最近活动时间）——唯一权威清单
-    files = []
+    # 2) rollout 文件（权威 threadId + 最近活动时间）
+    by_thread = {}
     for root, _dirs, names in os.walk(CODEX_SESSIONS):
         for n in names:
-            if n.startswith("rollout-") and n.endswith(".jsonl"):
-                files.append(os.path.join(root, n))
-    files.sort(key=os.path.getmtime, reverse=True)
+            if not (n.startswith("rollout-") and n.endswith(".jsonl")):
+                continue
+            path = os.path.join(root, n)
+            tid = _rollout_thread_id(path)
+            if tid:
+                by_thread.setdefault(tid, []).append(path)
+    files = sorted((max(paths, key=os.path.getmtime), tid)
+                   for tid, paths in by_thread.items())
+    files.sort(key=lambda pair: os.path.getmtime(pair[0]), reverse=True)
     out = []
-    for f in files[:25]:
-        base = os.path.basename(f)[:-6]
-        m = re.match(r"rollout-(.+?)-([0-9a-f]{8}-[0-9a-f]{4}.+)$", base)
-        if not m:
-            continue
-        tid = m.group(2)
+    for f, tid in files[:25]:
         info = threads.get(tid[:8], {})
         meta = {}
         first_user = ""
@@ -275,8 +385,6 @@ def codex_threads():
                         continue
         except Exception:
             pass
-        if any(t["threadId"] == tid for t in out):  # resume 产生同 id 新文件，保留最新
-            continue
         out.append({
             "threadId": tid,
             "title": info.get("title") or first_user[:40],
@@ -284,6 +392,8 @@ def codex_threads():
             "status": info.get("status", "notLoaded"),
             "lastActivity": datetime.fromtimestamp(os.path.getmtime(f), timezone.utc).isoformat(),
             "rollout": f,
+            "rollouts": sorted(by_thread[tid],
+                               key=os.path.getmtime, reverse=True),
             "originator": meta.get("originator"),
         })
     return out
@@ -309,7 +419,7 @@ def codex_installed(codex_windows=None):
 
 
 def build_result(fast=False):
-    hub = newest_hub()
+    hub, stale_hubs = live_hub()
     wins = enum_windows()
     bindings = acc_bindings()
 
@@ -354,12 +464,18 @@ def build_result(fast=False):
     except Exception as exc:
         claude_block = {"sessions": [], "_error": str(exc)}
 
+    if hub and "_error" not in hub:
+        endpoint = {k: hub.get(k) for k in
+                    ("pid", "httpsPort", "httpPort", "lsVersion")}
+        endpoint["alive"] = True
+        endpoint["staleHubCount"] = stale_hubs
+    else:
+        endpoint = {"alive": False, "staleHubCount": stale_hubs}
+
     return {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "antigravity": {
-            "desktopEndpoint": ({k: hub.get(k) for k in
-                                 ("pid", "httpsPort", "httpPort", "lsVersion")}
-                                if hub and "_error" not in hub else hub),
+            "desktopEndpoint": endpoint,
             "windows": [{k: w[k] for k in ("pid", "title", "w", "h", "minimized")}
                         for w in agy_windows],
             "sessions": agy_sessions,
@@ -369,6 +485,7 @@ def build_result(fast=False):
                            "windows": [{k: w[k] for k in
                                         ("pid", "title", "w", "h", "minimized")}
                                        for w in codex_windows]},
+            "daemonReachable": daemon_reachable(),
             "sessions": codex_sessions,
         },
         "claude": claude_block,

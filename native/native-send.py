@@ -25,15 +25,26 @@ native-send.py -- 向一个原生会话发送消息（在原生界面可见、�
 
 返回 JSON: {ok, status, channel, target, detail}   ok = status in (sent, queued)
 """
-import argparse, glob, json, os, re, shutil, subprocess, sys
+import argparse, glob, json, os, re, shutil, socket, subprocess, sys
 
 HOME = os.path.expanduser("~")
 AGY_DAEMON = os.path.join(HOME, ".gemini", "antigravity", "daemon")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
-CODEX_WS_URL = "ws://127.0.0.1:4599"
+CODEX_WS_HOST = "127.0.0.1"
+CODEX_WS_PORT = 4599
+CODEX_WS_URL = "ws://%s:%d" % (CODEX_WS_HOST, CODEX_WS_PORT)
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def daemon_reachable(port=CODEX_WS_PORT, timeout=1.0, host=CODEX_WS_HOST):
+    """Codex app-server 端口是否可连接（只读探测，不发协议帧）。"""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def _resolve(name, fallbacks):
@@ -60,22 +71,107 @@ def emit(status, channel, target, detail):
     return status
 
 
-def newest_hub():
-    """桌面 LS 端点：hub_<httpPort>.json（pid/端口/CSRF token），按 mtime 取最新。"""
-    hubs = glob.glob(os.path.join(AGY_DAEMON, "hub_*.json"))
-    if not hubs:
+def _pid_alive(pid):
+    """Win32 OpenProcess + GetExitCodeProcess 判定 PID 存活（STILL_ACTIVE=259）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
         return None
     try:
-        with open(max(hubs, key=os.path.getmtime), encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return None
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
+                                            ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        code = wintypes.DWORD(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _port_open(port, timeout=0.3, host="127.0.0.1"):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def live_hub():
+    """-> (hub 或 None, 非存活 hub 文件数)。
+
+    遍历全部 hub_*.json（mtime 降序），要求 pid/httpPort/csrfToken 齐全、
+    PID 存活且端口可连接，返回首个真正存活的 hub；其余文件计入 stale。
+    """
+    hubs = glob.glob(os.path.join(AGY_DAEMON, "hub_*.json"))
+    hubs.sort(key=os.path.getmtime, reverse=True)
+    live = None
+    stale = 0
+    for path in hubs:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                hub = json.load(fh)
+        except Exception:
+            stale += 1
+            continue
+        ok = (hub.get("pid") and hub.get("httpPort") and hub.get("csrfToken")
+              and _pid_alive(hub.get("pid"))
+              and _port_open(hub["httpPort"]))
+        if not ok:
+            stale += 1
+            continue
+        if live is None:
+            hub["alive"] = True
+            hub["_path"] = path
+            live = hub
+    return live, stale
+
+
+def newest_hub():
+    """兼容包装：返回首个存活 hub（无存活则为 None）。"""
+    hub, _stale = live_hub()
+    return hub
+
+
+def _agy_reason(text):
+    """Antigravity agentapi 错误文本 -> 结构化 reason（仅错误分类）。"""
+    low = text.lower()
+    if "permissiondenied" in low or "does not match target" in low:
+        return "cross_project_denied"
+    if "csrf" in low or "forbidden" in low or "401" in low or "403" in low:
+        return "csrf_rejected"
+    if ("connection refused" in low or "connection reset" in low
+            or "actively refused" in low or "10061" in low
+            or "timed out" in low or "timeout" in low
+            or "no such host" in low):
+        return "language_server_unreachable"
+    return None
 
 
 def send_agy(conv, text, title):
-    hub = newest_hub()
+    hub, stale = live_hub()
     if not hub:
-        return emit("failed", "agentapi", conv, "no antigravity desktop language server (hub file missing)")
+        return emit("failed", "agentapi", conv,
+                    {"reason": "language_server_unreachable",
+                     "staleHubCount": stale,
+                     "note": "no live antigravity language server "
+                             "(all hub files are stale or missing)"})
     http_port = hub.get("httpPort")
     csrf_token = hub.get("csrfToken")
     if not http_port or not csrf_token:
@@ -104,33 +200,76 @@ def send_agy(conv, text, title):
         pass
     if receipt:
         return emit("sent", "agentapi", conv,
-                    {"recipientId": receipt, "httpPort": hub.get("httpPort"),
+                    {"recipientId": receipt, "httpPort": http_port,
                      "note": "message injected into native conversation"})
+    combined = (out.strip() or err.strip())[:400]
+    reason = _agy_reason(out + "\n" + err)
     if p.returncode == 0:
         # 未失败但拿不到结构化回执 -> unknown，不猜
-        return emit("unknown", "agentapi", conv,
-                    {"response": (out.strip() or err.strip())[:400]})
-    return emit("failed", "agentapi", conv,
-                {"response": (out.strip() or err.strip())[:400]})
+        detail = {"response": combined}
+        if reason:
+            detail["reason"] = reason
+        return emit("unknown", "agentapi", conv, detail)
+    detail = {"response": combined}
+    if reason:
+        detail["reason"] = reason
+    else:
+        detail["reason"] = "language_server_unreachable"
+    return emit("failed", "agentapi", conv, detail)
 
 
 ROLLOUT_RE = re.compile(
     r"^rollout-.+?-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?\.jsonl$")
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _read_session_meta_id(path):
+    """rollout 首行 session_meta.payload.id/session_id 是权威 threadId。"""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            d = json.loads(fh.readline())
+    except Exception:
+        return None
+    if d.get("type") != "session_meta":
+        return None
+    payload = d.get("payload") or {}
+    for key in ("id", "session_id"):
+        val = payload.get(key)
+        if isinstance(val, str) and UUID_RE.match(val):
+            return val.lower()
+    return None
+
+
+def _rollout_thread_id(path):
+    """rollout 文件 -> 权威 threadId 或 None。
+
+    优先首行 session_meta（分页历史可能让文件名带第二个 UUID），
+    回退取文件名首段 UUID。
+    """
+    m = ROLLOUT_RE.match(os.path.basename(path))
+    if not m:
+        return None
+    return _read_session_meta_id(path) or m.group(1).lower()
 
 
 def _scan_rollouts():
-    """threadId -> [rollout 路径]。严格按文件名 UUID 尾段提取，
-    不做无边界子串匹配。"""
+    """threadId -> [rollout 路径]，单/双 UUID 文件归并到同一线程。"""
     out = {}
     if not os.path.isdir(CODEX_SESSIONS):
         return out
     for dirpath, _dirs, names in os.walk(CODEX_SESSIONS):
         for n in names:
-            m = ROLLOUT_RE.match(n)
-            if m:
-                out.setdefault(m.group(1).lower(), []).append(
-                    os.path.join(dirpath, n))
+            if not (n.startswith("rollout-") and n.endswith(".jsonl")):
+                continue
+            path = os.path.join(dirpath, n)
+            tid = _rollout_thread_id(path)
+            if tid:
+                out.setdefault(tid, []).append(path)
     return out
 
 
@@ -165,6 +304,10 @@ def _find_rollout(tid):
 def _classify_send_error(text):
     """把 codex-sendmessage 的 CLI 错误分类为 reason（仅错误分类，非成功判定）。"""
     low = text.lower()
+    if ("could not connect" in low or "connection refused" in low
+            or "actively refused" in low or "10061" in low
+            or "connection timed out" in low or "etimedout" in low):
+        return "daemon_unreachable"
     if "no root codex session" in low:
         return "daemon does not know this thread; use --codex-resume to run a turn explicitly"
     if "active writer" in low or "cannot be resumed" in low:
@@ -178,6 +321,11 @@ def send_codex(tid, text):
     """投递模式：仅走 daemon（codex-sendmessage send --json）。
     判定只认结构化 delivery 字段（queued_on_active_turn / started_turn）。
     daemon 未知线程 -> failed（提示显式 --codex-resume），不自动改道。"""
+    if not daemon_reachable():
+        return emit("failed", "codex-daemon", tid,
+                    {"reason": "daemon_unreachable",
+                     "note": "start the Codex app-server first: "
+                             "codex app-server --listen %s" % CODEX_WS_URL})
     try:
         p = subprocess.run([CODEX_SEND, "--url", CODEX_WS_URL, "send", "--json",
                             tid, text],
