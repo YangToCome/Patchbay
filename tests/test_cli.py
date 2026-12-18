@@ -111,6 +111,10 @@ class InboxCandidateTests(unittest.TestCase):
 class SendContractTests(unittest.TestCase):
     def setUp(self):
         self.hcb = support.load("hcb")
+        patcher = mock.patch.object(self.hcb, "detect_self",
+                                    return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_target_and_explicit_flag_conflict_is_refused(self):
         code, out = capture(self.hcb.do_send,
@@ -176,7 +180,7 @@ class SendContractTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(payload["status"], "failed")
 
-    def test_message_is_passed_after_double_dash(self):
+    def test_message_is_passed_via_stdin(self):
         ok = {"ok": True, "platform": "codex",
               "id": "aaaaaaaa-1111-2222-3333-444444444444"}
         proc = mock.Mock(returncode=0, stdout=b'{"status":"sent"}',
@@ -187,9 +191,9 @@ class SendContractTests(unittest.TestCase):
             capture(self.hcb.do_send, send_args(target="aaaaaa",
                                                 message="- item"))
         cmd = run.call_args.args[0]
-        self.assertEqual(cmd[-1], "- item")
-        self.assertIn("--", cmd)
-        self.assertLess(cmd.index("--"), cmd.index("- item"))
+        self.assertIn("--stdin", cmd)
+        self.assertNotIn("- item", cmd)
+        self.assertEqual(run.call_args.kwargs.get("input"), b"- item")
 
 
 class ListContractTests(unittest.TestCase):

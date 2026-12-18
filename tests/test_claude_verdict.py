@@ -279,6 +279,7 @@ class HcbClaudeWiringTests(_TempCase):
     def setUp(self):
         super().setUp()
         self.hcb = support.load("hcb")
+        self.patch(self.hcb, "detect_self", lambda: None)
 
     def args(self, **kw):
         base = dict(agy=None, codex=None, codex_resume=None, claude=None,
