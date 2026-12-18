@@ -23,7 +23,8 @@ class BuildResultTests(unittest.TestCase):
             "read_summaries": lambda: [],
             "codex_threads": lambda: [],
             "acc_bindings": lambda: {},
-            "newest_hub": lambda: None,
+            "live_hub": lambda: (None, 0),
+            "daemon_reachable": lambda: False,
             "_load_claude_sessions": lambda: [],
             "codex_installed": lambda wins=None: True,
         }
@@ -50,10 +51,18 @@ class BuildResultTests(unittest.TestCase):
         self.assertFalse(result["codex"]["desktopApp"]["installed"])
 
     def test_partial_hub_does_not_raise(self):
-        result = self.build(newest_hub=lambda: {"httpPort": 1})
+        result = self.build(live_hub=lambda: ({"httpPort": 1}, 2))
         endpoint = result["antigravity"]["desktopEndpoint"]
         self.assertEqual(endpoint.get("httpPort"), 1)
         self.assertIsNone(endpoint.get("csrfToken"))
+        self.assertTrue(endpoint.get("alive"))
+        self.assertEqual(endpoint.get("staleHubCount"), 2)
+
+    def test_no_live_hub_reports_not_alive(self):
+        result = self.build(live_hub=lambda: (None, 5))
+        endpoint = result["antigravity"]["desktopEndpoint"]
+        self.assertFalse(endpoint["alive"])
+        self.assertEqual(endpoint["staleHubCount"], 5)
 
 
 class CodexInstalledTests(unittest.TestCase):
@@ -105,8 +114,8 @@ class SendHubDefenceTests(unittest.TestCase):
         return json.loads(buf.getvalue().strip())
 
     def test_send_agy_missing_http_port_fails_cleanly(self):
-        with mock.patch.object(self.send, "newest_hub",
-                               return_value={"csrfToken": "t"}), \
+        with mock.patch.object(self.send, "live_hub",
+                               return_value=({"csrfToken": "t"}, 0)), \
                 mock.patch.object(self.send.subprocess, "run") as run:
             payload = self.capture(self.send.send_agy, "conv", "hi", "title")
         self.assertEqual(payload["status"], "failed")
@@ -114,8 +123,8 @@ class SendHubDefenceTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_send_agy_missing_csrf_fails_cleanly(self):
-        with mock.patch.object(self.send, "newest_hub",
-                               return_value={"httpPort": 1}), \
+        with mock.patch.object(self.send, "live_hub",
+                               return_value=({"httpPort": 1}, 0)), \
                 mock.patch.object(self.send.subprocess, "run") as run:
             payload = self.capture(self.send.send_agy, "conv", "hi", "title")
         self.assertEqual(payload["status"], "failed")
