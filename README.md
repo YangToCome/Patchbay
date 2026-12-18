@@ -90,18 +90,26 @@ answered a message.
   Duplicate names, ambiguous prefixes, and cross-platform collisions return `failed` with a
   candidate list.
 - **Structured verdicts**: `sent`, `queued`, `failed`, and `unknown` come from JSON receipts,
-  delivery enums, exit codes, and rollout file evidence — never from substring sniffing.
+  delivery enums, exit codes, permission parity, and rollout file evidence — never from substring
+  sniffing. Claude targets in `bypassPermissions` or `hold` mode report `unknown` with
+  `detail.delivery = "held_for_approval"` instead of a false `sent`.
+- **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
+  `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
+  the receiver can answer directly (plain terminals are left untouched).
+- **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
+  multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. 1,591 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
-  2026-12-15 with `wc -l hcb.py native/*.py`).
+  packages. 2,444 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
+  2026-12-18 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
 **v0.1.0** — 2026-12-15 — [Release v0.1.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
 
-Local acceptance on 2026-12-15: `python -m unittest discover -s tests -v` → 77 cases pass;
-`python hcb.py --version` → `hcb 0.1.0`; `git diff --check` is clean. No CI pipeline is configured.
-Release history is recorded in [CHANGELOG.md](CHANGELOG.md).
+Release acceptance on 2026-12-15: `python -m unittest discover -s tests -v` → 77 cases pass;
+`python hcb.py --version` → `hcb 0.1.0`; `git diff --check` is clean. The current development
+suite has 140 cases (2026-12-18); unreleased changes are recorded in [CHANGELOG.md](CHANGELOG.md).
+No CI pipeline is configured.
 
 ## Requirements
 
@@ -154,23 +162,29 @@ reaches that harness and may consume model usage there.
 | Command | What it does |
 |---|---|
 | `hcb --version` / `hcb -V` | Print `hcb <version>` from the runtime version source and exit `0`. |
-| `hcb list` | One line per session: `agy <conversationId> …`, `codex <threadId> …`, `claude <sessionId> …`, `acc=<participant>`. `--json` prints the full discovery record, `--json-out <file>` also writes it, `--probe` adds per-session `agentapi` reachability checks (slow). |
-| `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id (exact or unique prefix of at least six characters). `--resume` resumes a Codex thread and runs one turn (this triggers the other agent's model — it is deliberately *not* the default). Compatible explicit flags: `--agy`, `--codex`, `--codex-resume`, `--claude`. |
+| `hcb list` | One line per session: `agy <conversationId> …`, `codex <threadId> …`, `claude <sessionId> … perm=<permissionMode>`, `acc=<participant>`. `--json` prints the full discovery record, `--json-out <file>` also writes it, `--probe` adds per-session `agentapi` reachability checks (slow). `--self` prints only the calling AI session's deterministic identity (failed, exit `2`, when none can be proven). |
+| `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id (exact or unique prefix of at least six characters). `--resume` runs one turn on a Codex thread or wakes an unloaded Claude session (`--claude-resume <id>` is equivalent for Claude); this triggers the other agent's model and is deliberately *not* the default. `--from <platform:id>` / `--raw` control the reply envelope. `--stdin` or `--message-file <path>` read the body without shell quoting. Compatible explicit flags: `--agy`, `--codex`, `--codex-resume`, `--claude`. |
 | `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` blocks up to `N` seconds; `--cwd DIR` pins the workspace directory. Alias: `receive`. |
-| `hcb reply <messageId> "msg"` | Reply as the recipient of that message. Workspace and identity are looked up from the local ACC event log. The legacy form `hcb reply <participant> <messageId> "msg"` remains supported; `--cwd DIR` overrides workspace lookup. |
+| `hcb reply <messageId> "msg"` | Reply as the recipient of an ACC message. Workspace and identity are looked up from the local ACC event log. The legacy form `hcb reply <participant> <messageId> "msg"` remains supported; `--cwd DIR` overrides workspace lookup; `--stdin` / `--message-file` supply the body. |
 
 `send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
 carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
-object, carrying `detail.reason` on classified failures. `hcb list --json` (and `--json-out <file>`)
-prints the discovery record: `antigravity`, `codex`, `claude`, and `accBindingsTotal`.
+object, carrying `detail.reason` on classified failures and `detail.delivery` for verdict nuance.
+`hcb list --json` (and `--json-out <file>`) prints the discovery record: `antigravity`, `codex`,
+`claude`, `accBindingsTotal`, and `acc.openSessions`; sessions matching the caller get `self=true`.
+
+**Replying.** There are two reply paths. A message delivered by `hcb send` from an AI session starts
+with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]`; answer it with
+`hcb send <id> "..."`. A message read from `hcb inbox` carries an ACC `messageId`; answer it with
+`hcb reply <messageId> "..."`. Plain human terminals do not get an envelope.
 
 | status | Meaning | Exit code |
 |---|---|---|
-| `sent` | Accepted with a structured receipt or exit code `0` | `0` |
-| `queued` | Queued behind an active turn (agentapi or Codex daemon) | `0` |
+| `sent` | Accepted with a structured receipt, exit code `0`, or direct Claude idle acceptance | `0` |
+| `queued` | Queued behind an active turn (agentapi, Codex daemon, or busy direct Claude session) | `0` |
 | `received` | `inbox` returned messages | `0` |
-| `failed` | Rejected or unreachable; see `detail` / `detail.reason` | `2` |
-| `unknown` | No structured receipt and not failed; never retried automatically | `3` |
+| `failed` | Rejected or unreachable; see `detail` / `detail.reason` (e.g. `claude_session_unloaded`, `cross_session_refused`, `daemon_unreachable`) | `2` |
+| `unknown` | No structured receipt and not failed; never retried automatically. Claude `bypassPermissions` / `hold` targets report `detail.delivery = "held_for_approval"` here until the user approves | `3` |
 
 ## How it works
 
@@ -208,7 +222,7 @@ guess — then hands off to the channel that can actually reach that session.
 3. **`unknown` never retries.** An ambiguous result stays ambiguous. Silent re-send of a message into
    someone's context is worse than a failed command.
 4. **Four verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
-   packages. 1,591 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
+   packages. 2,444 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
    the thing that runs.
 
 ## Configuration
@@ -229,12 +243,14 @@ harnesses publish under the user profile:
 | `hcb list` mode | fast | `--probe` adds per-session `agentapi` reachability checks (8 s timeout each) |
 | `hcb list` process timeout | 240 s | Timeout returns `failed` JSON, exit `2` |
 | `hcb inbox --wait` | 15 s | Inbox call timeout is `max(60, wait + 30)` s |
-| `hcb send` process timeout | 120 s (Claude) / 330 s (`native-send.py`) | Timeout returns `unknown` JSON, exit `3` |
+| `hcb send` process timeout | 330 s (Claude / `native-send.py`) | Timeout returns `unknown` JSON, exit `3` |
 | Antigravity `agentapi` send timeout | 30 s | |
 | Codex daemon send timeout | 60 s | |
 | Codex `--resume` timeout | 300 s | Timeout returns `unknown`; rollout files are re-checked |
 | Claude pipe auth settle | 0.8 s | Then read-only liveness polling every 0.1 s up to 2.5 s |
-| Codex discovery cap | 25 newest rollout files | Older threads are not listed |
+| Claude hold observation window | 1.2 s | `bypassPermissions` / `hold` targets must show busy or `updatedAt` growth to count as `sent` |
+| Claude `--resume` timeout | 300 s | Timeout returns `unknown`; transcript `(mtime, size)` is re-checked |
+| Codex discovery cap | 25 newest threads | Older threads are not listed |
 | `hcb list` text caps | 15 Codex lines / 10 Claude lines | `--json` returns the full set |
 
 The experimental `wsl/` scripts additionally read `WIN_USER`, `WSL_NODE`, `ACC_MCP_JS`,
@@ -268,9 +284,12 @@ required for normal use.
 │   └── SKILL.min.md
 ├── tests/
 │   ├── support.py
+│   ├── test_claude_verdict.py
 │   ├── test_cli.py
 │   ├── test_docs_contract.py
+│   ├── test_envelope_self_stdin.py
 │   ├── test_identity.py
+│   ├── test_rollout_and_hub.py
 │   ├── test_sessions.py
 │   └── test_version.py
 └── wsl/
@@ -287,7 +306,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 77 cases (counted 2026-12-15 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 140 cases (counted 2026-12-18 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -329,8 +348,11 @@ only adds fields within a minor series and never removes existing keys.
   channel silently. When something stops working after an upgrade, suspect this first — the journal in
   [`docs/JOURNAL.md`](docs/JOURNAL.md) records the exact build each finding was measured against.
 - **`sent` means accepted, not answered.** For the Claude pipe an external process has no inbox of its
-  own, so no delivery receipt comes back. `sent` = the server took it.
-- **Closed sessions cannot be replayed.** The Claude pipe only exists while the session is alive.
+  own, so no delivery receipt comes back. `sent` = the server took it. Targets in `bypassPermissions`
+  or `hold` mode park external messages for user approval; those return `unknown` with
+  `detail.delivery = "held_for_approval"`, never `sent`.
+- **Closed Claude sessions need `--resume`.** The named pipe only exists while the session worker is
+  alive; an unloaded tab fails with `claude_session_unloaded` until `--resume` wakes it.
 - **One machine.** Cross-machine messaging is out of scope.
 
 ## Contributing
@@ -381,7 +403,7 @@ Patchbay stands on other people's work, deliberately: it does not reimplement a 
 - [sessionFlow](https://github.com/HarryHeYu/sessionFlow) (MIT) — session discovery and history index.
 - [codex-sendmessage](https://github.com/fezdk/codex-sendmessage) (MIT) — Codex daemon messaging.
 - Protocol notes on the Claude Code peer-messaging pipe were derived from the shipped `uds-messaging`
-  module in Claude Code 2.1.330.
+  module in Claude Code 2.1.347.
 
 ## License
 

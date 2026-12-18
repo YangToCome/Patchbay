@@ -4,6 +4,49 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased
+
+### Fixed
+
+- **Codex paginated rollouts**: files named
+  `rollout-<ts>-<threadId>_<historyBaseId>.jsonl` (Codex 0.178) now resolve to
+  the authoritative `threadId` from `session_meta.payload.id` (falling back to
+  the first UUID in the filename). `list`, `send`, and `--resume` aggregate
+  every rollout file of a thread and no longer emit composite pseudo-ids.
+- **Codex daemon reachability**: `hcb list --json` exposes
+  `codex.daemonReachable`; `send_codex` pre-checks `127.0.0.1:4599` and returns
+  `detail.reason = "daemon_unreachable"` with the start command.
+- **Antigravity hub liveness**: hub selection validates PID liveness and port
+  reachability, exposes `alive` / `staleHubCount`, and classifies `send_agy`
+  failures (`cross_project_denied`, `csrf_rejected`,
+  `language_server_unreachable`).
+- **Child output fallback**: `hcb send` synthesizes standard `failed` JSON when
+  a child exits non-zero with empty or non-JSON stdout.
+- **Claude delivery verdicts**: `permissionMode` and `crossSessionInbound` are
+  resolved through `hostSessionId`. `bypassPermissions` / `hold` targets never
+  report `sent` without activity evidence — they return `unknown` with
+  `detail.delivery = "held_for_approval"` and `detail.reason =
+  "claude_inbound_held"`. `refuse` fails before writing; direct modes return
+  `queued` for busy targets and `sent` for idle ones.
+- **Unloaded Claude sessions**: when a session is absent from the running
+  registry but its transcript remains, normal `send` fails with
+  `detail.reason = "claude_session_unloaded"`; explicit `--resume` /
+  `--claude-resume` wakes it via `claude -p --resume <sessionId>`.
+
+### Added
+
+- **`hcb list --self`**: deterministic self-identification by cross-checking
+  environment variables against the authoritative registries; `list` marks the
+  matching session with `self=true`.
+- **Reply envelope**: `hcb send` accepts `--from` and `--raw`. AI sessions get
+  a single-line `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]`
+  header; plain human terminals are unchanged.
+- **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and
+  `--message-file` (UTF-8, BOM stripped); child messages are passed over stdin.
+- **ACC visibility**: `hcb list --json` exposes `acc.openSessions`; `hcb inbox`
+  failures include runnable candidate commands.
+- **Tests**: 140 standard-library `unittest` cases (up from 77).
+
 ## v0.1.0 — 2026-12-15
 
 First public release. Patchbay (command `hcb`) connects already-running native
