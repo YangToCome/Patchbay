@@ -367,7 +367,8 @@ def _candidate_rows(cands):
                 rows.append({"platform": "claude",
                              "id": c.get("sessionId") or str(c.get("pid")),
                              "pid": c.get("pid"), "name": c.get("name"),
-                             "cwd": c.get("cwd")})
+                             "cwd": c.get("cwd"),
+                             "unloaded": bool(c.get("unloaded"))})
             else:
                 rows.append({"platform": platform, "id": c})
     return rows
@@ -404,8 +405,11 @@ def resolve_target(tid):
                           % (tid, _describe_candidates(rows)),
                 "candidates": rows}
     if len(rows) == 1:
-        return {"ok": True, "platform": rows[0]["platform"],
-                "id": rows[0]["id"]}
+        result = {"ok": True, "platform": rows[0]["platform"],
+                  "id": rows[0]["id"]}
+        if rows[0].get("unloaded"):
+            result["unloaded"] = True
+        return result
     return {"ok": False, "status": "failed",
             "detail": "unknown id %r; run 'hcb list' to get a valid "
                       "conversationId / sessionId / threadId" % (tid,)}
@@ -460,11 +464,13 @@ def _relay_child_output(p, tid):
 
 
 def do_send(args):
+    claude_resume = getattr(args, "claude_resume", None)
     explicit = None
     explicit_val = None
     for name, val in (("agy", args.agy), ("codex", args.codex),
                       ("codex-resume", args.codex_resume),
-                      ("claude", args.claude)):
+                      ("claude", args.claude),
+                      ("claude-resume", claude_resume)):
         if val:
             explicit, explicit_val = name, val
             break
@@ -476,31 +482,46 @@ def do_send(args):
     if not tid:
         return _send_fail("missing target id; run 'hcb list' first")
 
-    if explicit:
+    resume_claude = False
+    target_unloaded = False
+    mode = None
+    if explicit in ("claude", "claude-resume"):
+        mode = "claude"
+        matches = _claude_matches(tid)
+        if len(matches) > 1:
+            detail, rows = _ambiguity(tid, "claude", matches)
+            return _send_fail(detail, tid, candidates=rows)
+        if matches:
+            tid = matches[0].get("sessionId") or str(matches[0]["pid"])
+            target_unloaded = bool(matches[0].get("unloaded"))
+        if explicit == "claude-resume" or args.resume:
+            resume_claude = True
+    elif explicit:
         mode = explicit
         matcher = {"agy": _agy_matches, "codex": _codex_matches,
-                   "codex-resume": _codex_matches,
-                   "claude": _claude_matches}[mode]
+                   "codex-resume": _codex_matches}[mode]
         matches = matcher(tid)
         if len(matches) > 1:
-            platform = "claude" if mode == "claude" else (
-                "agy" if mode == "agy" else "codex")
+            platform = "agy" if mode == "agy" else "codex"
             detail, rows = _ambiguity(tid, platform, matches)
             return _send_fail(detail, tid, candidates=rows)
         if matches:
-            if mode == "claude":
-                tid = matches[0].get("sessionId") or str(matches[0]["pid"])
-            else:
-                tid = matches[0]
+            tid = matches[0]
     elif args.resume:
         res = resolve_target(tid)
         if not res["ok"]:
             return _send_fail(res["detail"], tid,
                               candidates=res.get("candidates", []))
-        if res["platform"] != "codex":
-            return _send_fail("--resume only applies to codex threads", tid)
-        tid = res["id"]
-        mode = "codex-resume"
+        if res["platform"] == "claude":
+            tid = res["id"]
+            target_unloaded = bool(res.get("unloaded"))
+            resume_claude = True
+        elif res["platform"] != "codex":
+            return _send_fail("--resume only applies to codex threads "
+                              "or Claude sessions", tid)
+        else:
+            tid = res["id"]
+            mode = "codex-resume"
     else:
         res = resolve_target(tid)
         if not res["ok"]:
@@ -508,12 +529,22 @@ def do_send(args):
                               candidates=res.get("candidates", []))
         tid = res["id"]
         mode = res["platform"]
+        target_unloaded = bool(res.get("unloaded"))
 
-    if mode == "claude":
-        cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py"),
-               "--", tid, args.message]
+    if mode == "claude" or resume_claude:
+        if not resume_claude and target_unloaded:
+            return _send_fail(
+                {"reason": "claude_session_unloaded",
+                 "sessionId": tid,
+                 "note": "session worker is not running (Claude Desktop "
+                         "unloads idle tabs); wake it with: hcb send %s "
+                         "\"...\" --resume" % tid}, tid)
+        cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py")]
+        if resume_claude:
+            cmd += ["--resume"]
+        cmd += ["--", tid, args.message]
         try:
-            p = subprocess.run(cmd, capture_output=True, timeout=120,
+            p = subprocess.run(cmd, capture_output=True, timeout=330,
                                creationflags=CREATE_NO_WINDOW)
         except subprocess.TimeoutExpired:
             return _send_fail("claude channel timed out; result unknown",
@@ -707,8 +738,10 @@ def main():
     g.add_argument("--codex-resume", metavar="THREAD_ID", dest="codex_resume")
     g.add_argument("--claude", metavar="SESSION_ID_OR_PID",
                    help="显式走 Claude 管道通道（一般无需给出，id 自动判定）")
+    g.add_argument("--claude-resume", metavar="SESSION_ID", dest="claude_resume",
+                   help="唤醒已卸载的 Claude 会话（claude -p --resume 跑一轮）")
     g.add_argument("--resume", action="store_true",
-                   help="对 target 显式执行 codex resume（触发对方模型一轮）")
+                   help="对 target 显式执行 codex resume 或 Claude 唤醒")
     p_send.add_argument("--title", default="ACC peer message")
     p_send.add_argument("--codex-model", default=None)
     p_send.add_argument("--bypass-sandbox", action="store_true")

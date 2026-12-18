@@ -2,56 +2,125 @@
 """
 native-claude.py -- Claude Code 会话管道投递（Claude Desktop 内置 Code 会话）
 
-协议（逆向自 Claude Code 2.1.330 官方 uds-messaging 模块 + 本机实测）：
+协议（实测于 Claude Code 2.1.347 + 本机 Claude Desktop Code 会话）：
 - 会话运行时在 `~/.claude/sessions/<pid>.json` 注册收件箱：
-  {sessionId, cwd, name, status, messagingSocketPath(命名管道), ...}
-- 同目录 `<pid>.<hash>.key` 发布鉴权帧 token: {peerToken, procStartFt, pidDomain}
+  {sessionId, cwd, name, status, hostSessionId, messagingSocketPath(命名管道), ...}
+- 同目录 `<pid>.<hash>.key` 发布鉴权帧 token: {peerToken, ...}
 - 管道帧 = 换行分隔 JSON：
   auth 帧  {"type":"auth","token":"<peerToken>"}   必须首帧
   user 帧  {"type":"user","message":{"content":"..."},"session_id":"<cliSessionId>"}
            session_id 可选（给出时必须匹配，否则被丢弃）
-- 判定（结构化，无输出嗅探）：
-  连接建立+auth 帧写入后连接保持 = 鉴权通过；
-  user 帧写入后探活写入成功 = 帧已被接受 -> sent；
-  任何写失败/连接被服务器关闭 = failed（附原因）。
-  外部进程无自身收件箱地址，服务器不回 peer_message_status 回执，
-  因此 status=sent 表示"服务器已接受进处理队列"，非端到端回执。
+- 宿主会话记录：`%LOCALAPPDATA%\\Claude-3p\\claude-code-sessions\\**\\<hostSessionId>.json`
+  {sessionId, cliSessionId, permissionMode, ...}，permissionMode 决定入站策略。
+
+投递裁决（2.1.347 的 peer_inbound_gate 行为）：
+- 目标 permissionMode=bypassPermissions（或 settings 显式 crossSessionInbound=hold）时，
+  外部管道发送方声明不了权限类（no-mode-asserted），消息会被暂挂等待用户批准，
+  此时绝不报 sent：无活跃证据 -> unknown + delivery=held_for_approval。
+- settings crossSessionInbound=refuse -> failed（不写管道）。
+- 直投模式（auto/acceptEdits 等）：目标原本 busy -> queued，原本 idle -> sent；
+  写入后连接被服务器关闭 -> failed。
+
+四状态严格保持 sent / queued / failed / unknown；细节写入 detail。
+
+未挂载会话：Claude Desktop 空闲后会卸载后台标签页 worker（sessions/<pid>.json 消失，
+但 projects/**/<sessionId>.jsonl 仍在）。此时普通 send 返回
+failed + reason=claude_session_unloaded，提示显式 --resume；--resume 走
+`claude -p --resume <sessionId> <message>` 唤醒一轮，以转录文件 (mtime, size)
+增长作为结构化证据判定 sent / unknown / failed。
 
 用法:
   python native-claude.py <sessionId|pid> "消息"
+  python native-claude.py --resume <sessionId> "消息"
   python native-claude.py --list            # 列运行中的 Claude 会话（JSON）
 """
-import argparse, glob, json, os, sys, time
+import argparse, glob, json, os, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
+PROJECTS_DIR = os.path.join(HOME, ".claude", "projects")
+HOST_SESSIONS_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local"),
+    "Claude-3p", "claude-code-sessions")
+CLAUDE_EXE = "claude"
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+DIRECT_MODES = ("auto", "acceptEdits", "default", "plan")
+HOLD_MODE = "bypassPermissions"
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def _host_record(session_id, host_session_id=None):
+    """hostSessionId -> local_*.json 记录（校验 cliSessionId == sessionId）。"""
+    candidates = []
+    if host_session_id:
+        candidates.extend(glob.glob(os.path.join(
+            HOST_SESSIONS_DIR, "**", host_session_id + ".json"),
+            recursive=True))
+    if not candidates:
+        candidates = glob.glob(os.path.join(HOST_SESSIONS_DIR, "**",
+                                            "local_*.json"), recursive=True)
+    for path in candidates:
+        record = _read_json(path)
+        if not isinstance(record, dict):
+            continue
+        if session_id and record.get("cliSessionId") != session_id:
+            continue
+        return record
+    return None
+
+
+def _cross_session_inbound(cwd):
+    """读取目标 cwd 下 .claude/settings*.json 的 crossSessionInbound。
+
+    settings.local.json 覆盖 settings.json；未设置返回 None。
+    """
+    if not cwd:
+        return None
+    value = None
+    for name in ("settings.json", "settings.local.json"):
+        record = _read_json(os.path.join(cwd, ".claude", name))
+        if isinstance(record, dict) and "crossSessionInbound" in record:
+            value = record.get("crossSessionInbound")
+    return value
 
 
 def find_sessions():
     """全部运行中 Claude 会话 -> [{pid, sessionId, name, cwd, status, tempo,
-    entrypoint, socket, keyFile, updatedAt}]（按 updatedAt 新->旧）。"""
+    entrypoint, hostSessionId, permissionMode, crossSessionInbound, socket,
+    keyFile, updatedAt}]（按 updatedAt 新->旧）。"""
     out = []
     for f in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
         base = os.path.basename(f)[:-5]  # "<pid>"
         if not base.isdigit():
             continue
-        try:
-            with open(f, encoding="utf-8") as fh:
-                d = json.load(fh)
-        except Exception:
+        d = _read_json(f)
+        if not isinstance(d, dict):
             continue
         sock = d.get("messagingSocketPath")
         if not sock:
             continue
         keys = glob.glob(os.path.join(SESSIONS_DIR, base + ".*.key"))
+        sid = d.get("sessionId")
+        host = _host_record(sid, d.get("hostSessionId"))
         out.append({"pid": int(base),
-                    "sessionId": d.get("sessionId"),
+                    "sessionId": sid,
                     "name": d.get("name"),
                     "cwd": d.get("cwd"),
                     "status": d.get("status"),
                     "tempo": d.get("tempo"),
                     "entrypoint": d.get("entrypoint"),
+                    "hostSessionId": d.get("hostSessionId"),
+                    "permissionMode": (host or {}).get("permissionMode"),
+                    "crossSessionInbound": _cross_session_inbound(d.get("cwd")),
                     "socket": sock,
                     "keyFile": keys[0] if keys else None,
                     "updatedAt": d.get("updatedAt")})
@@ -59,11 +128,20 @@ def find_sessions():
     return out
 
 
+def _transcripts(session_id):
+    """sessionId -> 对话转录文件列表（未挂载会话仍存在）。"""
+    if not session_id:
+        return []
+    return glob.glob(os.path.join(PROJECTS_DIR, "**", session_id + ".jsonl"),
+                     recursive=True)
+
+
 def find_matches(target):
     """全部命中会话，按解析优先级：pid/完整 sessionId -> 唯一前缀 -> name。
 
-    同名会话必须全部收集，由调用方在 len(matches) > 1 时判歧义；
-    这里绝不返回“列表第一条”。"""
+    运行中注册表未命中时，回退按转录文件匹配未挂载会话（unloaded=True）；
+    同名会话必须全部收集，由调用方在 len(matches) > 1 时判歧义。
+    """
     sessions = find_sessions()
     exact = [s for s in sessions
              if target == str(s["pid"]) or target == s.get("sessionId")]
@@ -74,7 +152,31 @@ def find_matches(target):
                     if (s.get("sessionId") or "").startswith(target)]
         if prefixed:
             return prefixed
-    return [s for s in sessions if target and s.get("name") == target]
+    named = [s for s in sessions if target and s.get("name") == target]
+    if named:
+        return named
+    unloaded = _unloaded_matches(target)
+    return unloaded
+
+
+def _unloaded_matches(target):
+    """按转录文件名匹配已卸载会话（sessionId 完整或 >= 6 位唯一前缀）。"""
+    if not target:
+        return []
+    found = {}
+    for path in glob.glob(os.path.join(PROJECTS_DIR, "**", "*.jsonl"),
+                          recursive=True):
+        sid = os.path.basename(path)[:-6]
+        if not sid:
+            continue
+        if sid == target or (len(target) >= 6 and sid.startswith(target)):
+            found[sid] = path
+    return [{"pid": None, "sessionId": sid, "name": None,
+             "cwd": None, "status": "unloaded", "socket": None,
+             "keyFile": None, "permissionMode": None,
+             "crossSessionInbound": None, "hostSessionId": None,
+             "transcript": path, "unloaded": True}
+            for sid, path in sorted(found.items())]
 
 
 def _resolve(target):
@@ -119,23 +221,67 @@ def _pipe_alive(pipe):
     return True, "PeekNamedPipe error %d treated as alive" % err
 
 
+def _registry_status(pid, session_id):
+    """读取目标注册表当前 status 与 updatedAt（观察窗内判断是否开始处理）。"""
+    record = _read_json(os.path.join(SESSIONS_DIR, "%s.json" % pid))
+    if not isinstance(record, dict):
+        return None, None
+    if session_id and record.get("sessionId") not in (None, session_id):
+        return None, None
+    return record.get("status"), record.get("updatedAt")
+
+
+def _settle(pid, session_id, before_updated, window=1.2):
+    """短观察窗内检查目标是否进入 busy / updatedAt 增长。"""
+    deadline = time.time() + window
+    while True:
+        status, updated = _registry_status(pid, session_id)
+        if status == "busy" or (updated or 0) > (before_updated or 0):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.15)
+
+
+def _open_pipe(path):
+    """打开命名管道（独立函数，便于测试注入替身）。"""
+    return open(path, "r+b", buffering=0)
+
+
 def send(target, message, timeout=20):
-    """投递消息 -> (status, detail)。status: sent/failed/unknown。"""
+    """投递消息 -> (status, detail)。status: sent/queued/failed/unknown。
+
+    detail 为 None 或结构化 dict（向后兼容旧调用方的字符串判断）。
+    """
     s = _resolve(target)
     if not s:
         live = find_sessions()
         hint = "; live: " + ", ".join(
             str(x["pid"]) + "/" + str(x.get("name") or x.get("sessionId"))[:28]
             for x in live[:5]) if live else "none live"
-        return "failed", f"claude session not found: {target}{hint}"
+        return "failed", {"reason": "claude_session_not_found",
+                          "note": f"claude session not found: {target}{hint}"}
+    if s.get("unloaded"):
+        return "failed", {
+            "reason": "claude_session_unloaded",
+            "sessionId": s.get("sessionId"),
+            "note": "session worker is not running (Claude Desktop unloads "
+                    "idle tabs); run: hcb send %s \"...\" --resume"
+                    % s.get("sessionId")}
+
+    perm = s.get("permissionMode")
+    inbound = s.get("crossSessionInbound")
+    if inbound == "refuse":
+        return "failed", {
+            "reason": "cross_session_refused",
+            "permissionMode": perm,
+            "note": "target settings set crossSessionInbound=refuse; "
+                    "the session will not accept cross-session messages"}
     if not s.get("keyFile"):
         return "failed", (f"no auth key published for pid {s['pid']} "
                           "(session may be shutting down)")
-    try:
-        with open(s["keyFile"], encoding="utf-8") as fh:
-            token = json.load(fh).get("peerToken")
-    except Exception as exc:
-        return "failed", f"key file unreadable: {exc}"
+    token_record = _read_json(s["keyFile"])
+    token = (token_record or {}).get("peerToken")
     if not token:
         return "failed", "key file missing peerToken"
 
@@ -144,10 +290,13 @@ def send(target, message, timeout=20):
                         "session_id": s.get("sessionId")},
                        ensure_ascii=False) + "\n"
     try:
-        pipe = open(s["socket"], "r+b", buffering=0)
+        pipe = _open_pipe(s["socket"])
     except OSError as exc:
         # FileNotFoundError / PermissionError / ERROR_PIPE_BUSY 全部覆盖
         return "failed", f"pipe open failed (session dead or busy?): {exc}"
+
+    before_status = s.get("status")
+    before_updated = s.get("updatedAt")
     try:
         try:
             pipe.write((json.dumps({"type": "auth", "token": token},
@@ -169,7 +318,25 @@ def send(target, message, timeout=20):
             if time.time() >= deadline:
                 break
             time.sleep(0.1)
-        return "sent", None
+
+        hold_mode = (perm == HOLD_MODE or inbound == "hold"
+                     or (perm is not None and perm not in DIRECT_MODES))
+        if hold_mode:
+            # 权限门会暂挂外部消息；只有目标真的开始处理才可判 sent
+            if _settle(s["pid"], s.get("sessionId"), before_updated):
+                return "sent", {"delivery": "accepted", "permissionMode": perm}
+            return "unknown", {
+                "delivery": "held_for_approval",
+                "reason": "claude_inbound_held",
+                "permissionMode": perm,
+                "note": "Target Claude session holds external pipe messages "
+                        "for user approval in bypassPermissions/hold mode; "
+                        "approve in Claude Desktop UI or switch the session "
+                        "to Auto mode."}
+        if before_status == "busy":
+            return "queued", {"delivery": "queued_on_busy_session",
+                              "permissionMode": perm}
+        return "sent", {"delivery": "accepted", "permissionMode": perm}
     finally:
         try:
             pipe.close()
@@ -177,11 +344,93 @@ def send(target, message, timeout=20):
             pass
 
 
+def _transcript_snapshot(paths):
+    snap = {}
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        snap[path] = (st.st_mtime, st.st_size)
+    return snap
+
+
+def _transcript_grew(before, after):
+    for path, sig in after.items():
+        old = before.get(path)
+        if old is None or sig[0] > old[0] or sig[1] > old[1]:
+            return True
+    return False
+
+
+def _is_live(session_id):
+    """注册表中是否存在该 sessionId 的活会话（不要求 socket 字段）。"""
+    for f in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
+        base = os.path.basename(f)[:-5]
+        if not base.isdigit():
+            continue
+        record = _read_json(f)
+        if isinstance(record, dict) and record.get("sessionId") == session_id:
+            return base
+    return None
+
+
+def resume_session(session_id, message, timeout=300):
+    """显式唤醒已卸载会话：claude -p --resume <sessionId> <message>。
+
+    先确认该会话当前不在运行注册表中（防并发写冲突），
+    再以转录文件 (mtime, size) 增长作为结构化投递证据。
+    """
+    live_pid = _is_live(session_id)
+    if live_pid:
+        return "failed", {
+            "reason": "claude_session_already_live",
+            "pid": int(live_pid),
+            "note": "session is already running; use a normal send instead "
+                    "of --resume"}
+    transcripts = _transcripts(session_id)
+    if not transcripts:
+        return "failed", {
+            "reason": "claude_session_not_found",
+            "note": "no transcript found for sessionId %s under projects dir"
+                    % session_id}
+    before = _transcript_snapshot(transcripts)
+    cmd = [CLAUDE_EXE, "-p", "--resume", session_id, message]
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL,
+                           creationflags=CREATE_NO_WINDOW)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        p = None
+    except OSError as exc:
+        return "failed", f"claude CLI spawn failed: {exc}"
+
+    after = _transcript_snapshot(_transcripts(session_id) or transcripts)
+    grew = _transcript_grew(before, after)
+    if timed_out:
+        return ("unknown", {"delivery": "resume_timeout",
+                            "note": "claude --resume timed out; transcript "
+                                    "changed=%s" % grew})
+    out = (p.stdout or b"").decode("utf-8", errors="replace").strip()
+    err = (p.stderr or b"").decode("utf-8", errors="replace").strip()
+    if p.returncode == 0:
+        return "sent", {"delivery": "resumed_turn",
+                        "transcriptGrew": grew,
+                        "tail": out[-400:] or None}
+    return "failed", {"reason": "claude_resume_failed",
+                      "exitCode": p.returncode,
+                      "tail": (out or err)[-500:] or None}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Deliver a message into a running Claude session's pipe.")
     ap.add_argument("--list", action="store_true",
                     help="list running Claude sessions as JSON")
+    ap.add_argument("--resume", action="store_true",
+                    help="wake an unloaded session via claude -p --resume")
     ap.add_argument("target", nargs="?",
                     help="sessionId, pid, unique prefix or unique name")
     ap.add_argument("message", nargs="?")
@@ -192,12 +441,17 @@ def main(argv=None):
     if args.target is None or args.message is None:
         print(__doc__)
         return 2
-    status, detail = send(args.target, args.message)
-    print(json.dumps({"ok": status == "sent", "action": "send",
+    if args.resume:
+        status, detail = resume_session(args.target, args.message)
+    else:
+        status, detail = send(args.target, args.message)
+    print(json.dumps({"ok": status in ("sent", "queued"), "action": "send",
                       "status": status, "channel": "claude-pipe",
                       "platform": "claude", "target": args.target,
                       "detail": detail}, ensure_ascii=False))
-    return 0 if status == "sent" else 2
+    if status in ("sent", "queued"):
+        return 0
+    return 3 if status == "unknown" else 2
 
 
 if __name__ == "__main__":

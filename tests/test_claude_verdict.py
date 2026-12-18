@@ -151,7 +151,7 @@ class DeliveryVerdictTests(_TempCase):
 
     def run_send(self, alive=True, status_after="idle", updated_after=1):
         pipe = self.fake_pipe()
-        with mock.patch.object(self.nc, "open", create=True,
+        with mock.patch.object(self.nc, "_open_pipe",
                                side_effect=lambda *a, **k: pipe), \
                 mock.patch.object(self.nc, "_pipe_alive",
                                   return_value=(alive, None)), \
@@ -185,7 +185,7 @@ class DeliveryVerdictTests(_TempCase):
         self.set_mode("auto")
         support.write(os.path.join(self.cwd, ".claude", "settings.json"),
                       '{"crossSessionInbound": "refuse"}\n')
-        with mock.patch.object(self.nc, "open", create=True) as opener:
+        with mock.patch.object(self.nc, "_open_pipe") as opener:
             status, detail = self.nc.send(SID, "hello")
         opener.assert_not_called()
         self.assertEqual(status, "failed")
