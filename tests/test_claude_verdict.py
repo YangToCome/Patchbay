@@ -268,8 +268,8 @@ class UnloadedSessionTests(_TempCase):
             status, detail = self.nc.resume_session(SID, "hello")
         self.assertEqual(status, "sent")
         cmd = run.call_args.args[0]
-        self.assertEqual(cmd[1:4], ["-p", "--resume", SID])
-        self.assertEqual(cmd[4], "hello")
+        self.assertEqual(cmd[1:], ["-p", "--resume", SID])
+        self.assertEqual(run.call_args.kwargs.get("input"), b"hello")
 
     def test_resume_refuses_when_session_is_live(self):
         support.write(os.path.join(self.sessions, "100.json"),

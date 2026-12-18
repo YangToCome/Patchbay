@@ -38,6 +38,13 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   registry but its transcript remains, normal `send` fails with
   `detail.reason = "claude_session_unloaded"`; explicit `--resume` /
   `--claude-resume` wakes it via `claude -p --resume <sessionId>`.
+- **Review hardening**: `--resume` passes the message over stdin (never argv),
+  derives the child `cwd` from the host record with transcript fallback, and
+  resolves `claude` from `PATH` before scanning `%LOCALAPPDATA%`; session-id
+  prefixes resolve uniquely or are refused as ambiguous; `hcb list --json-out`
+  writes the same JSON as stdout in text mode too, and `--self` skips the
+  discovery subprocess; `hcb send --from` rejects empty or whitespace values
+  with a structured failure.
 
 ### Added
 
@@ -51,7 +58,7 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `--message-file` (UTF-8, BOM stripped); child messages are passed over stdin.
 - **ACC visibility**: `hcb list --json` exposes `acc.openSessions`; `hcb inbox`
   failures include runnable candidate commands.
-- **Tests**: 144 standard-library `unittest` cases (up from 77).
+- **Tests**: 158 standard-library `unittest` cases (up from 77).
 
 ## v0.1.0 — 2026-12-15
 
