@@ -201,6 +201,17 @@ def _lookup_message(message_id):
 # ---------------------------------------------------------------- 四动词
 
 def do_list(args):
+    self_only = bool(getattr(args, "self_only", False))
+    me = detect_self()
+    if self_only and not me:
+        print(json.dumps(
+            {"ok": False, "action": "list", "status": "failed",
+             "detail": "could not determine this session's own identity; "
+                       "not inside a recognized AI session (no matching "
+                       "CLAUDE_CODE_SESSION_ID / ANTIGRAVITY_CONVERSATION_ID "
+                       "/ CODEX_THREAD_ID in local registries)"},
+            ensure_ascii=False))
+        return 2
     cmd = [sys.executable, os.path.join(HERE, "native", "native-sessions.py")]
     if not args.probe:
         cmd.append("--fast")  # 默认快速；仅显式 --probe 才逐会话探测
@@ -220,33 +231,49 @@ def do_list(args):
                          ensure_ascii=False))
         return 2
     text = p.stdout.decode("utf-8", errors="replace")
+    if self_only:
+        print(json.dumps({"ok": True, "action": "list", "status": "self",
+                          "self": me}, ensure_ascii=False))
+        return 0
     if not args.json:
         try:
-            d = json.loads(text)
+            d = _mark_self(json.loads(text), me)
             lines = []
             for s in d["antigravity"]["sessions"]:
                 if s.get("_error") or not s.get("conversationId"):
                     continue
-                lines.append("agy     %s  %s  status=%s active=%s acc=%s" % (
-                    s["conversationId"], str(s.get("title") or "")[:38],
+                lines.append("agy     %s%s  %s  status=%s active=%s acc=%s" % (
+                    s["conversationId"], " [self]" if s.get("self") else "",
+                    str(s.get("title") or "")[:38],
                     str(s.get("status") or "").replace("CASCADE_RUN_STATUS_", ""),
                     bool(s.get("activeInWindow")),
                     (s.get("acc") or {}).get("participant")))
             for t in d["codex"]["sessions"][:15]:
-                lines.append("codex   %s  %s  cwd=%s last=%s acc=%s" % (
-                    t["threadId"], str(t.get("title") or "")[:38],
+                lines.append("codex   %s%s  %s  cwd=%s last=%s acc=%s" % (
+                    t["threadId"], " [self]" if t.get("self") else "",
+                    str(t.get("title") or "")[:38],
                     str(t.get("cwd") or "")[:46],
                     str(t.get("lastActivity") or "")[:19],
                     (t.get("acc") or {}).get("participant")))
             # 与 --json / --json-out 共用 native-sessions.py 的同一份数据
             for c in (d.get("claude") or {}).get("sessions", [])[:10]:
-                lines.append("claude  %s  %s  cwd=%s status=%s" % (
+                lines.append("claude  %s%s  %s  cwd=%s status=%s perm=%s" % (
                     c.get("sessionId") or c.get("pid"),
+                    " [self]" if c.get("self") else "",
                     str(c.get("name") or "")[:38],
                     str(c.get("cwd") or "")[:46],
-                    str(c.get("status") or "")))
+                    str(c.get("status") or ""),
+                    c.get("permissionMode") or "-"))
             print("\n".join(lines) if lines else "(no sessions)")
             return 0
+        except Exception:
+            pass
+    if args.json:
+        try:
+            d = _mark_self(json.loads(text), me)
+            d["acc"] = {"openSessions": acc_summary()}
+            print(json.dumps(d, ensure_ascii=False, indent=1))
+            return 0 if p.returncode == 0 else 2
         except Exception:
             pass
     print(text)
@@ -464,6 +491,18 @@ def _relay_child_output(p, tid):
 
 
 def do_send(args):
+    try:
+        body = _resolve_message(getattr(args, "message", None),
+                                bool(getattr(args, "stdin", False)),
+                                getattr(args, "message_file", None))
+    except ValueError as exc:
+        return _send_fail(str(exc), getattr(args, "target", None))
+    except OSError as exc:
+        return _send_fail("message input unreadable: %s" % exc,
+                          getattr(args, "target", None))
+    sender = _parse_from(getattr(args, "from_", None)) or detect_self()
+    body = _with_envelope(body, sender, bool(getattr(args, "raw", False)))
+
     claude_resume = getattr(args, "claude_resume", None)
     explicit = None
     explicit_val = None
@@ -542,9 +581,10 @@ def do_send(args):
         cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py")]
         if resume_claude:
             cmd += ["--resume"]
-        cmd += ["--", tid, args.message]
+        cmd += ["--stdin", "--", tid]
         try:
             p = subprocess.run(cmd, capture_output=True, timeout=330,
+                               input=body.encode("utf-8"),
                                creationflags=CREATE_NO_WINDOW)
         except subprocess.TimeoutExpired:
             return _send_fail("claude channel timed out; result unknown",
@@ -560,10 +600,11 @@ def do_send(args):
         cmd += ["--codex-model", args.codex_model]
     if args.bypass_sandbox:
         cmd += ["--bypass-sandbox"]
-    # `--` 终止选项解析：以 - 开头的消息不被 argparse 当成旗标
-    cmd += ["--", args.message]
+    # 以 --stdin 传正文：规避 Windows 命令行长度与特殊字符转义
+    cmd += ["--stdin", "--"]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=330,
+                           input=body.encode("utf-8"),
                            creationflags=CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:
         return _send_fail("native-send timed out; result unknown", tid,
@@ -586,6 +627,141 @@ def _inbox_candidates(cwd):
     return [uniq[k] for k in sorted(uniq)]
 
 
+def acc_summary():
+    """open ACC 会话摘要（每个 participant 取最新一条），只增字段。"""
+    rows = []
+    for r in _inbox_candidates(None):
+        rows.append({"participant": r["participant"],
+                     "workspaceId": r["workspaceId"],
+                     "harness": r.get("harness"),
+                     "checkoutRoot": r.get("checkoutRoot")})
+    return rows
+
+
+# ------------------------------------------------------- 自省 / 信封 / 消息输入
+
+def _self_from_env():
+    """环境变量 -> (platform, id) 候选。只读取，不猜测。"""
+    claude_sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if claude_sid:
+        return "claude", claude_sid
+    agy_conv = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    if agy_conv:
+        return "agy", agy_conv
+    codex_tid = os.environ.get("CODEX_THREAD_ID")
+    if codex_tid:
+        return "codex", codex_tid
+    return None, None
+
+
+def detect_self():
+    """确定性识别当前进程所属 AI 会话；无法确定返回 None（绝不猜测）。
+
+    环境变量给出的 ID 必须能在对应的权威本地数据源中命中，
+    否则视为不可确定（例如 shell 残留的过期变量）。
+    """
+    platform, sid = _self_from_env()
+    if not platform:
+        return None
+    if platform == "claude":
+        try:
+            matches = _load_native_claude().find_matches(sid)
+        except Exception:
+            return None
+        live = [m for m in matches if not m.get("unloaded")]
+        if len(live) != 1:
+            return None
+        session = live[0]
+        pid = os.environ.get("CLAUDE_PID")
+        if pid and str(session.get("pid")) != str(pid):
+            return None
+        return {"platform": "claude", "id": session.get("sessionId"),
+                "pid": session.get("pid"), "cwd": session.get("cwd"),
+                "name": session.get("name"),
+                "permissionMode": session.get("permissionMode"),
+                "hostSessionId": session.get("hostSessionId"),
+                "confidence": "exact", "source": "env+registry"}
+    if platform == "agy":
+        matches = _agy_matches(sid)
+        if len(matches) != 1:
+            return None
+        return {"platform": "agy", "id": matches[0], "confidence": "exact",
+                "source": "env+conversation-db"}
+    matches = _codex_matches(sid)
+    if len(matches) != 1:
+        return None
+    return {"platform": "codex", "id": matches[0], "confidence": "exact",
+            "source": "env+rollout"}
+
+
+def _mark_self(data, me):
+    """在 list --json 结果中给匹配当前会话的条目增量标注 self=True。"""
+    if not me:
+        return data
+    for platform_key, block in (("antigravity", data.get("antigravity")),
+                                ("codex", data.get("codex")),
+                                ("claude", data.get("claude"))):
+        if not isinstance(block, dict):
+            continue
+        for session in block.get("sessions") or []:
+            if not isinstance(session, dict):
+                continue
+            sid = session.get("sessionId") or session.get("conversationId") \
+                or session.get("threadId")
+            if sid == me.get("id"):
+                session["self"] = True
+    return data
+
+
+def _parse_from(value):
+    """--from <platform:id> 或 <id> -> {platform, id}。"""
+    if not value:
+        return None
+    if ":" in value:
+        platform, _, sid = value.partition(":")
+        return {"platform": platform or None, "id": sid}
+    return {"platform": None, "id": value}
+
+
+def _with_envelope(message, me, raw=False):
+    """AI 会话调用时前置单行回邮信封；人类终端保持原始正文。"""
+    if raw or not me or not me.get("id"):
+        return message
+    platform = me.get("platform")
+    sender = "%s:%s" % (platform, me["id"]) if platform else me["id"]
+    header = '[hcb from=%s reply="hcb send %s \\"...\\""]' % (sender, me["id"])
+    return header + "\n" + message
+
+
+def _resolve_message(positional, use_stdin=False, message_file=None):
+    """位置参数 / --stdin / --message-file 三选一，返回去 BOM 的正文。
+
+    --message-file - 等价于 --stdin；空输入或互斥冲突抛 ValueError。
+    """
+    given = sum([1 if positional is not None else 0,
+                 1 if use_stdin else 0,
+                 1 if message_file else 0])
+    if given == 0:
+        raise ValueError("missing message; pass text, --stdin or "
+                         "--message-file")
+    if given > 1:
+        raise ValueError("pass only one of: message text, --stdin, "
+                         "--message-file")
+    if positional is not None:
+        if not positional.strip():
+            raise ValueError("message is empty")
+        return positional
+    if message_file and message_file != "-":
+        with open(message_file, "rb") as fh:
+            raw = fh.read()
+    else:
+        raw = sys.stdin.buffer.read()
+    text = raw.decode("utf-8-sig")
+    if not text.strip():
+        raise ValueError("message is empty")
+    return text
+
+
 def do_receive(participant, wait, cwd):
     if participant is None:
         cwd = cwd or os.getcwd()
@@ -595,12 +771,19 @@ def do_receive(participant, wait, cwd):
         else:
             lines = ["no unique ACC identity for cwd %s; pass a participant "
                      "from 'hcb list'. open candidates:" % cwd]
-            for r in _inbox_candidates(cwd):
+            candidates = _inbox_candidates(cwd)
+            for r in candidates:
                 lines.append("  %-24s harness=%-12s root=%s" % (
                     r["participant"], r.get("harness") or "-",
                     str(r.get("checkoutRoot") or "-")[:60]))
+                lines.append("    try: hcb inbox %s --cwd \"%s\"" % (
+                    r["participant"], r.get("checkoutRoot") or "<project dir>"))
+            rows = [{"participant": r["participant"],
+                     "harness": r.get("harness"),
+                     "checkoutRoot": r.get("checkoutRoot")}
+                    for r in candidates]
             out("receive", "failed", ok=False,
-                detail="\n".join(lines))
+                detail="\n".join(lines), candidates=rows)
             return 2
     if cwd is None:
         # participant -> 工作区反查（会话记录的 checkoutRoot），无需模型给 --cwd
@@ -728,6 +911,8 @@ def main():
     p_list.add_argument("--fast", action="store_true")  # 兼容旧调用，默认已 fast
     p_list.add_argument("--summary", action="store_true")  # 兼容旧调用，默认摘要
     p_list.add_argument("--json-out", default=None)
+    p_list.add_argument("--self", action="store_true", dest="self_only",
+                        help="只输出当前会话自身身份（确定性，不猜测）")
 
     p_send = sub.add_parser("send", help="向指定会话投递（平台按 id 自动判定）")
     p_send.add_argument("target", nargs="?", default=None,
@@ -745,7 +930,15 @@ def main():
     p_send.add_argument("--title", default="ACC peer message")
     p_send.add_argument("--codex-model", default=None)
     p_send.add_argument("--bypass-sandbox", action="store_true")
-    p_send.add_argument("message")
+    p_send.add_argument("--from", dest="from_", default=None,
+                        help="回邮信封发件人 <platform:id> 或 <id>")
+    p_send.add_argument("--raw", action="store_true",
+                        help="不注入回邮信封，投递原始正文")
+    p_send.add_argument("--stdin", action="store_true",
+                        help="从标准输入读取正文（零转义）")
+    p_send.add_argument("--message-file", default=None, metavar="PATH",
+                        help="从文件读取正文（- 等价 --stdin）")
+    p_send.add_argument("message", nargs="?", default=None)
 
     p_recv = sub.add_parser("inbox", aliases=["receive"],
                             help="读某身份的 ACC 收件箱（不触发对端）")
@@ -758,6 +951,10 @@ def main():
     p_reply.add_argument("second", nargs="?", default=None)
     p_reply.add_argument("third", nargs="?", default=None)
     p_reply.add_argument("--cwd", default=None)
+    p_reply.add_argument("--stdin", action="store_true",
+                         help="从标准输入读取回复正文（零转义）")
+    p_reply.add_argument("--message-file", default=None, metavar="PATH",
+                         help="从文件读取回复正文（- 等价 --stdin）")
 
     args = ap.parse_args()
     if args.cmd == "list":
@@ -767,6 +964,16 @@ def main():
     elif args.cmd in ("inbox", "receive"):
         sys.exit(do_receive(args.participant, args.wait, args.cwd))
     elif args.cmd == "reply":
+        if args.stdin or args.message_file:
+            try:
+                if args.stdin or args.message_file == "-":
+                    args.third = _resolve_message(None, True, None)
+                else:
+                    args.third = _resolve_message(None, False,
+                                                  args.message_file)
+            except (ValueError, OSError) as exc:
+                out("reply", "failed", ok=False, detail=str(exc))
+                sys.exit(2)
         sys.exit(do_reply(args.first, args.second, args.third, args.cwd))
 
 

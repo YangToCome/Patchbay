@@ -440,15 +440,28 @@ def main():
                     help="显式指定 codex 模型（仅 --codex-resume 生效；默认遵循 codex 配置）")
     ap.add_argument("--bypass-sandbox", action="store_true",
                     help="显式绕过审批/沙箱（仅 --codex-resume 生效；默认关闭）")
-    ap.add_argument("message")
+    ap.add_argument("--stdin", action="store_true",
+                    help="从标准输入读取消息正文（零转义）")
+    ap.add_argument("message", nargs="?", default=None)
     args = ap.parse_args()
+    if args.stdin:
+        try:
+            message = sys.stdin.buffer.read().decode("utf-8-sig")
+        except Exception as exc:
+            return emit("failed", "stdin", "", f"stdin read failed: {exc}")
+        if not message.strip():
+            return emit("failed", "stdin", "", "stdin message is empty")
+    else:
+        message = args.message
+    if message is None:
+        ap.error("the message argument is required (or pass --stdin)")
 
     if args.agy:
-        st = send_agy(args.agy, args.message, args.title)
+        st = send_agy(args.agy, message, args.title)
     elif args.codex:
-        st = send_codex(args.codex, args.message)
+        st = send_codex(args.codex, message)
     else:
-        st = resume_codex(args.codex_resume, args.message,
+        st = resume_codex(args.codex_resume, message,
                           model=args.codex_model, bypass=args.bypass_sandbox)
     sys.exit(0 if st in ("sent", "queued") else (3 if st == "unknown" else 2))
 

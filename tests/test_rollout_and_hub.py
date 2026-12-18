@@ -300,6 +300,7 @@ class ChildOutputFallbackTests(_TempCase):
     def setUp(self):
         super().setUp()
         self.hcb = support.load("hcb")
+        self.patch(self.hcb, "detect_self", lambda: None)
 
     def test_empty_child_stdout_becomes_failed_json(self):
         ok = {"ok": True, "platform": "codex", "id": UUID_A}
