@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.1.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
+[![Version](https://img.shields.io/badge/version-v0.1.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -100,16 +100,15 @@ answered a message.
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
   packages. 2,550 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
-  2026-12-18 with `wc -l hcb.py native/*.py`).
+  2026-12-19 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
-**v0.1.0** — 2026-12-15 — [Release v0.1.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.0)
+**v0.1.1** — 2026-12-19 — [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 
-Release acceptance on 2026-12-15: `python -m unittest discover -s tests -v` → 77 cases pass;
-`python hcb.py --version` → `hcb 0.1.0`; `git diff --check` is clean. The current development
-suite has 158 cases (2026-12-18); unreleased changes are recorded in [CHANGELOG.md](CHANGELOG.md).
-No CI pipeline is configured.
+Release acceptance on 2026-12-19: `python -m unittest discover -s tests -v` → 158 cases pass;
+`python hcb.py --version` → `hcb 0.1.1`; `git diff --check` is clean. Full release history is in
+[CHANGELOG.md](CHANGELOG.md). No CI pipeline is configured.
 
 ## Requirements
 
@@ -307,7 +306,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 158 cases (counted 2026-12-18 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 158 cases (counted 2026-12-19 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v

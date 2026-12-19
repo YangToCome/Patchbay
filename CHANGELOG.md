@@ -4,7 +4,11 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased
+## v0.1.1 — 2026-12-19
+
+Cross-session message delivery hardening, permission-aware Claude verdicts,
+paginated Codex rollout support, deterministic self-identity, automatic reply
+envelopes, and zero-escape `--stdin` / `--message-file` input.
 
 ### Fixed
 

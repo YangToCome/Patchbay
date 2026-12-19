@@ -129,7 +129,7 @@ python hcb.py reply <participant> <messageId> "回复正文" --cwd "<工程目�
 - 若走 ACC：让对方运行 `inbox <它自己的participant>` 拿到消息与 messageId，再运行
   `reply <messageId> "正文" --cwd <工程目录>`。
 
-## 4. 各 Harness 已知原生限制（2026-12-18 复核）
+## 4. 各 Harness 已知原生限制（2026-12-19 复核）
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
