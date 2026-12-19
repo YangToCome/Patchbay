@@ -8,6 +8,79 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十一轮（v0.1.1）：跨会话投递裁决加固、分页 Rollout 聚合与回邮信封（2026-12-18 ~ 2026-12-19）
+
+**目标**：把 v0.1.0 实测暴露的边界问题收敛为 v0.1.1 —— 投递判定不假报 `sent`、兼容新版 harness 的数据布局、让 AI 会话能确定性自省并回信、正文传输不再经 Shell 转义。
+
+### 1. Claude Desktop Code 投递裁决（实测于 Claude Code 2.1.347，2026-12-18）
+
+**协议与权限类依据**：运行中会话在 `~/.claude/sessions/<pid>.json` 注册，带 `hostSessionId`；宿主会话记录位于 `%LOCALAPPDATA%\Claude-3p\claude-code-sessions\**\<hostSessionId>.json`，其 `permissionMode` 决定入站策略（校验 `cliSessionId == sessionId` 才绑定）。目标 cwd 下 `.claude/settings.local.json` 覆盖 `.claude/settings.json` 的 `crossSessionInbound`。
+
+**2.1.347 的 `peer_inbound_gate` 行为**：外部管道发送方声明不了权限类（`no-mode-asserted`），因此按 `permissionMode` / `crossSessionInbound` 四状态裁决：
+
+| 条件 | 结果 |
+|---|---|
+| `crossSessionInbound=refuse` | `failed`，`detail.reason="cross_session_refused"`，不写管道 |
+| `permissionMode=bypassPermissions` 或显式 `hold` | 消息被暂挂等目标用户批准；1.2 秒观察窗内必须出现“发送前非 busy、现在 busy”或 `updatedAt` 增长才判 `sent`；否则 `unknown` + `detail.delivery="held_for_approval"` + `detail.reason="claude_inbound_held"`，绝不假报 `sent` |
+| 直投模式（`auto` / `acceptEdits` / `default` / `plan`），目标 idle | `sent`，`detail.delivery="accepted"` |
+| 直投模式，目标 busy | `queued`，`detail.delivery="queued_on_busy_session"` |
+| 写入后连接被服务器关闭 | `failed` |
+
+**修复的误判**：第一版 `_settle()` 只看“当前 busy”，会把发送前就 busy 且 `updatedAt` 未增长的 held 目标误判为已处理本条消息；现改为状态跃迁或 `updatedAt` 增长（`1ae8714`）。
+
+**未挂载标签页**：Claude Desktop 空闲后会卸载后台 worker（`sessions/<pid>.json` 消失、管道关闭、转录 `~/.claude/projects/**/<sessionId>.jsonl` 仍在）。普通 `send` 返回 `failed` + `detail.reason="claude_session_unloaded"`；显式 `--resume` / `--claude-resume` 走 `claude -p --resume <sessionId>`：
+
+- 正文经 stdin 传递，不进 argv（review hardening `42577ff`）；
+- 子进程 `cwd` 优先取 host 记录，回退扫描转录前 50 行的 `cwd`；
+- `claude` 可执行文件先查 `PATH`，再扫描 `%LOCALAPPDATA%\Claude-3p\claude-code\**\claude.exe` 取最新 mtime；
+- 目标前缀必须唯一，多候选返回 `claude_session_ambiguous`；目标仍在运行注册表则 `claude_session_already_live`；
+- 以转录 `(mtime, size)` 增长作为投递证据：退出码 `0` → `sent` + `detail.delivery="resumed_turn"`（附 `transcriptGrew`）；超时 → `unknown` + `detail.delivery="resume_timeout"`；其他非 0 → `failed` + `detail.reason="claude_resume_failed"`。
+
+**验证**：`tests/test_claude_verdict.py` 覆盖权限类映射、四状态、已 busy held 观察窗与未挂载匹配/唤醒；`tests/test_review_hardening.py` 覆盖 `--resume` 的 stdin/cwd/可执行文件与前缀边界。真机 `native-claude.py --list` 实测 5 个会话均解析出 `permissionMode`（含 `bypassPermissions`），已卸载会话按转录命中 `unloaded=True`；**未向真实 Claude 会话发送 held 测试消息**，真实暂挂批准流程留待后续实机复测。
+
+### 2. Codex 0.178 双 UUID 分页 Rollout 与线程聚合（2026-12-18）
+
+- Codex 0.178 的 rollout 文件名可能是 `rollout-<ts>-<threadId>_<historyBaseId>.jsonl`（两个 UUID）；旧正则把整段当 threadId，产生“复合伪 ID”。
+- 现以 `ROLLOUT_RE` 只做预筛选，权威 `threadId` 取 rollout 首行 `session_meta.payload.id`（回退 `payload.session_id`，再回退文件名首段 UUID），统一小写。
+- `hcb.py`、`native/native-send.py`、`native/native-sessions.py` 三处统一解析；`list`、`send`、`--resume` 对同一 threadId 的全部分页文件聚合去重，`codex_threads()` 返回权威 `threadId` 与 `rollouts` 列表；resume 前后对全线程 rollout 快照 `(mtime, size)` 比较，出现新文件或任一文件增长都算已投递。
+
+**验证**：`tests/test_rollout_and_hub.py` 覆盖“首段 UUID 回退”与“`session_meta.payload.id` 优先”两条路径；实机 `hcb list --json` 不再出现复合伪 ID，同线程的多份 rollout 已聚合。
+
+### 3. 可达性预检、Antigravity 存活 Hub 与子进程兜底（2026-12-18）
+
+- **Antigravity `live_hub()`**：遍历 `~/.gemini/antigravity/daemon/hub_*.json`（mtime 降序），要求 `pid` / `httpPort` / `csrfToken` 齐全，并用 Win32 `OpenProcess` + `GetExitCodeProcess`（`STILL_ACTIVE=259`）校验 PID 存活、`socket.create_connection`（0.3 秒超时）校验端口可连；只采用首个存活 hub，僵尸文件计入 `staleHubCount`，**不重试到另一个 hub**，避免重复投递。`send_agy` 将错误分类为 `cross_project_denied` / `csrf_rejected` / `language_server_unreachable`（保留原始 `response`）；`hcb list --json` 暴露 `antigravity.desktopEndpoint.alive` 与 `staleHubCount`。
+- **Codex daemon 预检**：`send_codex` 发送前对 `127.0.0.1:4599` 做 1 秒 TCP 检查，不可达返回 `detail.reason="daemon_unreachable"` 并附启动命令；`hcb list --json` 暴露 `codex.daemonReachable`。
+- **子进程空输出兜底**：`hcb.py:_relay_child_output()` 在子进程退出非 0 且 stdout 为空或非 JSON 时合成标准 `failed` JSON（`detail.reason="child_output_invalid"`）。
+
+**验证**：`tests/test_rollout_and_hub.py`；真机 `hcb list --json` 实测 `alive=True`、`staleHubCount` 与真实僵尸 hub 数一致、`daemonReachable=False`。真实 Codex daemon 未启动，daemon 投递未端到端复测。
+
+### 4. 自省身份、回邮信封与零转义输入（2026-12-18 ~ 2026-12-19）
+
+- **`hcb list --self`**：环境变量 `CLAUDE_CODE_SESSION_ID` / `ANTIGRAVITY_CONVERSATION_ID` / `CODEX_THREAD_ID` 只作为候选，必须与对应本地权威注册表唯一命中（Claude 还校验 `CLAUDE_PID` 与注册表 pid 一致），否则 `ok=false, action="list", status="failed"`（退出码 `2`），绝不猜测。`--self` 跳过会话发现子进程；`--json-out` 时仍写完整记录。`hcb list` 文本摘要在匹配行加 `[self]`，`--json` 对匹配条目增量标注 `self: true`。
+- **回邮信封**：`hcb send` 在显式 `--from <platform:id>` 或 `detect_self()` 确定性命中、且未传 `--raw` 时，正文前置单行 `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]`；普通人工终端不注入 `from=unknown`。`--from` 拒绝空值或含空白参数（结构化 failed）。
+- **零转义输入**：`hcb send` / `hcb reply` 支持 `--stdin` 与 `--message-file <path>`（UTF-8 去 BOM，`-` 等价 stdin，与位置正文互斥，空输入拒绝）；子进程正文一律经 stdin 传递，不进 Windows argv。`reply --stdin` 按位置参数个数路由到新语法（`<messageId>`）或旧语法（`<participant> <messageId>`），三个位置参数叠加 stdin 直接拒绝（`1ae8714`）。
+- **ACC 可见性**：`hcb list --json` 顶层增量 `acc.openSessions`（每个 open participant 取最新一条：`participant` / `workspaceId` / `harness` / `checkoutRoot`）；`hcb inbox` 失败时输出候选身份与可直接运行的候选命令。
+
+**验证**：`tests/test_envelope_self_stdin.py` 与 `tests/test_review_hardening.py` 覆盖信封仅两行、BOM / 多行 / 引号 / 空输入 / 互斥、reply 槽位路由与 `--from` 边界。真机 `hcb list --self` 确定性输出当前 Claude 会话（`confidence=exact`、`source=env+registry`），`hcb list --json` 标注 `self: true` 且包含 `acc.openSessions`。
+
+### 5. Antigravity ↔ Claude Desktop 实机双向信封往返验证（2026-12-19）
+
+- Antigravity 主控会话（`agy:7dac8614…`）经 `hcb send --message-file <file>` 直投本 Claude Desktop Code 会话（`claude:88aeae1e…`），正文首行自动注入 `[hcb from=agy:7dac8614-… reply="hcb send 7dac8614-… \"...\""]` 信封。
+- 本会话 `detect_self()` 自检返回 `{"platform": "claude", "id": "88aeae1e-…", "pid": 59380, "confidence": "exact", "source": "env+registry"}`；执行 `hcb send 7dac8614-… "端到端往返复测成功…"` 返回 `ok=true, status=sent, channel="agentapi", detail.note="message injected into native conversation"`，发送正文自动前置 `[hcb from=claude:88aeae1e-… reply="hcb send 88aeae1e-… \"...\""]`；全程未改动代码与 Git 状态（HEAD=`119e550`）。
+- 结论：Antigravity `agentapi` → Claude 命名管道、Claude → Antigravity `agentapi` 的双向信封链路实机闭环；普通终端不注入信封的边界由单测覆盖。
+
+### 6. 发布与验证（2026-12-19）
+
+- 版本：`hcb.py:__version__ = "0.1.1"`，发布聚合提交 `21c2697`，annotated tag `v0.1.1`。
+- 门禁（v0.1.1 标签处）：`python -m unittest discover -s tests -v` → 158 项全部通过；`python -m py_compile hcb.py native/*.py` 退出码 `0`；`python hcb.py --version` → `hcb 0.1.1`；`git diff --check` 无输出。
+- 文档规范对齐新增 README 契约测试后，当前工作树共 168 项单测。
+
+### 7. 边界与未知（第十一轮结束时）
+
+- 真实 Claude `bypassPermissions` / `hold` 暂挂批准流程未在真机端到端复测，只有单测覆盖（mock 注册表与管道）。
+- 真实 Codex daemon 投递在本轮未启动复测；`daemon_unreachable` 分类与分页聚合只经单测与实机 `hcb list --json` 验证。
+- Antigravity 多实例并存仅经 mock 覆盖；`live_hub()` 只认首个存活 hub，不向其他 hub 重试。
+
 ## 〇、第三轮新增：原生桌面窗口集成（本次核心交付）
 
 **目标**：通信过程进入用户正在使用的 Harness 原生桌面窗口，不再依赖后台 CLI 观察结果。
@@ -106,7 +179,7 @@
 5. **`hcb reply <messageId> "回复"` 全自动定位**：在本地 ACC 事件（`workspaces/*/events/*.json` 的 `message.recorded`）中反查 workspaceId + recipientParticipantIds（确定性，无猜测）→ 反查该 workspace 的 checkoutRoot → attach → acc reply。旧语法 `reply <participant> <messageId> "正文"` 兼容。**实测**：`hcb reply message_aFpPXnNk... "..."` → sent + ack，全程只给 messageId 和正文。
 6. **Skill 压缩为一句话**：生效版 `~/.workbuddy/skills/hcb-communication/SKILL.md` = frontmatter + 1 段入口说明（工具名 + 四命令 + status 语义）；其余参数全走 `hcb --help`。对照链保留：`skill/SKILL.full.md`（111 行完整版）→ `skill/SKILL.min.md`（20 行极简版）→ `skill/SKILL.md`（1 段生效版）。
 
-**实测证据（本轮，全部零模型额度）**：全局命令从 ~ 与 PowerShell 均可调用；`hcb list` 摘要 7 agy + 25 codex；`send unknown-id` → failed 提示清晰；`send <agy-id>` → 平台自动判定 + agentapi 注入 sent（recipientId 回执）；`inbox antigravity-hwBFIP` → workspace 自动反查 `D:\work\1.code\10.HB02` 并读到 5 条历史消息；`reply <messageId>` → sent + ack。`_resolve_platform` 三态（agy/codex/None）单测通过。
+**实测证据（本轮，全部零模型额度）**：全局命令从 ~ 与 PowerShell 均可调用；`hcb list` 摘要 7 agy + 25 codex；`send unknown-id` → failed 提示清晰；`send <agy-id>` → 平台自动判定 + agentapi 注入 sent（recipientId 回执）；`inbox antigravity-hwBFIP` → workspace 自动反查 `<project dir>` 并读到 5 条历史消息；`reply <messageId>` → sent + ack。`_resolve_platform` 三态（agy/codex/None）单测通过。
 
 **过程中发现并修复的坑（坑点 27）**：同一 participant 在 ACC 中可能有多条会话记录（state/ephemeral 各一份，重新 attach 又新增），部分记录 `checkoutRoot=null`——反查必须**优先取带 checkoutRoot 的最新记录**，否则 attach 会落到错误的派生 workspace（首次实测 inbox 读到假空收件箱后修复）。另一个相关事实：ACC hook 注册的身份（如 workbuddy）checkoutRoot 为 null 且其 workspace 无法从外部 cwd 复现派生（本 cwd attach 会派生出全新 workspace），因此对这类身份的操作依赖"同 workspace 内带 checkoutRoot 记录兜底"或显式 --cwd。
 
@@ -211,8 +284,8 @@
 2. 真实投递（1 轮低 effort）：`hcb send 6163ce2f-... "…收到请只回复两个字：收到"` → `status=sent` → 转录尾部出现 assistant"收到"（09:50，mtime 佐证）→ **端到端全通**。
 
 **边界与未知**：
-- 管道通道仅对"运行中"会话有效（sessions/*.json 有注册且 keyFile 存在）；已关闭会话走转录恢复（未实现，需求出现再做）。
-- 外部进程无回执（from 不可 vet），`sent` 语义 = 服务器已接受进处理队列；排队/拒绝等细粒度状态拿不到。
+- 管道通道仅对"运行中"会话有效（sessions/*.json 有注册且 keyFile 存在）；已关闭/已卸载会话的唤醒已在第十一轮补齐（`--resume` 走 `claude -p --resume`，见顶部第十一轮记录）。
+- 外部进程无回执（from 不可 vet），`sent` 语义 = 服务器已接受进处理队列；排队/拒绝等细粒度状态已在第十一轮按 `permissionMode` / `crossSessionInbound` 补齐（顶层 status 仍保持 `sent` / `queued` / `failed` / `unknown` 四值，细节写 `detail`）。
 - Claude Desktop 纯聊天（非 Code tab）会话不经此机制——聊天版无本地收件箱。
 - `hcb inbox/reply`（ACC）不覆盖 Claude：Claude 侧收信需会话自身管道双向（外部可监听 user 帧以外的回执帧，未实现）。
 
@@ -241,7 +314,7 @@
 | WorkBuddy | 本会话（CLI 直用 acc 命令） | `~/.workbuddy/mcp.json` | acc-bridge 已写入（participant=workbuddy，npm wrapper `acc-mcp.cmd` 已确认存在有效）；**需在连接器管理页 Trust 后新会话生效** |
 | OpenCode | `...\ai.opencode.desktop\resources\opencode-cli.exe`（v2.2.0） | `~/.config/opencode/opencode.json` `mcp` | acc-bridge 已写入（participant=opencode），实测生效 |
 | ZCode | `...\Programs\ZCode\resources\glm\zcode.cjs`（0.18.0，需 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指向 `resources\config\provider\zcode-builtin.json`） | `~/.zcode/cli/config.json` `mcp.servers` | acc-bridge 已写入（participant=zcode）；zcode-mcp 独立控制面可用；**turn 执行被账号余额阻塞** |
-| DSH | `D:\software\DeepSeek\resources\runtime\cli\bin\dsh.cmd`（0.2.2-rc.1） | `~/.dsh/profiles/<profile>/cordis.patch.yml` `dsh-mcp-client` 插入项 | dsh-bridge 插件已装（web profile）+ acc-bridge MCP（wrapper `C:\Users\<you>\bin\acc-mcp-dsh.cmd`，已在 cordis.patch.yml 确认挂载）；web harness 运行中 |
+| DSH | `<DSH install dir>\resources\runtime\cli\bin\dsh.cmd`（0.2.2-rc.1） | `~/.dsh/profiles/<profile>/cordis.patch.yml` `dsh-mcp-client` 插入项 | dsh-bridge 插件已装（web profile）+ acc-bridge MCP（wrapper `C:\Users\<you>\bin\acc-mcp-dsh.cmd`，已在 cordis.patch.yml 确认挂载）；web harness 运行中 |
 | Antigravity | `C:\Users\<you>\AppData\Local\magpie-agy-cli\agy.exe`（1.5.17） | `~/.gemini/config/mcp_config.json`（Gemini CLI 格式，**双身份 acc-bridge + acc-bridge-2**）+ hooks.json | ✅ CLI 会话实测双向；桌面 relay/hooks 已装（`~/.gemini/config/acc/` 三个执行体齐全），桌面会话身份已出现在 ACC store（harness=antigravity） |
 
 **桥接工作区**：`C:\Users\<you>\.acc-bridge`（`acc.workspace.json`：workspace_3CLM1C3Q7d_oYWCjwdk7tg）。所有 Harness 的 acc MCP 都指向它。**ACC 全局存储/运行时**：`C:\Users\<you>\AppData\Local\acc\`（workspaces\<id>\state\ 存消息，runtime\ 存代次与租约）——WSL 侧共享 store 的关键即把 `ACC_DATA_HOME` 指到这个目录（见附录）。

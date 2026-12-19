@@ -20,9 +20,9 @@ English | [简体中文](README.zh-CN.md)
 - [Configuration](#configuration)
 - [Project structure](#project-structure)
 - [Dependencies and development](#dependencies-and-development)
-- [Status](#status)
+- [Core terms](#core-terms)
+- [Supported harnesses and platforms](#supported-harnesses-and-platforms)
 - [Versioning and compatibility](#versioning-and-compatibility)
-- [Known limits](#known-limits)
 - [Contributing](#contributing)
 - [Security](#security)
 - [Role prompts](#role-prompts)
@@ -43,14 +43,17 @@ context and tools. No restart, no wrapper process, no chat server, no second UI.
 ```bash
 hcb --version                             # print the runtime version
 hcb list                                  # what is running right now (local reads only)
+hcb list --self                           # deterministic identity of the calling AI session
 hcb send 01a216f8 "run the tests, report failures"
+hcb send 01a216f8 --stdin < message.txt   # multi-line body without shell quoting
 hcb inbox                                 # read your own inbox
 hcb reply message_PNjCQHn1fRcv0Dp7 "done, 3 failures"
 ```
 
 `hcb send` and `hcb reply` write into a live session, so they can trigger model usage on the peer
-side; `hcb send --resume` explicitly runs a turn on a Codex thread. `hcb list` and `hcb inbox` only
-read local stores.
+side; `hcb send --resume` explicitly runs a turn on a Codex thread or wakes an unloaded Claude
+Desktop session (which plain `send` reports as `claude_session_unloaded`). `hcb list` and `hcb inbox`
+only read local stores.
 
 <sub>The command is still called `hcb` (Harness Communication Bridge) — the original working name.
 The project is Patchbay. Both are fine to say.</sub>
@@ -73,8 +76,8 @@ it differently and none of them document it. Patchbay reverse-engineers those do
 | **Inbox / reply** | [ACC](https://github.com/automatis-tools/agents-can-communicate) — a file-backed message store shared across harnesses |
 
 **Scope boundary.** Patchbay is a transport layer only. It does not plan tasks, choose models, wrap
-or supervise agents, or replace their native UI and context. It does not verify that a peer read or
-answered a message.
+or supervise agents, replace their native UI and context, or override their permission gates and
+sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Main features
 
@@ -82,7 +85,8 @@ answered a message.
   inbox without waking the peer, `reply` answers a recorded message, and `--version` reports the
   runtime version.
 - **Three native delivery channels**: Antigravity `agentapi` HTTP, Codex `app-server` daemon
-  (plus explicit `--resume`), and the Claude Desktop Code named pipe.
+  (plus explicit `--resume`), and the Claude Desktop Code named pipe (plus explicit `--resume` to
+  wake an unloaded session).
 - **ACC inbox and reply**: attaches with the local ACC CLI, resolves workspaces from session records
   and the event log, and never guesses an identity.
 - **Identity resolution without guessing**: exact ids or unique prefixes of at least six characters
@@ -106,7 +110,8 @@ answered a message.
 
 **v0.1.1** — 2026-12-19 — [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 
-Release acceptance on 2026-12-19: `python -m unittest discover -s tests -v` → 158 cases pass;
+Release acceptance on 2026-12-19: `python -m unittest discover -s tests -v` → 158 cases passed at
+the release tag; the current tree runs 168 cases (counted 2026-12-19 with the same command).
 `python hcb.py --version` → `hcb 0.1.1`; `git diff --check` is clean. Full release history is in
 [CHANGELOG.md](CHANGELOG.md). No CI pipeline is configured.
 
@@ -156,6 +161,25 @@ Quick run: `python hcb.py list` prints one line per discovered session; pick an 
 and run `python hcb.py send <id> "message"`. Sending into an Antigravity, Codex, or Claude session
 reaches that harness and may consume model usage there.
 
+### Upgrading
+
+Patchbay is source-installed, so upgrading is a Git operation. Pin the latest released tag
+(recommended for stable use):
+
+```bash
+git fetch --tags
+git checkout v0.1.1
+```
+
+Or track `main` to pick up post-release commits:
+
+```bash
+git pull
+```
+
+There is no migration step and no on-disk state to convert; the harness stores belong to the
+harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versions.
+
 ## Usage
 
 | Command | What it does |
@@ -169,8 +193,44 @@ reaches that harness and may consume model usage there.
 `send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
 carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
 object, carrying `detail.reason` on classified failures and `detail.delivery` for verdict nuance.
-`hcb list --json` (and `--json-out <file>`) prints the discovery record: `antigravity`, `codex`,
-`claude`, `accBindingsTotal`, and `acc.openSessions`; sessions matching the caller get `self=true`.
+`hcb list --json` (and `--json-out <file>`) prints the discovery record: `generatedAt`,
+`antigravity`, `codex`, `claude`, `accBindingsTotal`, and `acc.openSessions`; sessions matching the
+caller get `self=true`. `hcb list --self` uses the `ok` / `action` / `status` envelope instead.
+
+| Field | Where it appears | Meaning |
+|---|---|---|
+| `ok` | `send`, `inbox`, `reply`, `list` | Boolean success flag; `true` for `sent`, `queued`, `received`, and the `--self` list result. |
+| `action` | all JSON action results | `send`, `receive` (for `inbox`), `reply`, or `list`. |
+| `status` | all JSON action results | Verdict: `sent`, `queued`, `received`, `failed`, `unknown`, or `self` for `hcb list --self`; see the status table below. |
+| `channel` | `send` | Delivery channel: `agentapi`, `codex-daemon`, `codex-exec-resume`, or `claude-pipe`. |
+| `target` | `send`, failed `list --self` | Resolved conversation, thread, session, or message id. |
+| `detail` | `send`, `inbox`, `reply`, failed `list` | Human-readable string or structured object; carries the machine-readable fields below. |
+| `detail.reason` | classified failures | Failure class such as `daemon_unreachable`, `claude_session_unloaded`, `cross_session_refused`, `cross_project_denied`, `language_server_unreachable`, `claude_inbound_held`. |
+| `detail.delivery` | `send` verdict nuance | Channel-level evidence: `accepted`, `queued_on_busy_session`, `held_for_approval`, `resumed_turn`, or `resume_timeout`. |
+| `self` | `hcb list --self`; matching sessions in `list --json` | Under `--self`, the identity object (`platform`, `id`, `confidence`, `source`; Claude records add `pid`, `cwd`, `name`, `permissionMode`, `hostSessionId`). In discovery records, matching entries get `self: true`. |
+| `acc.openSessions` | `hcb list --json` | Open ACC identities (`participant`, `workspaceId`, `harness`, `checkoutRoot`). |
+| `antigravity`, `codex`, `claude` | `hcb list --json` | Discovery blocks; `codex.daemonReachable` and `antigravity.desktopEndpoint.alive` expose channel reachability, and `self` marks the calling session. |
+| `count`, `messages` | `inbox` | Number of messages returned and their `messageId`, `fromParticipantId`, `subject`, `body`, `sentAt`, `bodyBytes` fields. |
+| `participant`, `workspace` | `inbox`, `reply` | ACC identity used and the workspace directory resolved for attach. |
+| `inReplyTo` | `reply` | The `messageId` that was answered. |
+| `candidates`, `raw` | failures / empty `inbox` | `candidates` lists ambiguous ids or missing ACC identities; `raw` preserves unstructured output when no structured result could be parsed. |
+
+### Examples: self identity, envelopes and zero-escape input
+
+```bash
+# Self identity: deterministic, never guessed; exit code 2 when unprovable
+hcb list --self
+hcb list --self --json
+
+# Reply envelope: AI callers get a single-line header; set or suppress it explicitly
+hcb send <id> "message" --from claude:<sessionId>
+hcb send <id> "message" --raw
+
+# Zero-escape input: multi-line and quoted text over stdin or a file
+hcb send <id> --stdin < message.txt
+hcb send <id> --message-file message.txt
+hcb reply <messageId> --stdin < reply.txt
+```
 
 **Replying.** There are two reply paths. A message delivered by `hcb send` from an AI session starts
 with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]`; answer it with
@@ -182,6 +242,7 @@ with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\"
 | `sent` | Accepted with a structured receipt, exit code `0`, or direct Claude idle acceptance | `0` |
 | `queued` | Queued behind an active turn (agentapi, Codex daemon, or busy direct Claude session) | `0` |
 | `received` | `inbox` returned messages | `0` |
+| `self` | `hcb list --self` proved the calling session's identity | `0` |
 | `failed` | Rejected or unreachable; see `detail` / `detail.reason` (e.g. `claude_session_unloaded`, `cross_session_refused`, `daemon_unreachable`) | `2` |
 | `unknown` | No structured receipt and not failed; never retried automatically. Claude `bypassPermissions` / `hold` targets report `detail.delivery = "held_for_approval"` here until the user approves | `3` |
 
@@ -306,7 +367,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 158 cases (counted 2026-12-19 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 168 cases (counted 2026-12-19 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -317,30 +378,43 @@ git diff --check
 Repository rules (stable branch, scopes, merge topology, gates) are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Status
+## Core terms
 
-Measured on one Windows 11 machine, against real harness builds. Honest rather than aspirational.
+| Term | Meaning | Where it lives |
+|---|---|---|
+| Harness | An AI coding app whose native session Patchbay talks to (Antigravity, Codex, Claude Desktop). | `native/` |
+| Session / conversation / thread | One native conversation: Antigravity `conversationId`, Claude `sessionId`, Codex `threadId`. | `native/native-sessions.py`, `native/native-claude.py` |
+| Channel | The transport used for one delivery: `agentapi`, `codex-daemon`, `codex-exec-resume`, `claude-pipe`. | `native/native-send.py`, `native/native-claude.py` |
+| ACC / participant | agents-can-communicate, the shared file-backed message store; a participant is an identity on that bus. | `hcb.py`, `acc` CLI |
+| Reply envelope | Single-line `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]` header added to AI-session sends so the receiver can answer directly. | `hcb.py` (`_with_envelope`) |
+| Self identity | Deterministic `(platform, id)` match of the calling process's environment against local registries; never guessed. | `hcb.py` (`detect_self`) |
+| Verdict | Structured delivery result: `sent`, `queued`, `received`, `failed`, or `unknown`. | `hcb.py`, `native/*` |
+| Rollout / transcript | The harness's on-disk session log used as evidence (Codex `rollout-*.jsonl`, Claude `<sessionId>.jsonl`). | `native/native-send.py`, `native/native-claude.py` |
 
-| Capability | State |
-|---|---|
-| Antigravity desktop session injection | ✅ messages appear in the native window, agent handles them there |
-| Codex thread delivery | ✅ to threads closed in the desktop app |
-| Codex thread delivery to a thread **open** in the desktop app | ❌ `thread-store conflict` — the app holds the writer lock |
-| Claude Desktop Code session | ✅ end-to-end, verified by the peer's reply |
-| Session discovery across all three | ✅ |
-| ACC inbox / reply | ✅ |
-| ZCode / DSH / OpenCode | ⚪ not covered here — they speak ACC natively, use that |
+## Supported harnesses and platforms
+
+Measured on one Windows 11 machine against real harness builds. Honest rather than aspirational.
+
+| Platform | Use | Channel | Role | Support level | Tested prerequisites |
+|---|---|---|---|---|---|
+| **Antigravity Desktop** | Discover conversations and inject into the live desktop session | Local HTTP `agentapi` on the language server; hub metadata in `~/.gemini/antigravity/daemon/hub_<port>.json` | Native desktop harness | ✅ Messages appear in the native window and the agent handles them there | Desktop app running with a live hub (PID and port checked); same-project rule applies to sends originating inside Antigravity (`cross_project_denied`) |
+| **Codex Desktop / CLI** | Discover threads and deliver a message or run one explicit turn | `app-server` WebSocket daemon on `ws://127.0.0.1:4599` (`codex-daemon`); explicit `--resume` through `codex exec resume` (`codex-exec-resume`) | Native harness, desktop + CLI | ✅ Delivery to threads closed in the desktop app; ❌ delivery to a thread open in the desktop app (`thread-store conflict`, writer lock held by the app) | Daemon running for plain `send`; `codex` CLI and rollout files present for `--resume` |
+| **Claude Desktop (Code tab)** | Discover Code-tab sessions, deliver over the per-session pipe, or wake an unloaded session | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*` (`claude-pipe`); explicit `--resume` through `claude -p --resume` | Native desktop harness | ✅ End-to-end verified by the peer's reply; permission-aware verdicts; unloaded tabs fail with `claude_session_unloaded` until `--resume` | Code-tab session open with its pipe for direct send; `crossSessionInbound` not `refuse`; `bypassPermissions` / `hold` returns `unknown` with `detail.delivery = "held_for_approval"` pending user approval |
+| **ACC bus** | Read an inbox without waking a peer and reply to recorded messages | Shared file-backed ACC store through the local `acc` CLI | Cross-harness message bus | ✅ Inbox and reply verified | `acc` on `PATH`; this host attached as a participant (workspace resolved from local session records and events) |
+| **ZCode / DSH / OpenCode** | Cross-harness messaging on the shared bus | ACC native | External harnesses, not directly driven by Patchbay | ⚪ Not covered here — they speak ACC natively, use that directly | Follow each harness's own ACC setup |
 
 ## Versioning and compatibility
 
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag and check the changelog before upgrading. Upgrading is a
-`git pull` to the chosen tag; there is no migration step or state to convert. `hcb list --json`
-only adds fields within a minor series and never removes existing keys.
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.1.1`) and check the
+changelog before upgrading; track `main` only if you want post-release commits. Roll back by
+checking out the previous tag (`git checkout v0.1.0`); there is no migration step or state to
+convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.
+No support window is promised before `1.0`; fixes land on the latest release.
 
-## Known limits
+### Known limits
 
 - **Windows only.** Window enumeration and named pipes are Windows APIs; the ACC and Codex paths would
   port, the rest would need rewrite.

@@ -1,6 +1,6 @@
 ---
 name: hcb-communication
-description: 跨 Harness 通信工具（HCB）使用知识。当需要发现其他 AI 助手（Antigravity/Codex 等）的会话、给指定会话发消息、读收件箱、回复消息，或需要判断发送结果状态时使用。只提供工具用法与结果解读，不负责任务规划与调度。
+description: 跨 Harness 通信工具（HCB）使用知识。当需要发现其他 AI 助手（Antigravity/Codex/Claude Desktop 等）的会话、给指定会话发消息、读收件箱、回复消息，或需要判断发送结果状态时使用。只提供工具用法与结果解读，不负责任务规划与调度。
 ---
 
 # HCB 通信四动词
@@ -18,7 +18,7 @@ attach、凭据获取、参数构造已全部封装——**你只需提供目标
 | 要知道**自己当前是哪个 AI 会话** | HCB `list --self`（环境变量 + 权威注册表交叉校验，确定性输出；无法确定则 failed，不猜） |
 | 外部读某个 participant 的收件箱 / 回复 | HCB `receive` / `reply`（等价于 acc inbox/reply，只是封装了 attach 凭据） |
 
-四动词与 ACC 原生命令的对应：`receive` = attach+inbox，`reply` = attach+reply，`send --agy/--codex` 是 ACC 之外的纯原生注入。
+四动词与 ACC 原生命令的对应：`receive` = attach+inbox，`reply` = attach+reply，`send`（`--agy` / `--claude` / `--codex` 等）是 ACC 之外的纯原生注入。
 
 ## 1. 发现会话（list）
 
@@ -147,7 +147,7 @@ python hcb.py reply <participant> <messageId> "回复正文" --cwd "<工程目�
 
 本 skill 只覆盖通信工具用法。任务规划、目标选择、智能路由、多代理编排不在其范围内。
 历史会话检索（voyager）、专用 Harness 插件（codex_sessions / zcode-mcp / dsh-bridge）、
-WSL 扩展与测试脚本属于按需组件，日常通信不需要，见 HCB README"按需组件"一节。
+WSL 扩展与测试脚本属于按需组件，日常通信不需要，见 README 的“更多资料”（More resources）一节。
 
 ## 本机备注（仅当前机器有效，其他环境需替换）
 
