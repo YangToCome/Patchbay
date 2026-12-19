@@ -34,6 +34,52 @@ def section(text, start, end):
     return text[begin:finish]
 
 
+def h2_titles(text):
+    return re.findall(r"(?m)^## +(.+?)\s*$", text)
+
+
+def toc_entries(text, toc_title):
+    start = text.index("## " + toc_title)
+    nxt = text.find("\n## ", start + 1)
+    block = text[start:] if nxt < 0 else text[start:nxt]
+    return re.findall(r"^- \[([^\]]+)\]\(#([^)]+)\)\s*$", block, re.M)
+
+
+def github_anchor(title):
+    anchor = re.sub(r"[^\w\s-]", "", title.strip().lower())
+    return re.sub(r"\s+", "-", anchor)
+
+
+def sections_by_h2(text):
+    parts = re.split(r"(?m)^## ", text)
+    result = []
+    for part in parts[1:]:
+        title, _, body = part.partition("\n")
+        result.append((title.strip(), body))
+    return result
+
+
+def table_count(body):
+    sep = re.compile(r"^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$")
+    return sum(1 for line in body.splitlines() if sep.match(line))
+
+
+EXPECTED_H2_EN = [
+    "Overview", "Main features", "Current version", "Requirements",
+    "Install and run", "Usage", "How it works", "Design rules",
+    "Configuration", "Project structure", "Dependencies and development",
+    "Core terms", "Supported harnesses and platforms",
+    "Versioning and compatibility", "Contributing", "Security",
+    "Role prompts", "Credits", "License", "More resources",
+]
+EXPECTED_H2_ZH = [
+    "项目简介", "主要功能", "当前版本", "运行环境", "安装与运行", "使用说明",
+    "怎么工作", "设计原则", "配置", "项目结构", "依赖与开发", "核心术语",
+    "支持的应用与平台", "版本与兼容性", "贡献指南", "安全", "角色提示词",
+    "致谢", "许可", "更多资料",
+]
+
+
 def tracked_text_files():
     out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True,
                          check=True)
@@ -81,6 +127,105 @@ class ReadmeTests(unittest.TestCase):
             text = read(rel)
             for token in ("`ok`", "`action`", "`status`", "`channel`"):
                 self.assertIn(token, text, "%s missing %s" % (rel, token))
+
+
+class ReadmeSpecTests(unittest.TestCase):
+    """Spec v1.4 §10.2-§10.5 structure contracts for the bilingual READMEs."""
+
+    def test_toc_matches_headings_and_anchors(self):
+        for rel, toc_title in (("README.md", "Table of contents"),
+                               ("README.zh-CN.md", "目录")):
+            text = read(rel)
+            headings = [h for h in h2_titles(text) if h != toc_title]
+            entries = toc_entries(text, toc_title)
+            self.assertEqual(len(entries), len(headings), rel)
+            for (label, anchor), heading in zip(entries, headings):
+                self.assertEqual(label, heading, rel)
+                self.assertEqual(anchor, github_anchor(heading),
+                                 "%s: bad anchor for %s" % (rel, heading))
+
+    def test_spec_section_order_en_and_zh(self):
+        en = [h for h in h2_titles(read("README.md"))
+              if h != "Table of contents"]
+        zh = [h for h in h2_titles(read("README.zh-CN.md")) if h != "目录"]
+        self.assertEqual(en, EXPECTED_H2_EN)
+        self.assertEqual(zh, EXPECTED_H2_ZH)
+
+    def test_bilingual_readmes_align_sections_tables_and_fences(self):
+        en = sections_by_h2(read("README.md"))
+        zh = sections_by_h2(read("README.zh-CN.md"))
+        self.assertEqual(len(en), len(zh))
+        for (et, eb), (zt, zb) in zip(en, zh):
+            self.assertEqual(table_count(eb), table_count(zb),
+                             "%s / %s table count differs" % (et, zt))
+            self.assertEqual(eb.count("```"), zb.count("```"),
+                             "%s / %s code fences differ" % (et, zt))
+
+    def test_json_field_schema_table_is_documented(self):
+        en = section(read("README.md"), "## Usage", "## How it works")
+        zh = section(read("README.zh-CN.md"), "## 使用说明", "## 怎么工作")
+        self.assertIn("| Field | Where it appears | Meaning |", en)
+        self.assertIn("| 字段 | 出现场景 | 说明 |", zh)
+        tokens = ("`ok`", "`action`", "`status`", "`channel`", "`target`",
+                  "`detail`", "`detail.reason`", "`detail.delivery`",
+                  "`self`", "`acc.openSessions`")
+        for token in tokens:
+            self.assertIn(token, en, "README.md schema missing %s" % token)
+            self.assertIn(token, zh, "README.zh-CN.md schema missing %s" % token)
+
+    def test_usage_documents_self_envelope_and_stdin_examples(self):
+        en = section(read("README.md"), "## Usage", "## How it works")
+        zh = section(read("README.zh-CN.md"), "## 使用说明", "## 怎么工作")
+        for block in (en, zh):
+            for token in ("hcb list --self", "--from", "--raw", "--stdin",
+                          "--message-file"):
+                self.assertIn(token, block)
+
+    def test_overview_states_claude_resume_symmetry(self):
+        en = section(read("README.md"), "## Overview", "## Main features")
+        zh = section(read("README.zh-CN.md"), "## 项目简介", "## 主要功能")
+        self.assertIn("unloaded Claude", en)
+        self.assertIn("已卸载", zh)
+        for block in (en, zh):
+            self.assertIn("--resume", block)
+
+    def test_install_section_documents_upgrade_path(self):
+        hcb = support.load("hcb")
+        tag = "v%s" % hcb.__version__
+        en = section(read("README.md"), "## Install and run", "## Usage")
+        zh = section(read("README.zh-CN.md"), "## 安装与运行", "## 使用说明")
+        for block in (en, zh):
+            self.assertIn("git fetch --tags", block)
+            self.assertIn("git checkout %s" % tag, block)
+            self.assertIn("git pull", block)
+
+    def test_supported_platforms_table_is_documented(self):
+        en = section(read("README.md"), "## Supported harnesses and platforms",
+                     "## Versioning and compatibility")
+        zh = section(read("README.zh-CN.md"), "## 支持的应用与平台",
+                     "## 版本与兼容性")
+        self.assertIn("| Platform | Use | Channel | Role | Support level | "
+                      "Tested prerequisites |", en)
+        self.assertIn("| 平台 | 用途 | 接入通道 | 角色 | 当前支持级别 | "
+                      "实测前置条件 |", zh)
+        for token in ("Antigravity", "Codex", "Claude Desktop", "ACC",
+                      "ZCode", "DSH", "OpenCode"):
+            self.assertIn(token, en, "README.md platforms missing %s" % token)
+            self.assertIn(token, zh, "README.zh-CN.md platforms missing %s" % token)
+
+
+class JournalAndSkillTests(unittest.TestCase):
+    def test_journal_documents_round_eleven(self):
+        text = read("docs/JOURNAL.md")
+        self.assertIn("第十一轮", text)
+        for token in ("peer_inbound_gate", "session_meta", "live_hub",
+                      "hcb list --self", "--message-file", "v0.1.1"):
+            self.assertIn(token, text, "docs/JOURNAL.md missing %s" % token)
+
+    def test_skill_full_points_to_existing_readme_section(self):
+        text = read("skill/SKILL.full.md")
+        self.assertNotIn('README"按需组件"', text)
+        self.assertIn("更多资料", text)
 
 
 class SkillTests(unittest.TestCase):
