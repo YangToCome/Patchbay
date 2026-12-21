@@ -18,7 +18,7 @@
 
 ## Scope 白名单
 
-提交标题的 `scope` 只允许：`core`、`cli`、`sessions`、`send`、`claude`、`wsl`、`test`、`docs`。
+提交标题的 `scope` 只允许：`core`、`cli`、`sessions`、`send`、`claude`、`harnesses`、`room`、`wsl`、`test`、`docs`。
 
 新增 scope 前先更新本文件，避免同一模块出现两种叫法。
 
