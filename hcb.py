@@ -1094,6 +1094,334 @@ def do_reply(first, second, third, cwd):
     return 0
 
 
+# ---------------------------------------------------------------- 房间总线
+
+def _load_native_room():
+    """加载 native/room.py 模块（连字符目录名不能直接 import）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "native_room", os.path.join(HERE, "native", "room.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _room_fail(reason, **detail):
+    payload = {"ok": False, "action": "room", "status": "failed",
+               "detail": dict(reason=reason, **detail)}
+    print(json.dumps(payload, ensure_ascii=False))
+    return 2
+
+
+def _room_ok(status, **extra):
+    payload = {"ok": status != "failed", "action": "room", "status": status}
+    payload.update(extra)
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def _room_resolve_member(value):
+    """'<platform>:<id>' 或裸 '<id>' -> {key, platform, id}。"""
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("empty member id")
+    if ":" in raw:
+        platform, _, sid = raw.partition(":")
+        platform, sid = platform.strip(), sid.strip()
+        if not sid:
+            raise ValueError("member %r has no id" % (value,))
+        return {"key": "%s:%s" % (platform, sid), "platform": platform,
+                "id": sid}
+    res = resolve_target(raw)
+    if res.get("ok"):
+        return {"key": "%s:%s" % (res["platform"], res["id"]),
+                "platform": res["platform"], "id": res["id"]}
+    return {"key": raw, "platform": None, "id": raw}
+
+
+def _room_members(values):
+    """成员列表：逗号分隔或多个位置参数。"""
+    out = []
+    for value in values or []:
+        for part in str(value).split(","):
+            part = part.strip()
+            if part:
+                out.append(_room_resolve_member(part))
+    return out
+
+
+def _room_self_member():
+    me = detect_self()
+    if not me or not me.get("id"):
+        return None
+    platform = me.get("platform")
+    return {"key": "%s:%s" % (platform, me["id"]) if platform else me["id"],
+            "platform": platform, "id": me["id"]}
+
+
+def _harness_verdict(platform, sid, body, resume=False):
+    """调用 native-harnesses 的投递裁决（失败时给出结构化原因）。"""
+    try:
+        mod = _load_native_harnesses()
+    except Exception as exc:
+        return {"status": "failed", "channel": platform,
+                "detail": {"reason": "harness_module_unavailable",
+                           "error": str(exc)}}
+    try:
+        return mod.send_extra_harness(platform, sid, body, resume=resume)
+    except Exception as exc:
+        return {"status": "failed", "channel": platform,
+                "detail": {"reason": "harness_send_failed", "error": str(exc)}}
+
+
+def _delivery_from_verdict(verdict):
+    status = verdict.get("status") or "failed"
+    delivery = {"sent": "sent", "queued": "queued", "failed": "failed",
+                "unknown": "unknown"}.get(status, "failed")
+    entry = {"delivery": delivery, "channel": verdict.get("channel")}
+    if verdict.get("detail"):
+        entry["detail"] = verdict["detail"]
+    return entry
+
+
+def _room_run_child(cmd, body, timeout=120):
+    """跑一次既有投递通道并解析其裁决 JSON（agy / claude / codex）。"""
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                           input=(body or "").encode("utf-8"),
+                           creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return {"status": "unknown", "channel": None,
+                "detail": {"reason": "room_push_timeout"}}
+    except OSError as exc:
+        return {"status": "failed", "channel": None,
+                "detail": {"reason": "room_push_spawn_failed",
+                           "error": str(exc)}}
+    text = p.stdout.decode("utf-8", errors="replace").strip()
+    try:
+        payload = json.loads(text)
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        return {"status": payload.get("status") or "failed",
+                "channel": payload.get("channel"),
+                "detail": payload.get("detail")}
+    return {"status": "failed", "channel": None,
+            "detail": {"reason": "room_push_invalid_output"}}
+
+
+def _room_pusher(member, payload):
+    """扇出回调：只尝试不会擅自拉起冷进程的实时通道。
+
+    返回 {"delivery": "sent"|"queued"|"failed"|"unknown"|"stored_for_pull",
+          "channel": ..., "detail": {...}}。
+    """
+    platform = member.get("platform")
+    sid = member.get("id")
+    body = payload.get("body") or ""
+    resume = bool(payload.get("resume"))
+    if not platform or not sid:
+        return {"delivery": "stored_for_pull"}
+    if platform in ("pi", "minimax"):
+        return {"delivery": "stored_for_pull",
+                "detail": {"reason": "%s_pull_only" % platform}}
+    if platform in ("workbuddy", "dsh", "zcode", "opencode"):
+        if not resume:
+            return {"delivery": "stored_for_pull",
+                    "detail": {"reason": "%s_requires_resume" % platform}}
+        return _delivery_from_verdict(
+            _harness_verdict(platform, sid, body, resume=True))
+    if platform == "stepcode":
+        return _delivery_from_verdict(_harness_verdict(platform, sid, body))
+    if platform == "claude":
+        matches = _claude_matches(sid)
+        unloaded = bool(matches and matches[0].get("unloaded"))
+        if unloaded and not resume:
+            return {"delivery": "stored_for_pull",
+                    "detail": {"reason": "claude_session_unloaded"}}
+        cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py")]
+        if resume:
+            cmd.append("--resume")
+        cmd += ["--stdin", "--", sid]
+        return _delivery_from_verdict(_room_run_child(cmd, body))
+    if platform == "agy":
+        cmd = [sys.executable, os.path.join(HERE, "native", "native-send.py"),
+               "--agy", sid, "--stdin"]
+        return _delivery_from_verdict(_room_run_child(cmd, body))
+    if platform == "codex":
+        cmd = [sys.executable, os.path.join(HERE, "native", "native-send.py"),
+               "--codex-resume" if resume else "--codex", sid, "--stdin"]
+        return _delivery_from_verdict(_room_run_child(cmd, body))
+    return {"delivery": "stored_for_pull",
+            "detail": {"reason": "no_live_channel", "platform": platform}}
+
+
+def do_room(args):
+    """第五动词 hcb room（别名 group）：多智能体房间总线。"""
+    try:
+        room_mod = _load_native_room()
+    except Exception as exc:
+        return _room_fail("room_module_unavailable", error=str(exc))
+    cmd = getattr(args, "room_cmd", None)
+    room_name = getattr(args, "room", None)
+    if room_name is not None:
+        try:
+            room_mod.validate_room_name(room_name)
+        except room_mod.RoomError as exc:
+            return _room_fail("invalid_room_name", error=str(exc))
+    try:
+        if cmd == "create":
+            return _room_create(room_mod, args)
+        if cmd == "join":
+            return _room_join(room_mod, args)
+        if cmd == "leave":
+            return _room_leave(room_mod, args)
+        if cmd == "list":
+            return _room_list(room_mod, args)
+        if cmd == "info":
+            return _room_info(room_mod, args)
+        if cmd == "send":
+            return _room_send(room_mod, args)
+        if cmd == "inbox":
+            return _room_inbox(room_mod, args)
+        if cmd == "history":
+            return _room_history(room_mod, args)
+    except room_mod.RoomError as exc:
+        return _room_fail("room_error", error=str(exc))
+    except ValueError as exc:
+        return _room_fail("invalid_argument", error=str(exc))
+    return _room_fail("unknown_room_command", command=cmd)
+
+
+def _room_create(room_mod, args):
+    members = _room_members([args.members] if args.members else [])
+    meta = room_mod.create_room(args.room, topic=args.topic, members=members,
+                                max_hops=args.max_hops)
+    return _room_ok("created", room=meta["room"], topic=meta.get("topic"),
+                    maxHops=meta.get("maxHops"),
+                    members=[m.get("key") for m in meta.get("members") or []],
+                    detail={"created": bool(meta.get("created"))})
+
+
+def _room_join(room_mod, args):
+    members = _room_members(args.member)
+    if not members:
+        me = _room_self_member()
+        if not me:
+            return _room_fail("self_identity_unknown",
+                              hint="pass an explicit member id, e.g. "
+                                   "'hcb room join demo claude:<id>'")
+        members = [me]
+    meta = room_mod.join_room(args.room, members, push=not args.no_push)
+    return _room_ok("joined", room=meta["room"],
+                    members=[m.get("key") for m in meta.get("members") or []],
+                    detail={"joined": [m.get("key") for m in members],
+                            "push": not args.no_push})
+
+
+def _room_leave(room_mod, args):
+    members = _room_members(args.member)
+    if not members:
+        me = _room_self_member()
+        if not me:
+            return _room_fail("self_identity_unknown",
+                              hint="pass an explicit member id")
+        members = [me]
+    res = room_mod.leave_room(args.room, members)
+    meta = res["meta"]
+    return _room_ok("left", room=meta["room"],
+                    members=[m.get("key") for m in meta.get("members") or []],
+                    detail={"removed": res["removed"],
+                            "left": [m.get("key") for m in members]})
+
+
+def _room_list(room_mod, args):
+    rooms = room_mod.list_rooms()
+    if args.json:
+        return _room_ok("received", rooms=rooms,
+                        detail={"count": len(rooms)})
+    lines = ["%-20s %-8s %-8s %s" % ("room", "members", "seq", "topic")]
+    for item in rooms:
+        lines.append("%-20s %-8d %-8d %s"
+                     % (item["room"], item["members"], item["lastSeq"],
+                        item.get("topic") or ""))
+    print("\n".join(lines))
+    return 0
+
+
+def _room_info(room_mod, args):
+    info = room_mod.room_info(args.room)
+    meta = info["meta"]
+    return _room_ok("received", room=meta["room"], topic=meta.get("topic"),
+                    maxHops=meta.get("maxHops"),
+                    members=meta.get("members") or [],
+                    cursors=info["cursors"], lastSeq=info["lastSeq"],
+                    detail={"members": len(meta.get("members") or [])})
+
+
+def _room_send(room_mod, args):
+    try:
+        body = _resolve_message(getattr(args, "message", None),
+                                bool(getattr(args, "stdin", False)),
+                                getattr(args, "message_file", None))
+    except ValueError as exc:
+        return _room_fail("invalid_message", error=str(exc))
+    except OSError as exc:
+        return _room_fail("message_unreadable", error=str(exc))
+    try:
+        sender = _parse_from(getattr(args, "from_", None))
+    except ValueError as exc:
+        return _room_fail("invalid_sender", error=str(exc))
+    if sender:
+        sender_key = ("%s:%s" % (sender["platform"], sender["id"])
+                      if sender["platform"] else sender["id"])
+    else:
+        me = _room_self_member()
+        sender_key = me["key"] if me else "unknown"
+    targets = []
+    if args.to:
+        for value in str(args.to).split(","):
+            value = value.strip()
+            if value:
+                targets.append(_room_resolve_member(value)["key"])
+    verdict = room_mod.send_event(args.room, body, sender=sender_key,
+                                  to=targets or None,
+                                  reply_to=args.reply_to,
+                                  idempotency_key=args.idempotency_key,
+                                  no_push=args.no_push, resume=args.resume,
+                                  pusher=_room_pusher)
+    print(json.dumps(verdict, ensure_ascii=False))
+    return {"sent": 0, "queued": 0, "failed": 2, "unknown": 3}.get(
+        verdict.get("status"), 2)
+
+
+def _room_inbox(room_mod, args):
+    key = None
+    sid = None
+    if args.member:
+        spec = _room_resolve_member(args.member)
+        key, sid = spec["key"], spec["id"]
+    else:
+        me = _room_self_member()
+        if me:
+            key, sid = me["key"], me["id"]
+    if args.since is None and not key:
+        return _room_fail("member_required",
+                          hint="pass --member <platform:id> or --since <seq>")
+    events, next_seq, cursor = room_mod.inbox_events(
+        args.room, key=key, sid=sid, since=args.since, limit=args.limit,
+        wait=args.wait, ack=args.ack)
+    return _room_ok("received", room=args.room, member=key, messages=events,
+                    nextSeq=next_seq, acked=bool(args.ack),
+                    detail={"count": len(events), "lastAckSeq": cursor})
+
+
+def _room_history(room_mod, args):
+    events = room_mod.history(args.room, since=args.since, limit=args.limit)
+    return _room_ok("received", room=args.room, messages=events,
+                    detail={"count": len(events)})
+
+
 class _ExplicitTarget(argparse.Action):
     """记录显式目标旗标（--claude / --zcode / --workbuddy ...）。"""
 
@@ -1200,6 +1528,67 @@ def build_parser():
                          help="从标准输入读取回复正文（零转义）")
     p_reply.add_argument("--message-file", default=None, metavar="PATH",
                          help="从文件读取回复正文（- 等价 --stdin）")
+
+    p_room = sub.add_parser("room", aliases=["group"],
+                             help="多智能体房间总线（1:N 广播与 N:N 互聊）")
+    rsub = p_room.add_subparsers(dest="room_cmd", required=True)
+
+    p_rc = rsub.add_parser("create", help="创建房间（已存在则更新）")
+    p_rc.add_argument("room")
+    p_rc.add_argument("--topic", default=None)
+    p_rc.add_argument("--members", default=None,
+                      help="成员：<platform>:<id> 或裸 <id>，逗号分隔")
+    p_rc.add_argument("--max-hops", type=int, default=4, dest="max_hops")
+
+    p_rj = rsub.add_parser("join", help="加入房间（省略成员则用自身身份）")
+    p_rj.add_argument("room")
+    p_rj.add_argument("member", nargs="*")
+    p_rj.add_argument("--no-push", action="store_true", dest="no_push",
+                      help="纯拉取成员：不接受实时推送")
+
+    p_rl = rsub.add_parser("leave", help="退出房间")
+    p_rl.add_argument("room")
+    p_rl.add_argument("member", nargs="*")
+
+    p_rls = rsub.add_parser("list", help="列出所有房间")
+    p_rls.add_argument("--json", action="store_true")
+
+    p_ri = rsub.add_parser("info", help="房间成员与游标进度")
+    p_ri.add_argument("room")
+
+    p_rs = rsub.add_parser("send", help="向房间广播或定向发送")
+    p_rs.add_argument("room")
+    p_rs.add_argument("message", nargs="?", default=None)
+    p_rs.add_argument("--stdin", action="store_true",
+                      help="从标准输入读取正文（零转义）")
+    p_rs.add_argument("--message-file", default=None, metavar="PATH",
+                      help="从文件读取正文（- 等价 --stdin）")
+    p_rs.add_argument("--from", dest="from_", default=None,
+                      help="发件人 <platform:id> 或 <id>")
+    p_rs.add_argument("--to", default=None, help="定向收件人，逗号分隔")
+    p_rs.add_argument("--reply-to", dest="reply_to", default=None,
+                      help="回复的事件 id（自动递增 hop 并追加 callerChain）")
+    p_rs.add_argument("--idempotency-key", dest="idempotency_key",
+                      default=None, help="幂等键：重复提交只落一条事件")
+    p_rs.add_argument("--no-push", action="store_true", dest="no_push",
+                      help="只落盘不推送（全体记为 stored_pull_only）")
+    p_rs.add_argument("--resume", action="store_true",
+                      help="允许对冷会话执行 resume 唤醒")
+
+    p_rin = rsub.add_parser("inbox", help="读取房间增量消息")
+    p_rin.add_argument("room")
+    p_rin.add_argument("--member", default=None, help="<platform:id>")
+    p_rin.add_argument("--since", type=int, default=None)
+    p_rin.add_argument("--limit", type=int, default=50)
+    p_rin.add_argument("--wait", type=int, default=0,
+                       help="长轮询等待新消息的秒数")
+    p_rin.add_argument("--ack", action="store_true",
+                       help="读取后推进该成员的 lastAckSeq 游标")
+
+    p_rh = rsub.add_parser("history", help="房间历史回看")
+    p_rh.add_argument("room")
+    p_rh.add_argument("--since", type=int, default=0)
+    p_rh.add_argument("--limit", type=int, default=20)
     return ap
 
 
@@ -1211,6 +1600,8 @@ def main():
         sys.exit(do_send(args))
     elif args.cmd in ("inbox", "receive"):
         sys.exit(do_receive(args.participant, args.wait, args.cwd))
+    elif args.cmd in ("room", "group"):
+        sys.exit(do_room(args))
     elif args.cmd == "reply":
         if args.stdin or args.message_file:
             try:
