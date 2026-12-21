@@ -21,6 +21,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 HOME = os.path.expanduser("~")
 LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or os.path.join(
@@ -39,6 +42,9 @@ PI_HOME = os.path.join(HOME, ".pi-desktop")
 OPENCODE_TIMEOUT = 20
 ZSTD_TIMEOUT = 10
 MIN_PREFIX = 6
+SEND_TIMEOUT = 300
+STEPCODE_TIMEOUT = 15
+STEPCODE_DEFAULT_PORT = 3077
 
 PLATFORMS = ("workbuddy", "dsh", "zcode", "minimax", "opencode",
              "stepcode", "pi")
@@ -827,6 +833,310 @@ def match_pi(target):
                           filters=[("deleted_at", "deleted_at IS NULL")])
 
 
+# ------------------------------------------------------------------ 1-to-1 投递
+
+# 每个平台的投递通道名（出现在 verdict["channel"] 与 hcb 输出的 channel 字段）
+_CHANNEL = {
+    "workbuddy": "workbuddy-resume",
+    "dsh": "dsh-headless",
+    "zcode": "zcode-resume",
+    "opencode": "opencode-run",
+    "stepcode": "stepcode-http",
+    "pi": "pi-pull",
+    "minimax": "minimax-pull",
+}
+
+
+def _verdict(status, channel, **detail):
+    """四值裁决：sent / queued / failed / unknown。"""
+    return {"status": status, "channel": channel, "detail": detail}
+
+
+def _excerpt(data, limit=400):
+    if not data:
+        return None
+    if isinstance(data, bytes):
+        text = data.decode("utf-8", errors="replace")
+    else:
+        text = str(data)
+    text = text.strip()
+    return text[:limit] or None
+
+
+def _needs_resume(platform, sid):
+    """普通 send 不擅自拉起冷进程：诚实告知 --resume 才是合法路径。"""
+    return _verdict("failed", _CHANNEL.get(platform, "harness"),
+                    reason="%s_requires_resume" % platform,
+                    target=sid,
+                    hint="hcb send %s \"...\" --resume" % sid)
+
+
+def _node_exe():
+    return shutil.which("node")
+
+
+def _find_workbuddy_runner():
+    """WorkBuddy 的冷唤醒脚本（codebuddy-lite-wb.mjs），取最新一个。"""
+    for base in WORKBUDDY_DIRS:
+        hits = glob.glob(os.path.join(base, "**", "codebuddy-lite-wb.mjs"),
+                         recursive=True)
+        if hits:
+            return max(hits, key=os.path.getmtime)
+    return None
+
+
+def _dsh_exe():
+    return shutil.which("dsh")
+
+
+def _find_zcode_cli():
+    hits = glob.glob(os.path.join(ZCODE_HOME, "**", "zcode.cjs"),
+                     recursive=True)
+    return max(hits, key=os.path.getmtime) if hits else None
+
+
+def find_session(platform, sid):
+    """-> 平台内会话记录（精确 id 优先，其次唯一前缀）；不确定返回 None。"""
+    if not platform or not sid:
+        return None
+    try:
+        rows = _DISCOVERERS.get(platform, lambda: [])() or []
+    except Exception:
+        return None
+    exact = [r for r in rows if str(r.get("id")) == str(sid)]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+    if len(str(sid)) >= MIN_PREFIX:
+        low = str(sid).lower()
+        pref = [r for r in rows
+                if str(r.get("id") or "").lower().startswith(low)]
+        if len(pref) == 1:
+            return pref[0]
+    return None
+
+
+def _run_cli(cmd, body, timeout, channel):
+    """跑一次冷唤醒 CLI：正文走 stdin，退出码 0 才算 sent。"""
+    reason = channel.replace("-", "_")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                              input=(body or "").encode("utf-8"),
+                              creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return _verdict("unknown", channel,
+                        reason="%s_timeout" % reason,
+                        note="cold wake timed out; delivery state unknown")
+    except OSError as exc:
+        return _verdict("failed", channel,
+                        reason="%s_spawn_failed" % reason,
+                        error=str(exc))
+    if proc.returncode == 0:
+        return _verdict("sent", channel, delivery="cli-resume", exitCode=0,
+                        evidence=_excerpt(proc.stdout))
+    return _verdict("failed", channel,
+                    reason="%s_cli_failed" % reason,
+                    exitCode=proc.returncode,
+                    stderr=_excerpt(proc.stderr))
+
+
+def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
+                   timeout=SEND_TIMEOUT, cwd=None):
+    """WorkBuddy：只有冷唤醒（--resume）通道，无鉴权时绝不直投。"""
+    channel = _CHANNEL["workbuddy"]
+    if not resume:
+        return _needs_resume("workbuddy", sid)
+    script = _find_workbuddy_runner()
+    node = _node_exe()
+    if not script or not node:
+        return _verdict("failed", channel,
+                        reason="workbuddy_cli_unavailable",
+                        runner=script, node=node,
+                        hint="workbuddy cold wake needs node and "
+                             "codebuddy-lite-wb.mjs")
+    cmd = [node, script, "-p", "--resume", sid, "--output-format", "json"]
+    return _run_cli(cmd, body, timeout, channel)
+
+
+def send_dsh(sid, body, resume=False, bypass_sandbox=False,
+             timeout=SEND_TIMEOUT, cwd=None):
+    """DSH：headless profile 冷唤醒，正文走 stdin，不默认绕过审批。"""
+    channel = _CHANNEL["dsh"]
+    if not resume:
+        return _needs_resume("dsh", sid)
+    exe = _dsh_exe()
+    if not exe:
+        return _verdict("failed", channel, reason="dsh_cli_unavailable",
+                        hint="install the dsh CLI to cold wake a session")
+    session_id = str(sid)
+    if not session_id.startswith("session-"):
+        session_id = "session-%s" % session_id
+    cmd = [exe, "--profile", "headless", "--session-id", session_id,
+           "--json", "-"]
+    return _run_cli(cmd, body, timeout, channel)
+
+
+def send_zcode(sid, body, resume=False, bypass_sandbox=False,
+               timeout=SEND_TIMEOUT, cwd=None):
+    """ZCode：显式 --mode guarded；只有 --bypass-sandbox 才允许 yolo。"""
+    channel = _CHANNEL["zcode"]
+    if not resume:
+        return _needs_resume("zcode", sid)
+    script = _find_zcode_cli()
+    node = _node_exe()
+    if not script or not node:
+        return _verdict("failed", channel, reason="zcode_cli_unavailable",
+                        runner=script, node=node,
+                        hint="zcode cold wake needs node and zcode.cjs")
+    mode = "yolo" if bypass_sandbox else "guarded"
+    cmd = [node, script, "-p", "--resume", sid, "--mode", mode, "--json"]
+    workdir = cwd or (find_session("zcode", sid) or {}).get("cwd")
+    if workdir:
+        cmd += ["--cwd", workdir]
+    return _run_cli(cmd, body, timeout, channel)
+
+
+def send_opencode(sid, body, resume=False, bypass_sandbox=False,
+                  timeout=SEND_TIMEOUT, cwd=None):
+    """OpenCode：`run` 会触发一轮模型执行，故普通 send 必须显式 --resume。"""
+    channel = _CHANNEL["opencode"]
+    if not resume:
+        return _needs_resume("opencode", sid)
+    exe = _opencode_cli()
+    if not exe:
+        return _verdict("failed", channel, reason="opencode_cli_unavailable",
+                        hint="opencode-cli is not on PATH")
+    cmd = [exe, "run", "--session", sid, "--format", "json"]
+    return _run_cli(cmd, body, timeout, channel)
+
+
+def _stepcode_cookie():
+    """只认显式注入的 Cookie；绝不读取任何授权文件。"""
+    cookie = (os.environ.get("HCB_STEPCODE_COOKIE") or "").strip()
+    return cookie or None
+
+
+def _stepcode_base_url():
+    """显式 HCB_STEPCODE_URL 优先；否则探测本机 StepCode 的 /healthz。"""
+    url = (os.environ.get("HCB_STEPCODE_URL") or "").strip()
+    if url:
+        return url.rstrip("/")
+    for port in (STEPCODE_DEFAULT_PORT,):
+        base = "http://127.0.0.1:%d" % port
+        try:
+            req = urllib.request.Request(base + "/healthz")
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                if resp.status == 200:
+                    return base
+        except Exception:
+            continue
+    return None
+
+
+def send_stepcode(sid, body, resume=False, bypass_sandbox=False,
+                  timeout=STEPCODE_TIMEOUT, cwd=None):
+    """StepCode：仅 Live HTTP 通道，凭据必须由调用环境显式提供。"""
+    channel = _CHANNEL["stepcode"]
+    cookie = _stepcode_cookie()
+    if not cookie:
+        return _verdict("failed", channel, reason="stepcode_auth_required",
+                        target=sid,
+                        hint="StepCode needs an explicit cookie; export "
+                             "HCB_STEPCODE_COOKIE=<cookie> or collaborate "
+                             "through the room bus: hcb room send <room> "
+                             "\"...\"")
+    base = _stepcode_base_url()
+    if not base:
+        return _verdict("failed", channel,
+                        reason="stepcode_endpoint_unavailable",
+                        hint="set HCB_STEPCODE_URL or start StepCode locally")
+    url = base + "/api/v1/sessions/%s/messages" % urllib.parse.quote(
+        str(sid))
+    data = json.dumps({"message": body or ""}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST", headers={
+        "Content-Type": "application/json",
+        "Cookie": cookie})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = resp.status
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        raw = b""
+    except Exception as exc:
+        return _verdict("failed", channel, reason="stepcode_unreachable",
+                        error=str(exc))
+    if status == 202:
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace"))
+        except Exception:
+            payload = {}
+        if isinstance(payload, dict) and payload.get("ok") is True:
+            return _verdict("sent", channel, delivery="http-202",
+                            httpStatus=202)
+        return _verdict("failed", channel, reason="stepcode_not_accepted",
+                        httpStatus=202)
+    if status in (401, 403):
+        return _verdict("failed", channel, reason="stepcode_auth_rejected",
+                        httpStatus=status)
+    return _verdict("failed", channel, reason="stepcode_http_error",
+                    httpStatus=status)
+
+
+def send_pi(sid, body, resume=False, bypass_sandbox=False,
+            timeout=SEND_TIMEOUT, cwd=None):
+    """PI-Desktop：无入站门，只能靠房间总线或对方主动拉取。"""
+    return _verdict("failed", _CHANNEL["pi"], reason="pi_pull_only",
+                    target=sid,
+                    hint="PI-Desktop has no inbound door; collaborate via "
+                         "the room bus: hcb room send <room> \"...\"")
+
+
+def send_minimax(sid, body, resume=False, bypass_sandbox=False,
+                 timeout=SEND_TIMEOUT, cwd=None):
+    """MiniMax：无入站门，只能靠房间总线或对方主动拉取。"""
+    return _verdict("failed", _CHANNEL["minimax"],
+                    reason="minimax_pull_only", target=sid,
+                    hint="MiniMax has no inbound door; collaborate via the "
+                         "room bus: hcb room send <room> \"...\"")
+
+
+_SENDERS = {
+    "workbuddy": send_workbuddy,
+    "dsh": send_dsh,
+    "zcode": send_zcode,
+    "opencode": send_opencode,
+    "stepcode": send_stepcode,
+    "pi": send_pi,
+    "minimax": send_minimax,
+}
+
+
+def send_extra_harness(platform, sid, body, resume=False,
+                       bypass_sandbox=False, timeout=SEND_TIMEOUT, cwd=None):
+    """1-to-1 投递裁决。
+
+    -> {"status": "sent"|"queued"|"failed"|"unknown",
+        "channel": <通道名>,
+        "detail": {...}}
+    """
+    sender = _SENDERS.get(platform)
+    channel = _CHANNEL.get(platform, "harness")
+    if sender is None:
+        return _verdict("failed", channel, reason="unsupported_platform",
+                        platform=platform)
+    if not sid:
+        return _verdict("failed", channel, reason="missing_target")
+    try:
+        return sender(sid, body, resume=resume,
+                      bypass_sandbox=bypass_sandbox, timeout=timeout,
+                      cwd=cwd)
+    except Exception as exc:
+        return _verdict("failed", channel, reason="harness_send_exception",
+                        error=str(exc))
+
+
 # ------------------------------------------------------------------ 汇总入口
 
 _DISCOVERERS = {
@@ -887,8 +1197,8 @@ def match_extra_target(target):
     return out
 
 
-def resolve_self(platform, sid):
-    """自身份校验：平台内唯一命中返回规范 id，否则 None（绝不猜测）。"""
+def canonical_id(platform, sid):
+    """平台内唯一命中返回规范 id，否则 None（绝不猜测、不代选）。"""
     if not platform or not sid:
         return None
     try:
@@ -898,6 +1208,11 @@ def resolve_self(platform, sid):
     if len(hits) != 1:
         return None
     return hits[0]
+
+
+def resolve_self(platform, sid):
+    """自身份校验：平台内唯一命中返回规范 id，否则 None（绝不猜测）。"""
+    return canonical_id(platform, sid)
 
 
 def main():

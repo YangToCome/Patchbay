@@ -420,6 +420,10 @@ def _claude_matches(tid):
 PLATFORMS = ("agy", "claude", "codex", "workbuddy", "dsh", "zcode",
              "minimax", "opencode", "stepcode", "pi")
 
+# 新增 7 款外部智能体：1-to-1 投递裁决在 native-harnesses 中实现
+HARNESS_PLATFORMS = ("workbuddy", "dsh", "zcode", "minimax", "opencode",
+                     "stepcode", "pi")
+
 
 def _harness_matches(platform, tid):
     """新增 7 款工具内的 id 匹配（只读权威源；缺库或异常返回空）。"""
@@ -536,6 +540,44 @@ def _ambiguity(tid, platform, matches):
             % (tid, _describe_candidates(rows))), rows
 
 
+def _harness_canonical(platform, tid):
+    """平台内唯一命中时返回规范 id，否则 None（绝不猜测）。"""
+    try:
+        mod = _load_native_harnesses()
+    except Exception:
+        return None
+    try:
+        return mod.canonical_id(platform, tid)
+    except Exception:
+        return None
+
+
+def _send_harness(platform, tid, body, resume=False, bypass_sandbox=False):
+    """新增 7 款工具的 1-to-1 投递路由（真实裁决在 native-harnesses）。"""
+    try:
+        mod = _load_native_harnesses()
+    except Exception as exc:
+        return _send_fail({"reason": "harness_module_unavailable",
+                            "error": str(exc)}, tid)
+    try:
+        verdict = mod.send_extra_harness(platform, tid, body,
+                                         resume=resume,
+                                         bypass_sandbox=bypass_sandbox)
+    except Exception as exc:
+        return _send_fail({"reason": "harness_send_failed",
+                            "error": str(exc)}, tid)
+    status = verdict.get("status") or "failed"
+    channel = verdict.get("channel")
+    detail = dict(verdict.get("detail") or {})
+    detail.setdefault("platform", platform)
+    if channel:
+        detail.setdefault("delivery", channel)
+    print(json.dumps({"ok": status in ("sent", "queued"), "action": "send",
+                      "status": status, "target": tid, "channel": channel,
+                      "detail": detail}, ensure_ascii=False))
+    return {"sent": 0, "queued": 0, "failed": 2, "unknown": 3}.get(status, 2)
+
+
 def _relay_child_output(p, tid):
     """转发子进程 JSON；空输出或非 JSON 时兜底合成标准 failed JSON。"""
     text = p.stdout.decode("utf-8", errors="replace").strip()
@@ -584,7 +626,14 @@ def do_send(args):
     for name, val in (("agy", args.agy), ("codex", args.codex),
                       ("codex-resume", args.codex_resume),
                       ("claude", args.claude),
-                      ("claude-resume", claude_resume)):
+                      ("claude-resume", claude_resume),
+                      ("workbuddy", getattr(args, "workbuddy", None)),
+                      ("dsh", getattr(args, "dsh", None)),
+                      ("zcode", getattr(args, "zcode", None)),
+                      ("opencode", getattr(args, "opencode", None)),
+                      ("stepcode", getattr(args, "stepcode", None)),
+                      ("pi", getattr(args, "pi", None)),
+                      ("minimax", getattr(args, "minimax", None))):
         if val:
             explicit, explicit_val = name, val
             break
@@ -612,15 +661,18 @@ def do_send(args):
             resume_claude = True
     elif explicit:
         mode = explicit
-        matcher = {"agy": _agy_matches, "codex": _codex_matches,
-                   "codex-resume": _codex_matches}[mode]
-        matches = matcher(tid)
-        if len(matches) > 1:
-            platform = "agy" if mode == "agy" else "codex"
-            detail, rows = _ambiguity(tid, platform, matches)
-            return _send_fail(detail, tid, candidates=rows)
-        if matches:
-            tid = matches[0]
+        if mode in HARNESS_PLATFORMS:
+            tid = _harness_canonical(mode, tid) or tid
+        else:
+            matcher = {"agy": _agy_matches, "codex": _codex_matches,
+                       "codex-resume": _codex_matches}[mode]
+            matches = matcher(tid)
+            if len(matches) > 1:
+                platform = "agy" if mode == "agy" else "codex"
+                detail, rows = _ambiguity(tid, platform, matches)
+                return _send_fail(detail, tid, candidates=rows)
+            if matches:
+                tid = matches[0]
     elif args.resume:
         res = resolve_target(tid)
         if not res["ok"]:
@@ -630,9 +682,13 @@ def do_send(args):
             tid = res["id"]
             target_unloaded = bool(res.get("unloaded"))
             resume_claude = True
+        elif res["platform"] in HARNESS_PLATFORMS:
+            tid = res["id"]
+            mode = res["platform"]
         elif res["platform"] != "codex":
-            return _send_fail("--resume only applies to codex threads "
-                              "or Claude sessions", tid)
+            return _send_fail("--resume only applies to codex threads, "
+                              "Claude sessions or the seven external "
+                              "harnesses", tid)
         else:
             tid = res["id"]
             mode = "codex-resume"
@@ -644,6 +700,12 @@ def do_send(args):
         tid = res["id"]
         mode = res["platform"]
         target_unloaded = bool(res.get("unloaded"))
+
+    if mode in HARNESS_PLATFORMS:
+        return _send_harness(mode, tid, body,
+                             resume=bool(getattr(args, "resume", False)),
+                             bypass_sandbox=bool(
+                                 getattr(args, "bypass_sandbox", False)))
 
     if mode == "claude" or resume_claude:
         if not resume_claude and target_unloaded:
@@ -1032,8 +1094,33 @@ def do_reply(first, second, third, cwd):
     return 0
 
 
-def main():
-    ap = argparse.ArgumentParser(
+class _ExplicitTarget(argparse.Action):
+    """记录显式目标旗标（--claude / --zcode / --workbuddy ...）。"""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "_explicit_target", self.dest)
+
+
+class _HcbParser(argparse.ArgumentParser):
+    """支持「显式平台旗标 + 单个位置参数」的 CLI。
+
+    `hcb send --zcode <id> "正文"` 里的位置参数是正文而不是目标——目标已由
+    旗标给出；给出两个位置参数时仍是「目标 + 正文」的老语义。"""
+
+    def parse_known_args(self, args=None, namespace=None):
+        ns, extras = super().parse_known_args(args, namespace)
+        if (getattr(ns, "_explicit_target", None)
+                and getattr(ns, "target", None) is not None
+                and getattr(ns, "message", None) is None):
+            ns.message = ns.target
+            ns.target = None
+        return ns, extras
+
+
+def build_parser():
+    """构造 CLI 解析器（供 main() 与单测共用）。"""
+    ap = _HcbParser(
         prog="hcb", description="HCB 通信: list / send / inbox / reply（"
         "目标自动定位，机械操作已封装）")
     ap.add_argument("-V", "--version", action="version",
@@ -1055,13 +1142,34 @@ def main():
     p_send.add_argument("target", nargs="?", default=None,
                         help="conversationId 或 threadId（来自 hcb list）")
     g = p_send.add_mutually_exclusive_group()
-    g.add_argument("--agy", metavar="CONVERSATION_ID")
-    g.add_argument("--codex", metavar="THREAD_ID")
-    g.add_argument("--codex-resume", metavar="THREAD_ID", dest="codex_resume")
-    g.add_argument("--claude", metavar="SESSION_ID_OR_PID",
+    g.add_argument("--agy", metavar="CONVERSATION_ID",
+                   action=_ExplicitTarget)
+    g.add_argument("--codex", metavar="THREAD_ID", action=_ExplicitTarget)
+    g.add_argument("--codex-resume", metavar="THREAD_ID", dest="codex_resume",
+                   action=_ExplicitTarget)
+    g.add_argument("--claude", "--claudecode", metavar="SESSION_ID_OR_PID",
+                   dest="claude", action=_ExplicitTarget,
                    help="显式走 Claude 管道通道（一般无需给出，id 自动判定）")
     g.add_argument("--claude-resume", metavar="SESSION_ID", dest="claude_resume",
+                   action=_ExplicitTarget,
                    help="唤醒已卸载的 Claude 会话（claude -p --resume 跑一轮）")
+    g.add_argument("--workbuddy", metavar="SESSION_ID",
+                   action=_ExplicitTarget,
+                   help="显式走 WorkBuddy 通道（普通投递需配合 --resume）")
+    g.add_argument("--dsh", metavar="SESSION_ID", action=_ExplicitTarget,
+                   help="显式走 DSH 通道（普通投递需配合 --resume）")
+    g.add_argument("--zcode", metavar="SESSION_ID", action=_ExplicitTarget,
+                   help="显式走 ZCode 通道（普通投递需配合 --resume）")
+    g.add_argument("--opencode", metavar="SESSION_ID", action=_ExplicitTarget,
+                   help="显式走 OpenCode 通道（普通投递需配合 --resume）")
+    g.add_argument("--stepcode", metavar="SESSION_ID", action=_ExplicitTarget,
+                   help="显式走 StepCode 通道（需显式提供 HCB_STEPCODE_COOKIE）")
+    g.add_argument("--pi", "--pi-desktop", metavar="SESSION_ID", dest="pi",
+                   action=_ExplicitTarget,
+                   help="显式指向 PI-Desktop 会话（仅房间总线可达）")
+    g.add_argument("--minimax", "--minmax", "--minmaxcode", metavar="SESSION_ID",
+                   dest="minimax", action=_ExplicitTarget,
+                   help="显式指向 MiniMax 会话（仅房间总线可达）")
     g.add_argument("--resume", action="store_true",
                    help="对 target 显式执行 codex resume 或 Claude 唤醒")
     p_send.add_argument("--title", default="ACC peer message")
@@ -1092,8 +1200,11 @@ def main():
                          help="从标准输入读取回复正文（零转义）")
     p_reply.add_argument("--message-file", default=None, metavar="PATH",
                          help="从文件读取回复正文（- 等价 --stdin）")
+    return ap
 
-    args = ap.parse_args()
+
+def main():
+    args = build_parser().parse_args()
     if args.cmd == "list":
         sys.exit(do_list(args))
     elif args.cmd == "send":
