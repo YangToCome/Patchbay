@@ -412,6 +412,26 @@ def _load_claude_sessions():
     return mod.find_sessions()
 
 
+def _load_harnesses():
+    """加载 native-harnesses.py（新增 7 款工具的只读发现层）。"""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "native-harnesses.py")
+    spec = importlib.util.spec_from_file_location("native_harnesses_sessions",
+                                                  path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def harness_sessions():
+    """新增 7 款工具的会话记录 -> {platform: [record]}；失败降级为空字典。"""
+    try:
+        return _load_harnesses().discover_all()
+    except Exception:
+        return {}
+
+
 def codex_installed(codex_windows=None):
     """桌面 App 是否可用的确定性判定，不再硬编码 True。"""
     return bool(codex_windows or os.path.isdir(CODEX_SESSIONS)
@@ -489,6 +509,7 @@ def build_result(fast=False):
             "sessions": codex_sessions,
         },
         "claude": claude_block,
+        "harnesses": harness_sessions(),
         "accBindingsTotal": len(bindings),
     }
 

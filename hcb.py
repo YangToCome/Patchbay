@@ -277,6 +277,18 @@ def do_list(args):
                     str(c.get("cwd") or "")[:46],
                     str(c.get("status") or ""),
                     c.get("permissionMode") or "-"))
+            # 新增 7 款工具（十工具接入）：只读发现，单行一条
+            harnesses = d.get("harnesses") or {}
+            for platform in ("workbuddy", "dsh", "zcode", "minimax",
+                             "opencode", "stepcode", "pi"):
+                for s in (harnesses.get(platform) or [])[:10]:
+                    lines.append("%-8s %s%s  %s  cwd=%s last=%s" % (
+                        platform,
+                        s.get("id"),
+                        " [self]" if s.get("self") else "",
+                        str(s.get("title") or "")[:38],
+                        str(s.get("cwd") or "")[:46],
+                        str(s.get("lastActivity") or "")))
             print("\n".join(lines) if lines else "(no sessions)")
             return 0
         except Exception:
@@ -293,6 +305,16 @@ def _load_native_claude():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "native_claude", os.path.join(HERE, "native", "native-claude.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_native_harnesses():
+    """加载 native-harnesses.py 模块（十工具新增 7 款只读发现层）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "native_harnesses", os.path.join(HERE, "native", "native-harnesses.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -394,6 +416,38 @@ def _claude_matches(tid):
         return []
 
 
+# 十工具平台标识（既有三端 + 新增 7 款）
+PLATFORMS = ("agy", "claude", "codex", "workbuddy", "dsh", "zcode",
+             "minimax", "opencode", "stepcode", "pi")
+
+
+def _harness_matches(platform, tid):
+    """新增 7 款工具内的 id 匹配（只读权威源；缺库或异常返回空）。"""
+    try:
+        mod = _load_native_harnesses()
+    except Exception:
+        return []
+    matcher = getattr(mod, "match_" + platform, None)
+    if matcher is None:
+        return []
+    try:
+        return matcher(tid) or []
+    except Exception:
+        return []
+
+
+def _extra_matches(tid):
+    """跨新增 7 款工具匹配目标 -> [{platform, id}]（跨工具同前缀也全部返回）。"""
+    try:
+        mod = _load_native_harnesses()
+    except Exception:
+        return []
+    try:
+        return mod.match_extra_target(tid) or []
+    except Exception:
+        return []
+
+
 def _candidate_rows(cands):
     rows = []
     for platform in ("agy", "claude", "codex"):
@@ -409,6 +463,15 @@ def _candidate_rows(cands):
     return rows
 
 
+def _extra_candidate_rows(matches):
+    """新增 7 款工具的候选行（platform + id）。"""
+    rows = []
+    for m in matches or []:
+        if isinstance(m, dict) and m.get("platform") and m.get("id"):
+            rows.append({"platform": m["platform"], "id": m["id"]})
+    return rows
+
+
 def _describe_candidates(rows):
     lines = []
     for r in rows:
@@ -417,12 +480,12 @@ def _describe_candidates(rows):
                 r["id"], r.get("pid"), r.get("name") or "-",
                 r.get("cwd") or "-"))
         else:
-            lines.append("  %-6s %s" % (r["platform"], r["id"]))
+            lines.append("  %-9s %s" % (r["platform"], r["id"]))
     return "\n".join(lines)
 
 
 def resolve_target(tid):
-    """把 id 解析为三端权威数据源中的唯一目标。
+    """把 id 解析为十端权威数据源中的唯一目标。
 
     返回 {ok: True, platform, id} 或 {ok: False, detail, candidates}。
     跨平台同时命中、或单平台多会话命中，一律拒绝投递并列出候选。"""
@@ -434,6 +497,7 @@ def resolve_target(tid):
         if matches:
             cands[platform] = matches
     rows = _candidate_rows(cands)
+    rows.extend(_extra_candidate_rows(_extra_matches(tid)))
     if len(rows) > 1:
         return {"ok": False, "status": "failed",
                 "detail": "ambiguous id %r matched multiple targets:\n%s"
@@ -651,58 +715,101 @@ def acc_summary():
 
 # ------------------------------------------------------- 自省 / 信封 / 消息输入
 
+# 自身份环境变量优先级（原生变量优先，避免 Claude 兼容别名截获）：
+# DSH -> ZCode -> WorkBuddy -> PI -> Claude -> Antigravity -> Codex -> OpenCode
+_SELF_ENV_PRIORITY = (
+    ("dsh", "DSH_SESSION_ID"),
+    ("zcode", "ZCODE_SESSION_ID"),
+    ("workbuddy", "CODEBUDDY_SESSION_ID"),
+    ("pi", "PI_SESSION_ID"),
+    ("claude", "CLAUDE_CODE_SESSION_ID"),
+    ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
+    ("codex", "CODEX_THREAD_ID"),
+    ("opencode", "OPENCODE_SESSION_ID"),
+)
+
+# 新增 7 款工具的平台 -> 权威库校验入口（native-harnesses 侧实现）
+_HARNESS_PLATFORMS = ("dsh", "zcode", "workbuddy", "pi", "opencode")
+
+
+def _self_candidates():
+    """按优先级返回存在的环境变量候选 [(platform, id), ...]。"""
+    out = []
+    for platform, env_name in _SELF_ENV_PRIORITY:
+        value = os.environ.get(env_name)
+        if value:
+            out.append((platform, value))
+    return out
+
+
 def _self_from_env():
-    """环境变量 -> (platform, id) 候选。只读取，不猜测。"""
-    claude_sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if claude_sid:
-        return "claude", claude_sid
-    agy_conv = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    if agy_conv:
-        return "agy", agy_conv
-    codex_tid = os.environ.get("CODEX_THREAD_ID")
-    if codex_tid:
-        return "codex", codex_tid
-    return None, None
+    """兼容包装：最高优先级的环境变量候选 -> (platform, id)。"""
+    candidates = _self_candidates()
+    return candidates[0] if candidates else (None, None)
+
+
+def _harness_self(platform, sid):
+    """新增平台自身份校验：唯一命中返回规范 id，否则 None。"""
+    try:
+        mod = _load_native_harnesses()
+    except Exception:
+        return None
+    resolver = getattr(mod, "resolve_self", None)
+    if resolver is None:
+        return None
+    try:
+        return resolver(platform, sid)
+    except Exception:
+        return None
 
 
 def detect_self():
     """确定性识别当前进程所属 AI 会话；无法确定返回 None（绝不猜测）。
 
-    环境变量给出的 ID 必须能在对应的权威本地数据源中命中，
-    否则视为不可确定（例如 shell 残留的过期变量）。
+    环境变量只作候选：每个候选必须在对应平台的权威本地数据源中唯一命中，
+    否则继续下一个候选；全部候选都不成立时返回 None。
     """
-    platform, sid = _self_from_env()
-    if not platform:
+    for platform, sid in _self_candidates():
+        if platform == "claude":
+            info = _detect_claude_self(sid)
+        elif platform == "agy":
+            matches = _agy_matches(sid)
+            info = {"platform": "agy", "id": matches[0]} if len(matches) == 1 \
+                else None
+        elif platform == "codex":
+            matches = _codex_matches(sid)
+            info = {"platform": "codex", "id": matches[0]} \
+                if len(matches) == 1 else None
+        else:
+            resolved = _harness_self(platform, sid)
+            info = {"platform": platform, "id": resolved} if resolved else None
+        if info:
+            info = dict(info)
+            info.setdefault("confidence", "exact")
+            info.setdefault("source", "env+registry")
+            return info
+    return None
+
+
+def _detect_claude_self(sid):
+    """Claude 自身份：运行注册表中唯一活会话命中（可选 pid 校验）。"""
+    try:
+        matches = _load_native_claude().find_matches(sid)
+    except Exception:
         return None
-    if platform == "claude":
-        try:
-            matches = _load_native_claude().find_matches(sid)
-        except Exception:
-            return None
-        live = [m for m in matches if not m.get("unloaded")]
-        if len(live) != 1:
-            return None
-        session = live[0]
-        pid = os.environ.get("CLAUDE_PID")
-        if pid and str(session.get("pid")) != str(pid):
-            return None
-        return {"platform": "claude", "id": session.get("sessionId"),
-                "pid": session.get("pid"), "cwd": session.get("cwd"),
-                "name": session.get("name"),
-                "permissionMode": session.get("permissionMode"),
-                "hostSessionId": session.get("hostSessionId"),
-                "confidence": "exact", "source": "env+registry"}
-    if platform == "agy":
-        matches = _agy_matches(sid)
-        if len(matches) != 1:
-            return None
-        return {"platform": "agy", "id": matches[0], "confidence": "exact",
-                "source": "env+conversation-db"}
-    matches = _codex_matches(sid)
-    if len(matches) != 1:
+    live = [m for m in matches if not m.get("unloaded")]
+    if len(live) != 1:
         return None
-    return {"platform": "codex", "id": matches[0], "confidence": "exact",
-            "source": "env+rollout"}
+    session = live[0]
+    pid = os.environ.get("CLAUDE_PID")
+    if pid and str(session.get("pid")) != str(pid):
+        return None
+    return {"platform": "claude", "id": session.get("sessionId"),
+            "pid": session.get("pid"), "cwd": session.get("cwd"),
+            "name": session.get("name"),
+            "permissionMode": session.get("permissionMode"),
+            "hostSessionId": session.get("hostSessionId"),
+            "confidence": "exact", "source": "env+registry"}
 
 
 def _mark_self(data, me):
@@ -721,6 +828,13 @@ def _mark_self(data, me):
                 or session.get("threadId")
             if sid == me.get("id"):
                 session["self"] = True
+    harnesses = data.get("harnesses")
+    if isinstance(harnesses, dict):
+        for sessions in harnesses.values():
+            for session in sessions or []:
+                if isinstance(session, dict) \
+                        and session.get("id") == me.get("id"):
+                    session["self"] = True
     return data
 
 
