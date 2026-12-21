@@ -1,0 +1,910 @@
+# -*- coding: utf-8 -*-
+"""
+native-harnesses.py -- 十工具接入：新增 7 款 Harness 的只读会话发现
+
+覆盖 workbuddy / dsh / zcode / minimax / opencode / stepcode / pi。
+只读、零第三方依赖、优雅降级：任一工具缺库、缺可执行文件、超时或异常，
+都不影响其余工具的发现结果（单工具失败只返回空列表）。
+
+安全红线（不可放宽）：
+- OpenCode 一律走 `opencode-cli api session.list`，绝不直读它的本地数据库
+- 绝不读取任何凭据类文件（会话密钥、令牌、授权文件、票据）
+- SQLite 一律以 file:...?mode=ro 只读打开，且 finally 关闭连接
+- 发现过程不触发任何模型、不发送任何消息
+
+用法: python native-harnesses.py [--json]
+"""
+import glob
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or os.path.join(
+    HOME, "AppData", "Local")
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# 各工具的权威存储根目录（测试可用 mock.patch.object 指向临时目录）
+WORKBUDDY_DIRS = (os.path.join(HOME, ".workbuddy"),
+                  os.path.join(HOME, ".workbuddy-ai"))
+DSH_HOME = os.path.join(HOME, ".dsh")
+ZCODE_HOME = os.path.join(HOME, ".zcode")
+MINIMAX_HOME = os.path.join(HOME, ".minimax")
+STEPCODE_HOME = os.path.join(HOME, ".stepcode")
+PI_HOME = os.path.join(HOME, ".pi-desktop")
+
+OPENCODE_TIMEOUT = 20
+ZSTD_TIMEOUT = 10
+MIN_PREFIX = 6
+
+PLATFORMS = ("workbuddy", "dsh", "zcode", "minimax", "opencode",
+             "stepcode", "pi")
+
+# 各工具的通道能力（诚实标注，不假装有门）
+CAPABILITY = {
+    "workbuddy": {
+        "live": {"available": False, "kind": "cli-service", "auth": "password"},
+        "cold": {"available": True, "kind": "cli-resume", "verified": False},
+        "capabilities": ["skill", "acc", "cold-resume"]},
+    "dsh": {
+        "live": {"available": False, "kind": "none", "auth": "none"},
+        "cold": {"available": True, "kind": "cli-resume", "verified": False},
+        "capabilities": ["skill", "acc", "cold-resume"]},
+    "zcode": {
+        "live": {"available": False, "kind": "none", "auth": "none"},
+        "cold": {"available": True, "kind": "cli-resume", "verified": False},
+        "capabilities": ["skill", "acc", "cold-resume"]},
+    "minimax": {
+        "live": {"available": False, "kind": "none", "auth": "none"},
+        "cold": {"available": False, "kind": "none", "verified": False},
+        "capabilities": ["skill", "acc", "native-collab"]},
+    "opencode": {
+        "live": {"available": True, "kind": "cli-service", "auth": "service"},
+        "cold": {"available": True, "kind": "cli-resume", "verified": False},
+        "capabilities": ["skill", "acc", "cold-resume"]},
+    "stepcode": {
+        "live": {"available": True, "kind": "http", "auth": "cookie"},
+        "cold": {"available": False, "kind": "none", "verified": False},
+        "capabilities": ["skill", "acc"]},
+    "pi": {
+        "live": {"available": False, "kind": "none", "auth": "private"},
+        "cold": {"available": False, "kind": "none", "verified": False},
+        "capabilities": ["skill", "acc", "native-collab"]},
+}
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+# ------------------------------------------------------------------ 基础工具
+
+def _pid_alive(pid):
+    """Win32 OpenProcess + GetExitCodeProcess 判定 PID 存活（259=STILL_ACTIVE）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return None
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
+                                            ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _sqlite_rows(path, table, wanted, filters=(), order=None, limit=None):
+    """只读查询一张表；只选实际存在的列，缺失列补 None。
+
+    filters: [(column, sql_fragment, params)]；列不存在时该条件被丢弃。
+    任何异常都返回空列表（优雅降级）。
+    """
+    if not path or not os.path.isfile(path):
+        return []
+    con = None
+    try:
+        uri = "file:" + path.replace("\\", "/") + "?mode=ro"
+        con = sqlite3.connect(uri, uri=True)
+        con.row_factory = sqlite3.Row
+        cols = {r[1] for r in con.execute("PRAGMA table_info(%s)" % table)}
+        if not cols:
+            return []
+        select = [name if name in cols else "NULL AS %s" % name
+                  for name in wanted]
+        sql = "SELECT %s FROM %s" % (", ".join(select), table)
+        where = []
+        params = []
+        for filt in filters:
+            col, frag = filt[0], filt[1]
+            frag_params = filt[2] if len(filt) > 2 else ()
+            if col not in cols:
+                continue
+            where.append(frag)
+            params.extend(frag_params)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        if order and all(c in cols for c in order[0]):
+            sql += " ORDER BY " + ", ".join(order[0])
+        if limit:
+            sql += " LIMIT %d" % int(limit)
+        return [dict(r) for r in con.execute(sql, params).fetchall()]
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+
+def _sqlite_match(path, table, column, target, filters=()):
+    """在只读表里做「精确 + 前缀」匹配，返回命中的 id 列表。
+
+    精确命中优先；不足 6 位的前缀一律不匹配（与既有三端规则一致）。
+    """
+    if not path or not os.path.isfile(path):
+        return []
+    exact = _sqlite_rows(path, table, (column,),
+                         filters=list(filters)
+                         + [(column, "%s = ?" % column, (target,))],
+                         limit=50)
+    hits = [r[column] for r in exact if r.get(column)]
+    if hits:
+        return hits
+    if not target or len(str(target)) < MIN_PREFIX:
+        return []
+    esc = str(target).replace("\\", "\\\\").replace("%", "\\%").replace(
+        "_", "\\_")
+    rows = _sqlite_rows(path, table, (column,),
+                         filters=list(filters)
+                         + [(column, "%s LIKE ? ESCAPE '\\'" % column,
+                             (esc + "%",))],
+                         limit=50)
+    return [r[column] for r in rows
+            if r.get(column) and str(r[column]).lower().startswith(
+                str(target).lower())]
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def _epoch_ms(value):
+    """各工具的权威库时间列统一是 epoch 毫秒，原样保留。"""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _record(platform, sid, title=None, cwd=None, status=None,
+            last_activity=None, source=None, live=False, confidence="exact",
+            extra=None):
+    """统一会话记录（字段与《十工具接入实证分析》3.1 对齐）。"""
+    cap = CAPABILITY.get(platform, {})
+    rec = {
+        "platform": platform,
+        "id": sid,
+        "title": title,
+        "cwd": cwd,
+        "status": status,
+        "lastActivity": last_activity,
+        "source": source,
+        "live": dict(cap.get("live", {"available": False, "kind": "none",
+                                      "auth": "none"})),
+        "cold": dict(cap.get("cold", {"available": False, "kind": "none",
+                                      "verified": False})),
+        "capabilities": list(cap.get("capabilities", ["skill", "acc"])),
+        "confidence": confidence,
+    }
+    if live:
+        rec["live"] = dict(rec["live"], available=True)
+    if extra:
+        rec.update(extra)
+    return rec
+
+
+# ------------------------------------------------------------------ WorkBuddy
+
+def _workbuddy_live_index():
+    """~/.workbuddy/sessions/<pid>.json -> sessionId -> 活会话信息。"""
+    index = {}
+    for base in WORKBUDDY_DIRS:
+        for path in glob.glob(os.path.join(base, "sessions", "*.json")):
+            data = _read_json(path)
+            if not isinstance(data, dict):
+                continue
+            sid = data.get("sessionId")
+            if not sid:
+                continue
+            pid = data.get("pid")
+            try:
+                pid = int(pid)
+            except (TypeError, ValueError):
+                pid = None
+            index[sid] = {
+                "pid": pid,
+                "cwd": data.get("cwd"),
+                "kind": data.get("kind"),
+                "alive": bool(pid) and _pid_alive(pid) is True,
+                "url": data.get("url") or data.get("endpoint"),
+            }
+    return index
+
+
+def _workbuddy_sessions(target=None):
+    db = os.path.join(WORKBUDDY_DIRS[0], "workbuddy.db")
+    rows = _sqlite_rows(db, "sessions",
+                         ("id", "cwd", "title", "custom_title", "status",
+                          "created_at", "updated_at", "last_activity_at",
+                          "deleted_at", "mode", "model"),
+                         filters=[("deleted_at", "deleted_at IS NULL")],
+                         order=(["updated_at DESC"],), limit=200)
+    return rows
+
+
+def discover_workbuddy():
+    """workbuddy.db::sessions（排除已删除）+ 运行态 sessions/<pid>.json。"""
+    live = _workbuddy_live_index()
+    out = []
+    seen = set()
+    for base in WORKBUDDY_DIRS:
+        db = os.path.join(base, "workbuddy.db")
+        rows = _sqlite_rows(db, "sessions",
+                             ("id", "cwd", "title", "custom_title", "status",
+                              "created_at", "updated_at", "last_activity_at",
+                              "deleted_at", "mode", "model"),
+                             filters=[("deleted_at", "deleted_at IS NULL")],
+                             order=(["updated_at DESC"],), limit=200)
+        for row in rows:
+            sid = row.get("id")
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            info = live.get(sid) or {}
+            title = row.get("custom_title") or row.get("title")
+            out.append(_record(
+                "workbuddy", sid,
+                title=title,
+                cwd=row.get("cwd") or info.get("cwd"),
+                status=row.get("status"),
+                last_activity=_epoch_ms(row.get("last_activity_at")
+                                        or row.get("updated_at")
+                                        or row.get("created_at")),
+                source="sqlite",
+                live=bool(info.get("alive")) and info.get("kind")
+                == "interactive",
+                extra={"pid": info.get("pid"),
+                       "mode": row.get("mode"),
+                       "model": row.get("model")}))
+    return out
+
+
+def match_workbuddy(target):
+    """WorkBuddy 会话 id 匹配（完整 id 或 >= 6 位唯一前缀）。"""
+    hits = []
+    for base in WORKBUDDY_DIRS:
+        db = os.path.join(base, "workbuddy.db")
+        for sid in _sqlite_match(db, "sessions", "id", target,
+                                 filters=[("deleted_at", "deleted_at IS NULL")]):
+            if sid not in hits:
+                hits.append(sid)
+    return hits
+
+
+# ----------------------------------------------------------------------- DSH
+
+def _dsh_uuid(name):
+    name = os.path.basename(name)
+    if name.startswith("session-"):
+        name = name[len("session-"):]
+    return name or None
+
+
+def _dsh_projcache():
+    """session_projcache.json -> {session-key: {"cwd","title"}}。"""
+    data = _read_json(os.path.join(DSH_HOME, "storages",
+                                   "session_projcache.json"))
+    out = {}
+    if not isinstance(data, dict):
+        return out
+    tables = data.get("tables")
+    sessions = tables.get("sessions") if isinstance(tables, dict) else None
+    if not isinstance(sessions, dict):
+        return out
+    for key, value in sessions.items():
+        if not isinstance(value, dict):
+            continue
+        identity = value.get("identity") or {}
+        rows = value.get("rows") or {}
+        title = None
+        raw_title = rows.get("title")
+        if isinstance(raw_title, dict):
+            title = raw_title.get("val")
+        out[key] = {"cwd": identity.get("cwd"), "title": title}
+    return out
+
+
+def _read_zstd_first_line(path):
+    """用系统 zstd CLI 只读解出首行；无 zstd 或失败返回 None。"""
+    exe = shutil.which("zstd")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.Popen([exe, "-dc", path], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return None
+    try:
+        line = proc.stdout.readline()
+    except Exception:
+        line = b""
+    finally:
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=ZSTD_TIMEOUT)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    if not line:
+        return None
+    try:
+        return json.loads(line.decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
+def _dsh_header(path):
+    """会话首行头：zstd 压缩走系统 CLI，普通 JSONL 直接读。"""
+    if path.endswith(".zstd"):
+        return _read_zstd_first_line(path)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline()
+        return json.loads(first)
+    except Exception:
+        return None
+
+
+def _dsh_session_dirs():
+    root = os.path.join(DSH_HOME, "sessions")
+    for path in sorted(glob.glob(os.path.join(root, "*", "*"))):
+        if os.path.isdir(path):
+            yield path
+
+
+def discover_dsh():
+    """~/.dsh/sessions/**/<session-dir>/ + session_projcache.json。"""
+    cache = _dsh_projcache()
+    out = []
+    seen = set()
+    for path in _dsh_session_dirs():
+        name = os.path.basename(path)
+        uuid = _dsh_uuid(name)
+        if not uuid:
+            continue
+        key = "session-%s" % uuid
+        if uuid in seen:
+            continue
+        seen.add(uuid)
+        info = cache.get(key) or cache.get(uuid) or {}
+        header = None
+        files = sorted(glob.glob(os.path.join(path, "*.jsonl*")))
+        if files:
+            header = _dsh_header(files[-1])
+        cwd = (header or {}).get("cwd") or info.get("cwd")
+        title = info.get("title")
+        last = None
+        if files:
+            try:
+                last = _epoch_ms(int(os.path.getmtime(files[-1]) * 1000))
+            except Exception:
+                last = None
+        out.append(_record(
+            "dsh", uuid,
+            title=title,
+            cwd=cwd,
+            status=None,
+            last_activity=last,
+            source="jsonl",
+            live=False,
+            confidence="exact" if (header or info) else "weak",
+            extra={"uuid": uuid,
+                   "sessionKey": key,
+                   "origin": (header or {}).get("origin"),
+                   "parentSession": (header or {}).get("parentSession")}))
+    return out
+
+
+def match_dsh(target):
+    """DSH 会话 id 匹配（裸 uuid 或 session-<uuid> 两种写法）。"""
+    if not target:
+        return []
+    low = str(target).lower()
+    hits = []
+    for path in _dsh_session_dirs():
+        uuid = _dsh_uuid(os.path.basename(path))
+        if not uuid:
+            continue
+        if uuid.lower() == low or ("session-%s" % uuid).lower() == low:
+            if uuid not in hits:
+                hits.append(uuid)
+    if hits:
+        return hits
+    if len(str(target)) < MIN_PREFIX:
+        return []
+    for path in _dsh_session_dirs():
+        uuid = _dsh_uuid(os.path.basename(path))
+        if not uuid:
+            continue
+        if uuid.lower().startswith(low):
+            hits.append(uuid)
+    return hits
+
+
+# --------------------------------------------------------------------- ZCode
+
+def _zcode_presence():
+    presence = {}
+    for row in _sqlite_rows(os.path.join(ZCODE_HOME, "cli", "db", "db.sqlite"),
+                             "session_runtime_presence",
+                             ("session_id", "owner_id", "process_id")):
+        pid = row.get("process_id")
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            pid = None
+        if pid and _pid_alive(pid) is True:
+            presence[row.get("session_id")] = pid
+    return presence
+
+
+def _zcode_tasks():
+    tasks = {}
+    for row in _sqlite_rows(os.path.join(ZCODE_HOME, "v2", "tasks-index.sqlite"),
+                             "tasks",
+                             ("task_id", "title", "task_status", "workspace_path",
+                              "updated_at", "deleted", "archived")):
+        tid = row.get("task_id")
+        if not tid:
+            continue
+        if row.get("deleted") or row.get("archived"):
+            continue
+        tasks[tid] = row
+    return tasks
+
+
+def discover_zcode():
+    """zcode/cli/db/db.sqlite::session + session_runtime_presence，
+    并用 zcode/v2/tasks-index.sqlite::tasks 聚合去重。"""
+    presence = _zcode_presence()
+    tasks = _zcode_tasks()
+    out = []
+    seen = set()
+    for row in _sqlite_rows(os.path.join(ZCODE_HOME, "cli", "db", "db.sqlite"),
+                             "session",
+                             ("id", "directory", "path", "title", "task_type",
+                              "time_created", "time_updated", "time_archived",
+                              "time_deleted", "last_outcome", "permission"),
+                             filters=[("time_deleted", "time_deleted IS NULL")],
+                             order=(["time_updated DESC"],), limit=200):
+        sid = row.get("id")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        task = tasks.get(sid) or {}
+        out.append(_record(
+            "zcode", sid,
+            title=row.get("title") or task.get("title"),
+            cwd=row.get("directory") or row.get("path")
+            or task.get("workspace_path"),
+            status=row.get("last_outcome") or task.get("task_status"),
+            last_activity=_epoch_ms(row.get("time_updated")
+                                    or task.get("updated_at")
+                                    or row.get("time_created")),
+            source="sqlite",
+            live=sid in presence,
+            extra={"pid": presence.get(sid),
+                   "taskType": row.get("task_type"),
+                   "permission": row.get("permission")}))
+    for tid, task in tasks.items():
+        if tid in seen:
+            continue
+        seen.add(tid)
+        out.append(_record(
+            "zcode", tid,
+            title=task.get("title"),
+            cwd=task.get("workspace_path"),
+            status=task.get("task_status"),
+            last_activity=_epoch_ms(task.get("updated_at")),
+            source="sqlite",
+            live=False,
+            confidence="weak"))
+    return out
+
+
+def match_zcode(target):
+    """ZCode 会话 id（sess_<uuid>）匹配。"""
+    hits = []
+    for sid in _sqlite_match(os.path.join(ZCODE_HOME, "cli", "db", "db.sqlite"),
+                              "session", "id", target,
+                              filters=[("time_deleted", "time_deleted IS NULL")]):
+        if sid not in hits:
+            hits.append(sid)
+    for sid in _sqlite_match(os.path.join(ZCODE_HOME, "v2",
+                                          "tasks-index.sqlite"),
+                              "tasks", "task_id", target,
+                              filters=[("deleted", "deleted = 0")]):
+        if sid not in hits:
+            hits.append(sid)
+    return hits
+
+
+# ------------------------------------------------------------------- MiniMax
+
+def discover_minimax():
+    """minimax/v2/sqlite/runtime-state.sqlite::local_runtime_sessions。"""
+    rows = _sqlite_rows(
+        os.path.join(MINIMAX_HOME, "v2", "sqlite", "runtime-state.sqlite"),
+        "local_runtime_sessions",
+        ("session_id", "title", "workspace_dir", "project_workspace_dir",
+         "status", "archived", "created_at_ms", "updated_at_ms",
+         "agent_name", "runtime", "session_type"),
+        filters=[("archived", "archived = 0")],
+        order=(["updated_at_ms DESC"],), limit=200)
+    out = []
+    for row in rows:
+        sid = row.get("session_id")
+        if not sid:
+            continue
+        out.append(_record(
+            "minimax", sid,
+            title=row.get("title"),
+            cwd=row.get("workspace_dir") or row.get("project_workspace_dir"),
+            status=row.get("status"),
+            last_activity=_epoch_ms(row.get("updated_at_ms")
+                                    or row.get("created_at_ms")),
+            source="sqlite",
+            live=False,
+            extra={"agentName": row.get("agent_name"),
+                   "runtime": row.get("runtime"),
+                   "sessionType": row.get("session_type")}))
+    return out
+
+
+def match_minimax(target):
+    """MiniMax 会话 id（mvs_<hex>）匹配。"""
+    return _sqlite_match(
+        os.path.join(MINIMAX_HOME, "v2", "sqlite", "runtime-state.sqlite"),
+        "local_runtime_sessions", "session_id", target,
+        filters=[("archived", "archived = 0")])
+
+
+# ------------------------------------------------------------------ OpenCode
+
+def _opencode_cli():
+    for name in ("opencode-cli", "opencode"):
+        exe = shutil.which(name)
+        if exe:
+            return exe
+    candidate = os.path.join(LOCALAPPDATA, "Programs", "@opencodedesktop",
+                              "resources", "opencode-cli.exe")
+    return candidate if os.path.isfile(candidate) else None
+
+
+def _opencode_sessions():
+    """`opencode-cli api session.list` -> [session dict]（唯一权威入口）。"""
+    exe = _opencode_cli()
+    if not exe:
+        return []
+    try:
+        proc = subprocess.run([exe, "api", "session.list"],
+                              capture_output=True, timeout=OPENCODE_TIMEOUT,
+                              creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    try:
+        payload = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return []
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) \
+        else []
+
+
+def discover_opencode():
+    """只走 `opencode-cli api session.list`（绝不直读本地数据库）。"""
+    out = []
+    for row in _opencode_sessions():
+        sid = row.get("id")
+        if not sid:
+            continue
+        location = row.get("location") or {}
+        times = row.get("time") or {}
+        out.append(_record(
+            "opencode", sid,
+            title=row.get("title"),
+            cwd=location.get("directory"),
+            status=row.get("outcome"),
+            last_activity=_epoch_ms(times.get("updated")),
+            source="cli-api",
+            live=False,
+            extra={"agent": row.get("agent"),
+                   "projectID": row.get("projectID")}))
+    return out
+
+
+def match_opencode(target):
+    """OpenCode 会话 id（ses_...）匹配：只认 CLI 列表结果。"""
+    if not target:
+        return []
+    low = str(target).lower()
+    exact = [r["id"] for r in _opencode_sessions()
+             if r.get("id") and str(r["id"]).lower() == low]
+    if exact:
+        return exact
+    if len(str(target)) < MIN_PREFIX:
+        return []
+    return [r["id"] for r in _opencode_sessions()
+            if r.get("id") and str(r["id"]).lower().startswith(low)]
+
+
+# ------------------------------------------------------------------ StepCode
+
+def discover_stepcode():
+    """stepcode/agent/index/session-search.v1.db::sessions，
+    缺库时回退 agent/sessions/**/*.jsonl 首行。"""
+    rows = _sqlite_rows(
+        os.path.join(STEPCODE_HOME, "agent", "index", "session-search.v1.db"),
+        "sessions",
+        ("sid", "session_id", "cwd", "name", "first_message", "created_at",
+         "modified_at", "last_activity_at", "message_count", "origin",
+         "parent_session"),
+        order=(["last_activity_at DESC"],), limit=200)
+    out = []
+    seen = set()
+    for row in rows:
+        sid = row.get("session_id")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        out.append(_record(
+            "stepcode", sid,
+            title=row.get("name"),
+            cwd=row.get("cwd"),
+            status=None,
+            last_activity=_epoch_ms(row.get("last_activity_at")
+                                    or row.get("modified_at")
+                                    or row.get("created_at")),
+            source="sqlite",
+            live=False,
+            extra={"origin": row.get("origin"),
+                   "parentSession": row.get("parent_session"),
+                   "messageCount": row.get("message_count")}))
+    if out:
+        return out
+    for path in glob.glob(os.path.join(STEPCODE_HOME, "agent", "sessions",
+                                       "**", "*.jsonl"), recursive=True):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                header = json.loads(fh.readline())
+        except Exception:
+            continue
+        if not isinstance(header, dict):
+            continue
+        sid = header.get("id")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        last = None
+        try:
+            last = _epoch_ms(int(os.path.getmtime(path) * 1000))
+        except Exception:
+            last = None
+        out.append(_record(
+            "stepcode", sid,
+            title=None,
+            cwd=header.get("cwd"),
+            status=None,
+            last_activity=last,
+            source="jsonl",
+            live=False,
+            confidence="weak"))
+    return out
+
+
+def match_stepcode(target):
+    """StepCode 会话 id 匹配（索引库优先，回退 JSONL 首行）。"""
+    hits = _sqlite_match(
+        os.path.join(STEPCODE_HOME, "agent", "index", "session-search.v1.db"),
+        "sessions", "session_id", target)
+    if hits:
+        return hits
+    if not target:
+        return []
+    low = str(target).lower()
+    out = []
+    for path in glob.glob(os.path.join(STEPCODE_HOME, "agent", "sessions",
+                                       "**", "*.jsonl"), recursive=True):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                header = json.loads(fh.readline())
+        except Exception:
+            continue
+        sid = (header or {}).get("id")
+        if not sid:
+            continue
+        if str(sid).lower() == low:
+            return [sid]
+        if len(str(target)) >= MIN_PREFIX and str(sid).lower().startswith(low):
+            out.append(sid)
+    return out
+
+
+# ------------------------------------------------------------------ PI 桌面版
+
+def discover_pi():
+    """pi-desktop/pi.sqlite::sessions LEFT JOIN projects + 最新 turns.status。"""
+    db = os.path.join(PI_HOME, "pi.sqlite")
+    projects = {}
+    for row in _sqlite_rows(db, "projects", ("id", "cwd", "name")):
+        projects[row.get("id")] = row
+    latest_turn = {}
+    for row in _sqlite_rows(db, "turns",
+                             ("session_id", "status", "started_at", "ended_at"),
+                             order=(["started_at DESC"],), limit=500):
+        sid = row.get("session_id")
+        if sid and sid not in latest_turn:
+            latest_turn[sid] = row
+    out = []
+    seen = set()
+    for row in _sqlite_rows(db, "sessions",
+                             ("id", "title", "project_id", "mode",
+                              "permission_mode", "source", "deleted_at",
+                              "created_at", "updated_at", "last_seq"),
+                             filters=[("deleted_at", "deleted_at IS NULL")],
+                             order=(["updated_at DESC"],), limit=200):
+        sid = row.get("id")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        project = projects.get(row.get("project_id")) or {}
+        turn = latest_turn.get(sid) or {}
+        out.append(_record(
+            "pi", sid,
+            title=row.get("title"),
+            cwd=project.get("cwd"),
+            status=turn.get("status"),
+            last_activity=_epoch_ms(row.get("updated_at")
+                                    or row.get("created_at")),
+            source="sqlite",
+            live=False,
+            extra={"mode": row.get("mode"),
+                   "permissionMode": row.get("permission_mode"),
+                   "projectName": project.get("name")}))
+    return out
+
+
+def match_pi(target):
+    """PI-Desktop 会话 id（uuid）匹配。"""
+    return _sqlite_match(os.path.join(PI_HOME, "pi.sqlite"), "sessions",
+                          "id", target,
+                          filters=[("deleted_at", "deleted_at IS NULL")])
+
+
+# ------------------------------------------------------------------ 汇总入口
+
+_DISCOVERERS = {
+    "workbuddy": discover_workbuddy,
+    "dsh": discover_dsh,
+    "zcode": discover_zcode,
+    "minimax": discover_minimax,
+    "opencode": discover_opencode,
+    "stepcode": discover_stepcode,
+    "pi": discover_pi,
+}
+
+_MATCHERS = {
+    "workbuddy": match_workbuddy,
+    "dsh": match_dsh,
+    "zcode": match_zcode,
+    "minimax": match_minimax,
+    "opencode": match_opencode,
+    "stepcode": match_stepcode,
+    "pi": match_pi,
+}
+
+
+def discover_all():
+    """-> {platform: [session records]}；单工具失败降级为空列表。"""
+    result = {}
+    for platform in PLATFORMS:
+        try:
+            rows = _DISCOVERERS[platform]()
+        except Exception:
+            rows = []
+        result[platform] = [r for r in rows if isinstance(r, dict)
+                            and r.get("id")]
+    return result
+
+
+def match_extra_target(target):
+    """跨 7 款新工具匹配目标 -> [{platform, id}]。
+
+    精确命中优先，其次 >= 6 位前缀；跨工具同时命中时全部返回，
+    由调用方按「歧义即拒绝」处理，绝不代选。
+    """
+    if not target:
+        return []
+    low = str(target).lower()
+    out = []
+    for platform in PLATFORMS:
+        # OpenCode 只有 CLI 列表是权威源，且其 id 恒为 ses_ 前缀；
+        # 不相关的前缀不触发 CLI 调用（确定性裁剪，不是猜测）。
+        if platform == "opencode" and not low.startswith("ses"):
+            continue
+        try:
+            hits = _MATCHERS[platform](target)
+        except Exception:
+            hits = []
+        for sid in hits or []:
+            out.append({"platform": platform, "id": sid})
+    return out
+
+
+def resolve_self(platform, sid):
+    """自身份校验：平台内唯一命中返回规范 id，否则 None（绝不猜测）。"""
+    if not platform or not sid:
+        return None
+    try:
+        hits = _MATCHERS.get(platform, lambda _t: [])(sid) or []
+    except Exception:
+        return None
+    if len(hits) != 1:
+        return None
+    return hits[0]
+
+
+def main():
+    payload = {"harnesses": discover_all()}
+    print(json.dumps(payload, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
