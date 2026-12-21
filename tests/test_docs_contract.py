@@ -4,10 +4,12 @@
 Covers branch ``docs/contracts-and-contributing``. These are checks the
 maintainer would otherwise do by hand against the v1.4 git spec (§10, §13).
 """
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import support
@@ -209,9 +211,95 @@ class ReadmeSpecTests(unittest.TestCase):
         self.assertIn("| 平台 | 用途 | 接入通道 | 角色 | 当前支持级别 | "
                       "实测前置条件 |", zh)
         for token in ("Antigravity", "Codex", "Claude Desktop", "ACC",
-                      "ZCode", "DSH", "OpenCode"):
+                      "WorkBuddy", "DSH", "ZCode", "OpenCode", "StepCode",
+                      "PI-Desktop", "MiniMax"):
             self.assertIn(token, en, "README.md platforms missing %s" % token)
             self.assertIn(token, zh, "README.zh-CN.md platforms missing %s" % token)
+
+
+class ReadmeRoomBusTests(unittest.TestCase):
+    """Five-verb CLI, room bus JSON contract and the ten-tool matrix."""
+
+    def test_readmes_document_the_five_verbs(self):
+        for rel in ("README.md", "README.zh-CN.md"):
+            text = read(rel)
+            for token in ("`hcb list`", "`hcb send`", "`hcb inbox`",
+                          "`hcb reply`", "`hcb room`"):
+                self.assertIn(token, text, "%s missing %s" % (rel, token))
+
+    def test_readmes_document_the_room_json_contract(self):
+        en = section(read("README.md"), "## Usage", "## How it works")
+        zh = section(read("README.zh-CN.md"), "## 使用说明", "## 怎么工作")
+        for token in ("`deliveries`", "`seq`", "`eventId`", "`hop`",
+                      "`callerChain`", "`idempotencyKey`"):
+            self.assertIn(token, en, "README.md missing %s" % token)
+            self.assertIn(token, zh, "README.zh-CN.md missing %s" % token)
+
+    def test_readmes_document_the_room_subcommands(self):
+        en = section(read("README.md"), "## Usage", "## How it works")
+        zh = section(read("README.zh-CN.md"), "## 使用说明", "## 怎么工作")
+        for token in ("create", "join", "leave", "history"):
+            self.assertIn(token, en, "README.md missing room %s" % token)
+            self.assertIn(token, zh, "README.zh-CN.md missing room %s" % token)
+
+    def test_current_version_stays_the_released_tag(self):
+        for rel in ("README.md", "README.zh-CN.md"):
+            text = read(rel)
+            self.assertIn("v0.1.1", text, rel)
+
+    def test_changelog_records_the_unreleased_capabilities(self):
+        text = read("CHANGELOG.md")
+        self.assertIn("## Unreleased", text)
+        for token in ("hcb room", "WorkBuddy", "OpenCode", "StepCode",
+                      "PI-Desktop", "MiniMax"):
+            self.assertIn(token, text, "CHANGELOG.md missing %s" % token)
+
+
+class InstallSkillsTests(unittest.TestCase):
+    """scripts/install-skills.py only touches tools that are installed."""
+
+    def _run(self, home, *args):
+        env = dict(os.environ)
+        env["HOME"] = home
+        env["USERPROFILE"] = home
+        proc = subprocess.run(
+            [sys.executable, os.path.join("scripts", "install-skills.py"),
+             "--json"] + list(args), cwd=ROOT, capture_output=True, env=env)
+        self.assertEqual(proc.returncode, 0,
+                         proc.stderr.decode("utf-8", errors="replace"))
+        return json.loads(proc.stdout.decode("utf-8"))
+
+    def test_dry_run_only_targets_installed_tools(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".workbuddy"))
+            os.makedirs(os.path.join(home, ".minimax"))
+            payload = self._run(home, "--dry-run")
+            targets = {t["tool"]: t for t in payload["targets"]}
+            self.assertEqual(targets["workbuddy"]["state"], "would-write")
+            self.assertEqual(targets["minimax"]["state"], "would-write")
+            self.assertEqual(targets["zcode"]["state"], "skipped")
+            self.assertEqual(targets["zcode"]["reason"], "parent-missing")
+            self.assertEqual(payload["sha256"],
+                             targets["workbuddy"]["sha256"])
+            # dry-run 绝不落盘
+            self.assertFalse(os.path.exists(
+                os.path.join(home, ".workbuddy", "skills")))
+
+    def test_install_writes_identical_content(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".workbuddy"))
+            self._run(home)
+            path = os.path.join(home, ".workbuddy", "skills",
+                                "hcb-communication", "SKILL.md")
+            self.assertTrue(os.path.isfile(path))
+            with open(path, encoding="utf-8") as fh:
+                written = fh.read()
+            with open(os.path.join(ROOT, "skill", "SKILL.md"),
+                      encoding="utf-8") as fh:
+                self.assertEqual(written, fh.read())
+            # 未安装的工具不产生垃圾目录
+            self.assertFalse(os.path.exists(os.path.join(home, ".zcode")))
+            self.assertFalse(os.path.exists(os.path.join(home, ".stepcode")))
 
 
 class JournalAndSkillTests(unittest.TestCase):
@@ -222,10 +310,40 @@ class JournalAndSkillTests(unittest.TestCase):
                       "hcb list --self", "--message-file", "v0.1.1"):
             self.assertIn(token, text, "docs/JOURNAL.md missing %s" % token)
 
+    def test_journal_documents_round_twelve(self):
+        text = read("docs/JOURNAL.md")
+        self.assertIn("第十二轮", text)
+        for token in ("hcb room", "callerChain", "maxHops", "WorkBuddy",
+                      "OpenCode", "StepCode"):
+            self.assertIn(token, text, "docs/JOURNAL.md missing %s" % token)
+
     def test_skill_full_points_to_existing_readme_section(self):
         text = read("skill/SKILL.full.md")
         self.assertNotIn('README"按需组件"', text)
         self.assertIn("更多资料", text)
+
+
+class SkillRoomTests(unittest.TestCase):
+    """The skill cards must teach the room bus and the ten platforms."""
+
+    FILES = ("skill/SKILL.md", "skill/SKILL.min.md", "skill/SKILL.full.md")
+
+    def test_skill_docs_mention_the_room_bus(self):
+        for rel in self.FILES:
+            text = read(rel)
+            self.assertIn("hcb room", text, rel)
+
+    def test_skill_full_lists_the_ten_platforms(self):
+        full = read("skill/SKILL.full.md")
+        for token in ("Antigravity", "Codex", "Claude", "WorkBuddy", "DSH",
+                      "ZCode", "OpenCode", "StepCode", "PI-Desktop",
+                      "MiniMax"):
+            self.assertIn(token, full, "skill/SKILL.full.md missing %s" % token)
+
+    def test_skill_docs_mention_the_pull_only_harnesses(self):
+        for rel in ("skill/SKILL.md", "skill/SKILL.min.md"):
+            text = read(rel)
+            self.assertIn("pull_only", text, rel)
 
 
 class SkillTests(unittest.TestCase):
@@ -263,7 +381,10 @@ class MachinePathTests(unittest.TestCase):
 class HelpSmokeTests(unittest.TestCase):
     def test_every_verb_help_exits_zero(self):
         for args in (["--help"], ["list", "--help"], ["send", "--help"],
-                     ["inbox", "--help"], ["reply", "--help"]):
+                     ["inbox", "--help"], ["reply", "--help"],
+                     ["room", "--help"], ["room", "create", "--help"],
+                     ["room", "send", "--help"], ["room", "inbox", "--help"],
+                     ["room", "history", "--help"], ["group", "--help"]):
             proc = subprocess.run([sys.executable, "hcb.py"] + args + [],
                                   cwd=ROOT, capture_output=True)
             self.assertEqual(proc.returncode, 0, proc.stderr.decode(
