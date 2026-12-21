@@ -19,6 +19,7 @@ _MODULES = {
     "claude": ("native_claude_under_test", "native/native-claude.py"),
     "harnesses": ("native_harnesses_under_test",
                   "native/native-harnesses.py"),
+    "room": ("native_room_under_test", "native/room.py"),
 }
 
 

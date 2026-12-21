@@ -1,0 +1,436 @@
+# -*- coding: utf-8 -*-
+"""Multi-agent room bus (``hcb room`` / alias ``hcb group``).
+
+Covers branch ``feature/multi-agent-room-bus``:
+- room create / join / leave / list / info, including bare-id platform
+  resolution and room-name path-traversal refusal
+- 1:N broadcast and directed ``--to`` delivery, monotonic ``seq``, sender
+  exclusion, room envelope injection, pull-only members recorded as
+  ``stored_for_pull`` without breaking the other members
+- anti-loop: ``--reply-to`` increments ``hop`` and extends ``callerChain``,
+  exceeding ``maxHops`` is refused with ``hop_limit_exceeded``, and
+  ``--idempotency-key`` de-duplicates instead of pushing twice
+- cursors: ``inbox`` is read-only unless ``--ack``, and ``--wait`` long
+  polling picks up a message written by another thread
+- concurrent ``room send`` keeps ``seq`` strictly continuous
+"""
+import io
+import contextlib
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+import support
+
+
+class _RoomCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"HCB_HOME": self.home},
+                                  clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.room = support.load("room")
+        self.hcb = support.load("hcb")
+
+    def capture(self, func, *args, **kwargs):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = func(*args, **kwargs)
+        return code, buf.getvalue()
+
+    def cli(self, argv):
+        args = self.hcb.build_parser().parse_args(argv)
+        return self.capture(self.hcb.do_room, args)
+
+
+class RoomManagementTests(_RoomCase):
+    def test_create_writes_meta(self):
+        meta = self.room.create_room("demo", topic="hello", max_hops=3)
+        self.assertEqual(meta["schema"], 1)
+        self.assertEqual(meta["room"], "demo")
+        self.assertEqual(meta["topic"], "hello")
+        self.assertEqual(meta["maxHops"], 3)
+        path = os.path.join(self.home, "rooms", "demo", "meta.json")
+        self.assertTrue(os.path.isfile(path))
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["room"], "demo")
+
+    def test_invalid_room_name_is_refused(self):
+        for name in ("../evil", "a/b", "", ".hidden", "x" * 65):
+            with self.assertRaises(self.room.RoomError):
+                self.room.create_room(name)
+
+    def test_cli_refuses_path_traversal(self):
+        code, out = self.cli(["room", "create", "../evil"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(payload["detail"]["reason"], "invalid_room_name")
+
+    def test_join_and_leave_members(self):
+        self.room.create_room("demo")
+        meta = self.room.join_room("demo", [{"key": "claude:abc",
+                                              "platform": "claude",
+                                              "id": "abc"}])
+        self.assertEqual([m["key"] for m in meta["members"]], ["claude:abc"])
+        res = self.room.leave_room("demo", [{"key": "claude:abc"}])
+        self.assertEqual(res["removed"], 1)
+        self.assertEqual(res["meta"]["members"], [])
+
+    def test_join_is_idempotent(self):
+        self.room.create_room("demo")
+        member = {"key": "pi:pi-1", "platform": "pi", "id": "pi-1"}
+        self.room.join_room("demo", [member])
+        meta = self.room.join_room("demo", [member])
+        self.assertEqual(len(meta["members"]), 1)
+
+    def test_bare_id_resolves_platform(self):
+        with mock.patch.object(self.hcb, "resolve_target",
+                               return_value={"ok": True, "platform": "claude",
+                                             "id": "abc"}):
+            spec = self.hcb._room_resolve_member("abc")
+        self.assertEqual(spec["key"], "claude:abc")
+        self.assertEqual(spec["platform"], "claude")
+
+    def test_explicit_platform_id_is_kept(self):
+        spec = self.hcb._room_resolve_member("zcode:sess_1")
+        self.assertEqual(spec["key"], "zcode:sess_1")
+        self.assertEqual(spec["platform"], "zcode")
+
+    def test_unknown_bare_id_stays_a_bare_member(self):
+        with mock.patch.object(self.hcb, "resolve_target",
+                               return_value={"ok": False, "detail": "x"}):
+            spec = self.hcb._room_resolve_member("unknown-id")
+        self.assertEqual(spec["key"], "unknown-id")
+        self.assertIsNone(spec["platform"])
+
+    def test_list_and_info_report_members_and_cursors(self):
+        self.room.create_room("demo", topic="t")
+        self.room.join_room("demo", [{"key": "claude:abc",
+                                      "platform": "claude", "id": "abc"}])
+        rooms = self.room.list_rooms()
+        self.assertEqual(rooms[0]["room"], "demo")
+        self.assertEqual(rooms[0]["members"], 1)
+        self.assertEqual(rooms[0]["topic"], "t")
+        info = self.room.room_info("demo")
+        self.assertEqual(info["cursors"][0]["member"], "claude:abc")
+        self.assertEqual(info["cursors"][0]["lastAckSeq"], 0)
+
+    def test_info_of_missing_room_fails(self):
+        code, out = self.cli(["room", "info", "nope"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "failed")
+
+
+class BroadcastTests(_RoomCase):
+    def setUp(self):
+        super().setUp()
+        self.room.create_room("demo", members=[
+            {"key": "claude:abc", "platform": "claude", "id": "abc"},
+            {"key": "pi:pi-1", "platform": "pi", "id": "pi-1"},
+            {"key": "minimax:mvs-1", "platform": "minimax", "id": "mvs-1"},
+        ])
+        self.pushed = []
+
+    def pusher(self, member, payload):
+        self.pushed.append((member["key"], payload["body"]))
+        if member["platform"] == "claude":
+            return {"delivery": "sent", "channel": "claude-pipe"}
+        return {"delivery": "stored_for_pull"}
+
+    def test_seq_is_monotonic_and_sender_is_excluded(self):
+        first = self.room.send_event("demo", "one", sender="claude:abc",
+                                     pusher=self.pusher)
+        self.assertEqual([m for m, _ in self.pushed],
+                         ["pi:pi-1", "minimax:mvs-1"])
+        self.pushed = []
+        second = self.room.send_event("demo", "two", sender="claude:abc",
+                                      pusher=self.pusher)
+        self.assertEqual(first["seq"], 1)
+        self.assertEqual(second["seq"], 2)
+        pushed_members = [m for m, _ in self.pushed]
+        self.assertNotIn("claude:abc", pushed_members)
+
+    def test_pull_members_are_stored_for_pull_without_error(self):
+        verdict = self.room.send_event("demo", "hi", sender="claude:abc",
+                                       pusher=self.pusher)
+        by_member = {d["member"]: d for d in verdict["deliveries"]}
+        self.assertEqual(by_member["pi:pi-1"]["delivery"], "stored_for_pull")
+        self.assertEqual(by_member["minimax:mvs-1"]["delivery"],
+                         "stored_for_pull")
+        self.assertEqual(verdict["status"], "queued")
+        self.assertTrue(verdict["ok"])
+
+    def test_realtime_delivery_upgrades_status_to_sent(self):
+        verdict = self.room.send_event("demo", "hi", sender="minimax:mvs-1",
+                                       pusher=self.pusher)
+        by_member = {d["member"]: d for d in verdict["deliveries"]}
+        self.assertEqual(by_member["claude:abc"]["delivery"], "sent")
+        self.assertEqual(verdict["status"], "sent")
+
+    def test_push_body_carries_the_room_envelope(self):
+        self.room.send_event("demo", "hello", sender="claude:abc",
+                             pusher=self.pusher)
+        body = self.pushed[0][1]
+        self.assertTrue(body.startswith("[hcb room=demo seq=1 "
+                                        "from=claude:abc hop=1/4"))
+        self.assertIn("--reply-to evt_", body)
+        self.assertIn("hello", body)
+
+    def test_directed_send_only_reaches_the_named_member(self):
+        verdict = self.room.send_event("demo", "psst", sender="claude:abc",
+                                       to=["pi:pi-1"], pusher=self.pusher)
+        self.assertEqual([d["member"] for d in verdict["deliveries"]],
+                         ["pi:pi-1"])
+        self.assertEqual([m for m, _ in self.pushed], ["pi:pi-1"])
+
+    def test_no_push_marks_every_target_as_pull_only(self):
+        verdict = self.room.send_event("demo", "hi", sender="claude:abc",
+                                       no_push=True, pusher=self.pusher)
+        self.assertEqual({d["delivery"] for d in verdict["deliveries"]},
+                         {"stored_pull_only"})
+        self.assertEqual(verdict["status"], "queued")
+        self.assertEqual(self.pushed, [])
+
+    def test_event_is_persisted_even_without_push(self):
+        self.room.send_event("demo", "persisted", sender="claude:abc",
+                             no_push=True)
+        events = self.room.read_events("demo")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["body"], "persisted")
+        self.assertEqual(events[0]["seq"], 1)
+        self.assertEqual(events[0]["kind"], "message")
+
+
+class AntiLoopTests(_RoomCase):
+    def setUp(self):
+        super().setUp()
+        self.room.create_room("demo", max_hops=2, members=[
+            {"key": "claude:abc", "platform": "claude", "id": "abc"},
+            {"key": "pi:pi-1", "platform": "pi", "id": "pi-1"},
+        ])
+
+    def test_reply_to_increments_hop_and_extends_caller_chain(self):
+        first = self.room.send_event("demo", "one", sender="claude:abc")
+        reply = self.room.send_event("demo", "two", sender="pi:pi-1",
+                                     reply_to=first["eventId"])
+        self.assertEqual(reply["detail"]["hop"], 2)
+        self.assertEqual(reply["detail"]["callerChain"],
+                         ["claude:abc", "pi:pi-1"])
+        self.assertEqual(self.room.read_events("demo")[1]["replyTo"],
+                         first["eventId"])
+
+    def test_hop_limit_is_refused_without_writing(self):
+        first = self.room.send_event("demo", "one", sender="claude:abc")
+        second = self.room.send_event("demo", "two", sender="pi:pi-1",
+                                      reply_to=first["eventId"])
+        verdict = self.room.send_event("demo", "three", sender="claude:abc",
+                                       reply_to=second["eventId"])
+        self.assertFalse(verdict["ok"])
+        self.assertEqual(verdict["status"], "failed")
+        self.assertEqual(verdict["detail"]["reason"], "hop_limit_exceeded")
+        self.assertEqual(verdict["detail"]["hop"], 3)
+        self.assertEqual(verdict["detail"]["maxHops"], 2)
+        self.assertEqual(len(self.room.read_events("demo")), 2)
+
+    def test_cli_hop_limit_exits_with_code_two(self):
+        code, out = self.cli(["room", "send", "demo", "one",
+                               "--from", "claude:abc"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        code, out = self.cli(["room", "send", "demo", "two",
+                               "--from", "pi:pi-1",
+                               "--reply-to", payload["eventId"]])
+        payload = json.loads(out)
+        self.assertEqual(payload["detail"]["hop"], 2)
+        code, out = self.cli(["room", "send", "demo", "three",
+                               "--from", "claude:abc",
+                               "--reply-to", payload["eventId"]])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(payload["detail"]["reason"], "hop_limit_exceeded")
+
+    def test_idempotency_key_dedupes_without_a_second_push(self):
+        pushed = []
+
+        def pusher(member, payload):
+            pushed.append(member["key"])
+            return {"delivery": "sent", "channel": "test"}
+
+        first = self.room.send_event("demo", "same", sender="claude:abc",
+                                     idempotency_key="k1", pusher=pusher)
+        second = self.room.send_event("demo", "same", sender="claude:abc",
+                                      idempotency_key="k1", pusher=pusher)
+        self.assertEqual(second["eventId"], first["eventId"])
+        self.assertEqual(second["seq"], first["seq"])
+        self.assertTrue(second["detail"]["deduped"])
+        self.assertEqual(len(self.room.read_events("demo")), 1)
+        self.assertEqual(pushed, ["pi:pi-1"])
+
+
+class CursorAndWaitTests(_RoomCase):
+    def setUp(self):
+        super().setUp()
+        self.room.create_room("demo", members=[
+            {"key": "claude:abc", "platform": "claude", "id": "abc"},
+            {"key": "claude:def", "platform": "claude", "id": "def"},
+        ])
+
+    def test_inbox_is_read_only_until_acked(self):
+        self.room.send_event("demo", "one", sender="claude:def")
+        events, next_seq, cursor = self.room.inbox_events(
+            "demo", key="claude:abc", sid="abc")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(cursor, 0)
+        self.assertEqual(self.room.read_cursor("demo", "claude:abc")
+                         ["lastAckSeq"], 0)
+        events, next_seq, cursor = self.room.inbox_events(
+            "demo", key="claude:abc", sid="abc", ack=True)
+        self.assertEqual(self.room.read_cursor("demo", "claude:abc")
+                         ["lastAckSeq"], 1)
+        events, next_seq, cursor = self.room.inbox_events(
+            "demo", key="claude:abc", sid="abc")
+        self.assertEqual(events, [])
+        self.assertEqual(next_seq, 1)
+
+    def test_directed_message_is_invisible_to_others(self):
+        self.room.send_event("demo", "psst", sender="claude:abc",
+                             to=["claude:def"])
+        events, _, _ = self.room.inbox_events("demo", key="claude:def",
+                                               sid="def")
+        self.assertEqual(len(events), 1)
+        events, _, _ = self.room.inbox_events("demo", key="claude:zzz",
+                                               sid="zzz")
+        self.assertEqual(events, [])
+
+    def test_since_reads_without_a_member(self):
+        self.room.send_event("demo", "one", sender="claude:abc")
+        events, _, _ = self.room.inbox_events("demo", since=0)
+        self.assertEqual(len(events), 1)
+        events, _, _ = self.room.inbox_events("demo", since=1)
+        self.assertEqual(events, [])
+
+    def test_wait_picks_up_a_message_written_by_another_thread(self):
+        def writer():
+            time.sleep(0.2)
+            self.room.send_event("demo", "late", sender="claude:def")
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        started = time.time()
+        events, next_seq, _ = self.room.inbox_events(
+            "demo", key="claude:abc", sid="abc", wait=5, ack=True)
+        elapsed = time.time() - started
+        thread.join()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["body"], "late")
+        self.assertLess(elapsed, 4)
+
+    def test_wait_returns_empty_after_the_deadline(self):
+        started = time.time()
+        events, _, _ = self.room.inbox_events("demo", key="claude:abc",
+                                               sid="abc", wait=1)
+        self.assertEqual(events, [])
+        self.assertLess(time.time() - started, 4)
+
+    def test_cli_inbox_requires_a_member_or_since(self):
+        code, out = self.cli(["room", "inbox", "demo"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["detail"]["reason"], "member_required")
+
+
+class ConcurrencyTests(_RoomCase):
+    def test_concurrent_sends_keep_seq_continuous(self):
+        self.room.create_room("demo", members=[
+            {"key": "pi:pi-1", "platform": "pi", "id": "pi-1"}])
+        errors = []
+
+        def worker(index):
+            try:
+                self.room.send_event("demo", "m%d" % index,
+                                     sender="claude:abc")
+            except Exception as exc:  # pragma: no cover - 只在失败时记录
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,))
+                   for i in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        events = self.room.read_events("demo")
+        seqs = sorted(e["seq"] for e in events)
+        self.assertEqual(seqs, list(range(1, 11)))
+        self.assertEqual(len({e["eventId"] for e in events}), 10)
+
+
+class CliRoomTests(_RoomCase):
+    def test_group_alias_is_accepted(self):
+        args = self.hcb.build_parser().parse_args(["group", "list"])
+        self.assertEqual(args.cmd, "group")
+
+    def test_room_create_and_list(self):
+        code, out = self.cli(["room", "create", "demo", "--topic", "hi",
+                               "--members", "pi:pi-1"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "created")
+        self.assertEqual(payload["members"], ["pi:pi-1"])
+        code, out = self.cli(["room", "list", "--json"])
+        payload = json.loads(out)
+        self.assertEqual(payload["rooms"][0]["room"], "demo")
+
+    def test_room_send_returns_deliveries(self):
+        self.cli(["room", "create", "demo", "--members", "pi:pi-1,claude:abc"])
+        code, out = self.cli(["room", "send", "demo", "hello",
+                               "--from", "claude:abc", "--no-push"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["action"], "room")
+        self.assertEqual(payload["status"], "queued")
+        self.assertEqual(payload["seq"], 1)
+        self.assertTrue(payload["eventId"].startswith("evt_"))
+        self.assertEqual({d["delivery"] for d in payload["deliveries"]},
+                         {"stored_pull_only"})
+
+    def test_room_send_to_directed_member(self):
+        self.cli(["room", "create", "demo", "--members", "pi:pi-1,claude:abc"])
+        code, out = self.cli(["room", "send", "demo", "psst",
+                               "--from", "claude:abc", "--to", "pi:pi-1",
+                               "--no-push"])
+        payload = json.loads(out)
+        self.assertEqual([d["member"] for d in payload["deliveries"]],
+                         ["pi:pi-1"])
+
+    def test_room_history_returns_events(self):
+        self.cli(["room", "create", "demo", "--members", "pi:pi-1"])
+        self.cli(["room", "send", "demo", "one", "--from", "claude:abc"])
+        code, out = self.cli(["room", "history", "demo"])
+        payload = json.loads(out)
+        self.assertEqual(len(payload["messages"]), 1)
+        self.assertEqual(payload["messages"][0]["body"], "one")
+
+    def test_room_join_without_member_uses_self_identity(self):
+        self.cli(["room", "create", "demo"])
+        with mock.patch.object(self.hcb, "detect_self",
+                               return_value={"platform": "claude",
+                                             "id": "me-1"}):
+            code, out = self.cli(["room", "join", "demo"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["members"], ["claude:me-1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

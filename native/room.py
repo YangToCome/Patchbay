@@ -1,0 +1,576 @@
+# -*- coding: utf-8 -*-
+"""
+room.py -- hcb room 多智能体房间总线（存储 / 锁 / 单调 seq / 防环 / 游标）
+
+纯标准库、零守护进程：
+- 存储：$HCB_HOME/rooms/<room>/{meta.json, events.jsonl, cursors/, .lock}
+- 事件日志 append-only，seq 单调递增；meta / cursor 一律「同目录临时文件 +
+  os.replace」原子更新
+- 防死循环：hop / callerChain / maxHops + idempotencyKey 幂等去重
+- 游标：--ack 推进 lastAckSeq；--wait 轮询增量（Pull 工具的实时对话入口）
+- 扇出：事件先落盘（永远持久化成功），再在锁外推送；绝不在持锁期间跑
+  外部子进程
+
+安全红线：只读写自己的房间目录，绝不触碰任何智能体的私有数据库或凭据。
+"""
+import contextlib
+import json
+import os
+import re
+import threading
+import time
+
+HOME = os.path.expanduser("~")
+
+# 房间名白名单：防路径穿越（../evil、绝对路径、盘符等一律拒绝）
+ROOM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+SCHEMA = 1
+DEFAULT_MAX_HOPS = 4
+DEFAULT_LIMIT = 50
+HISTORY_LIMIT = 20
+POLL_INTERVAL = 0.5
+
+# 进程内串行化（跨进程由 .lock 文件锁兜底）：保证 seq 严格连续
+_WRITE_LOCK = threading.RLock()
+
+
+class RoomError(Exception):
+    """房间相关错误（房间不存在 / 名字非法）。"""
+
+
+class HopLimitExceeded(Exception):
+    """超过 maxHops：事件不落盘，直接拒绝。"""
+
+    def __init__(self, hop, max_hops):
+        super().__init__("hop limit exceeded")
+        self.hop = hop
+        self.max_hops = max_hops
+
+
+class DuplicateEvent(Exception):
+    """幂等键命中已有事件：复用它，不再二次推送。"""
+
+    def __init__(self, event):
+        super().__init__("duplicate event")
+        self.event = event
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
+
+def hcb_home():
+    """房间根目录（HCB_HOME 可覆盖 ~/.hcb）。"""
+    return os.environ.get("HCB_HOME") or os.path.join(HOME, ".hcb")
+
+
+def rooms_root():
+    return os.path.join(hcb_home(), "rooms")
+
+
+def validate_room_name(name):
+    if not isinstance(name, str) or not ROOM_NAME_RE.match(name):
+        raise RoomError(
+            "invalid room name %r (allowed: letters, digits, dot, dash, "
+            "underscore; 1-64 chars; must not start with a separator)"
+            % (name,))
+    return name
+
+
+def room_dir(name):
+    return os.path.join(rooms_root(), validate_room_name(name))
+
+
+def safe_member_key(key):
+    """<platform>:<id> -> 文件安全名（禁止路径穿越）。"""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", str(key))
+    return cleaned or "_"
+
+
+def member_key(platform, sid):
+    return "%s:%s" % (platform, sid) if platform else str(sid)
+
+
+# ------------------------------------------------------------------ 文件锁
+
+@contextlib.contextmanager
+def room_lock(name):
+    """短生命周期文件锁：msvcrt.locking（POSIX 回退 fcntl.flock）。
+
+    只在「追加 events.jsonl / 修改 meta.json」的毫秒级窗口持有；
+    任何外部进程调用都必须发生在锁外。
+    """
+    directory = room_dir(name)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, ".lock")
+    handle = open(path, "a+b")
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except OSError:
+            pass  # 锁不可用时降级为无锁，绝不因此丢掉投递
+        yield handle
+    finally:
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        handle.close()
+
+
+# ------------------------------------------------------------------ meta
+
+def default_meta(name):
+    return {"schema": SCHEMA, "room": name, "topic": "",
+            "createdAt": now_iso(), "updatedAt": now_iso(),
+            "maxHops": DEFAULT_MAX_HOPS, "members": []}
+
+
+def read_meta(name):
+    path = os.path.join(room_dir(name), "meta.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    meta.setdefault("members", [])
+    meta.setdefault("maxHops", DEFAULT_MAX_HOPS)
+    return meta
+
+
+def write_meta(name, meta):
+    directory = room_dir(name)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "meta.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def add_member(meta, platform, sid, push=True, role="member"):
+    """幂等加入成员（按 key 去重）。"""
+    key = member_key(platform, sid)
+    members = meta.setdefault("members", [])
+    for m in members:
+        if m.get("key") == key:
+            m["push"] = bool(push)
+            m["platform"] = platform
+            m["id"] = sid
+            return m
+    entry = {"key": key, "platform": platform, "id": sid, "role": role,
+             "push": bool(push), "joinedAt": now_iso()}
+    members.append(entry)
+    return entry
+
+
+def remove_member(meta, key):
+    members = meta.setdefault("members", [])
+    before = len(members)
+    meta["members"] = [m for m in members if m.get("key") != key]
+    return before - len(meta["members"])
+
+
+# ------------------------------------------------------------------ 事件
+
+def events_path(name):
+    return os.path.join(room_dir(name), "events.jsonl")
+
+
+def read_events(name):
+    path = events_path(name)
+    events = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    events.append(json.loads(line))
+                except Exception:
+                    continue
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+    return events
+
+
+def append_event_line(name, event):
+    path = events_path(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def last_seq(events):
+    return max([int(e.get("seq") or 0) for e in events] or [0])
+
+
+def find_event(events, event_id):
+    for event in events:
+        if event.get("eventId") == event_id:
+            return event
+    return None
+
+
+def append_event(name, builder):
+    """在锁内分配 seq 并落盘。
+
+    builder(seq, meta, events) -> event dict；抛 HopLimitExceeded /
+    DuplicateEvent 时不写任何东西。
+    """
+    with _WRITE_LOCK:
+        with room_lock(name):
+            meta = read_meta(name) or default_meta(name)
+            events = read_events(name)
+            seq = last_seq(events) + 1
+            event = builder(seq, meta, events)
+            append_event_line(name, event)
+            meta["updatedAt"] = event.get("ts") or now_iso()
+            write_meta(name, meta)
+            return event
+
+
+# ------------------------------------------------------------------ 游标
+
+def cursor_path(name, key):
+    return os.path.join(room_dir(name), "cursors",
+                        safe_member_key(key) + ".json")
+
+
+def read_cursor(name, key):
+    try:
+        with open(cursor_path(name, key), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return {"member": key, "lastAckSeq": 0}
+    if not isinstance(data, dict):
+        return {"member": key, "lastAckSeq": 0}
+    data.setdefault("member", key)
+    data.setdefault("lastAckSeq", 0)
+    return data
+
+
+def write_cursor(name, key, last_ack_seq):
+    path = cursor_path(name, key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump({"member": key, "lastAckSeq": int(last_ack_seq),
+                   "updatedAt": now_iso()}, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------ 房间管理
+
+def create_room(name, topic=None, members=None, max_hops=None):
+    """创建（幂等：已存在则更新 topic / 成员 / maxHops）。"""
+    validate_room_name(name)
+    with _WRITE_LOCK:
+        with room_lock(name):
+            meta = read_meta(name)
+            created = meta is None
+            if meta is None:
+                meta = default_meta(name)
+            if topic is not None:
+                meta["topic"] = topic
+            if max_hops is not None:
+                meta["maxHops"] = int(max_hops)
+            for member in (members or []):
+                add_member(meta, member.get("platform"),
+                           member.get("id"),
+                           push=member.get("push", True))
+            meta["updatedAt"] = now_iso()
+            write_meta(name, meta)
+    meta["created"] = created
+    return meta
+
+
+def join_room(name, members, push=True):
+    validate_room_name(name)
+    with _WRITE_LOCK:
+        with room_lock(name):
+            meta = read_meta(name) or default_meta(name)
+            for member in members or []:
+                add_member(meta, member.get("platform"), member.get("id"),
+                           push=member.get("push", push))
+            meta["updatedAt"] = now_iso()
+            write_meta(name, meta)
+            return meta
+
+
+def leave_room(name, members):
+    validate_room_name(name)
+    with _WRITE_LOCK:
+        with room_lock(name):
+            meta = read_meta(name) or default_meta(name)
+            removed = 0
+            for member in members or []:
+                removed += remove_member(meta, member.get("key"))
+            meta["updatedAt"] = now_iso()
+            write_meta(name, meta)
+            return {"removed": removed, "meta": meta}
+
+
+def list_rooms():
+    root = rooms_root()
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for name in sorted(os.listdir(root)):
+        if not os.path.isdir(os.path.join(root, name)):
+            continue
+        try:
+            meta = read_meta(name) or default_meta(name)
+        except RoomError:
+            continue
+        out.append({
+            "room": name,
+            "topic": meta.get("topic", ""),
+            "members": len(meta.get("members") or []),
+            "maxHops": meta.get("maxHops", DEFAULT_MAX_HOPS),
+            "lastSeq": last_seq(read_events(name)),
+            "createdAt": meta.get("createdAt"),
+            "updatedAt": meta.get("updatedAt"),
+        })
+    return out
+
+
+def room_info(name):
+    validate_room_name(name)
+    meta = read_meta(name)
+    if meta is None:
+        raise RoomError("room %r does not exist" % (name,))
+    cursors = []
+    for member in meta.get("members") or []:
+        cursor = read_cursor(name, member.get("key"))
+        cursors.append({"member": member.get("key"),
+                        "lastAckSeq": int(cursor.get("lastAckSeq") or 0)})
+    return {"meta": meta, "lastSeq": last_seq(read_events(name)),
+            "cursors": cursors}
+
+
+def history(name, since=0, limit=HISTORY_LIMIT):
+    validate_room_name(name)
+    events = [e for e in read_events(name)
+              if int(e.get("seq") or 0) > int(since)]
+    if limit and limit > 0:
+        events = events[-limit:]
+    return events
+
+
+# ------------------------------------------------------------------ 发消息
+
+def build_envelope(name, event):
+    """推送正文前的单行房间信封。"""
+    return ('[hcb room=%s seq=%s from=%s hop=%s/%s reply="hcb room send %s '
+            '--reply-to %s \\"...\\""]'
+            % (name, event.get("seq"), event.get("from"),
+               event.get("hop"), event.get("maxHops"), name,
+               event.get("eventId")))
+
+
+def is_visible(event, key, sid=None):
+    """成员可见性：全员广播可见；定向消息只有收件人可见；@自己 可见。"""
+    targets = event.get("to")
+    if not targets:
+        return True
+    if key and key in targets:
+        return True
+    body = event.get("body") or ""
+    if sid and ("@" + str(sid)) in body:
+        return True
+    if key and ("@" + str(key)) in body:
+        return True
+    return False
+
+
+def select_targets(meta, sender_key, to=None):
+    """扇出目标：全体成员减去发送者；--to 时只取指定成员。"""
+    members = [m for m in (meta.get("members") or [])
+               if m.get("key") != sender_key]
+    if to:
+        wanted = set(to)
+        members = [m for m in members if m.get("key") in wanted]
+    return members
+
+
+def send_event(name, body, sender=None, to=None, reply_to=None,
+               idempotency_key=None, no_push=False, resume=False,
+               pusher=None):
+    """房间发消息：落盘 + 扇出。
+
+    -> verdict dict：{"ok", "action": "room", "status", "room", "seq",
+                      "eventId", "deliveries", "detail"}
+    """
+    try:
+        validate_room_name(name)
+    except RoomError as exc:
+        return {"ok": False, "action": "room", "status": "failed",
+                "room": name, "detail": {"reason": "invalid_room_name",
+                                         "error": str(exc)}}
+    sender = sender or "unknown"
+    targets = list(to or [])
+    max_hops = DEFAULT_MAX_HOPS
+
+    def _builder(seq, meta, events):
+        nonlocal max_hops
+        max_hops = int(meta.get("maxHops") or DEFAULT_MAX_HOPS)
+        parent = None
+        if reply_to:
+            parent = find_event(events, reply_to)
+            if parent is None:
+                raise RoomError("parent event %r not found" % (reply_to,))
+        if idempotency_key:
+            for event in events:
+                if (event.get("idempotencyKey") == idempotency_key
+                        and event.get("from") == sender):
+                    raise DuplicateEvent(event)
+        hop = int(parent.get("hop") or 0) + 1 if parent else 1
+        if hop > max_hops:
+            raise HopLimitExceeded(hop, max_hops)
+        chain = list(parent.get("callerChain") or []) if parent else []
+        chain = chain + [sender]
+        return {
+            "seq": seq,
+            "eventId": "evt_%s" % os.urandom(8).hex(),
+            "room": name,
+            "kind": "message",
+            "from": sender,
+            "to": targets or None,
+            "replyTo": reply_to or None,
+            "hop": hop,
+            "maxHops": max_hops,
+            "callerChain": chain,
+            "idempotencyKey": idempotency_key or None,
+            "ts": now_iso(),
+            "body": body or "",
+        }
+
+    try:
+        event = append_event(name, _builder)
+    except HopLimitExceeded as exc:
+        return {"ok": False, "action": "room", "status": "failed",
+                "room": name, "detail": {"reason": "hop_limit_exceeded",
+                                         "hop": exc.hop,
+                                         "maxHops": exc.max_hops}}
+    except DuplicateEvent as exc:
+        return {"ok": True, "action": "room", "status": "queued",
+                "room": name, "seq": exc.event.get("seq"),
+                "eventId": exc.event.get("eventId"), "deliveries": [],
+                "detail": {"deduped": True,
+                           "idempotencyKey": idempotency_key,
+                           "seq": exc.event.get("seq")}}
+    except RoomError as exc:
+        return {"ok": False, "action": "room", "status": "failed",
+                "room": name, "detail": {"reason": "room_error",
+                                         "error": str(exc)}}
+    except OSError as exc:
+        return {"ok": False, "action": "room", "status": "failed",
+                "room": name, "detail": {"reason": "room_write_failed",
+                                         "error": str(exc)}}
+
+    meta = read_meta(name) or default_meta(name)
+    fan_targets = select_targets(meta, sender, to)
+    deliveries = fan_out(name, event, fan_targets, no_push=no_push,
+                         resume=resume, pusher=pusher)
+    realtime = [d for d in deliveries if d.get("delivery") == "sent"]
+    status = "sent" if realtime else "queued"
+    return {"ok": True, "action": "room", "status": status, "room": name,
+            "seq": event["seq"], "eventId": event["eventId"],
+            "deliveries": deliveries,
+            "detail": {"hop": event["hop"], "maxHops": event["maxHops"],
+                       "callerChain": event["callerChain"],
+                       "members": len(fan_targets)}}
+
+
+def fan_out(name, event, targets, no_push=False, resume=False, pusher=None):
+    """扇出推送：锁外执行，绝不在持锁期间调用外部通道。"""
+    deliveries = []
+    envelope = build_envelope(name, event)
+    push_body = envelope
+    if event.get("body"):
+        push_body = envelope + "\n" + event["body"]
+    for member in targets:
+        key = member.get("key")
+        if no_push or not member.get("push", True):
+            deliveries.append({"member": key,
+                               "delivery": "stored_pull_only"})
+            continue
+        result = None
+        if pusher is not None:
+            try:
+                result = pusher(member, {"body": push_body, "event": event,
+                                         "room": name, "resume": resume})
+            except Exception as exc:
+                result = {"delivery": "failed",
+                          "detail": {"reason": "room_push_exception",
+                                     "error": str(exc)}}
+        if not isinstance(result, dict) or not result.get("delivery"):
+            result = {"delivery": "stored_for_pull"}
+        entry = {"member": key}
+        entry.update(result)
+        deliveries.append(entry)
+    return deliveries
+
+
+# ------------------------------------------------------------------ 收消息
+
+def inbox_events(name, key=None, sid=None, since=None, limit=DEFAULT_LIMIT,
+                 wait=0, ack=False, poll=POLL_INTERVAL):
+    """读取增量消息。
+
+    -> (events, next_seq, cursor_seq)
+    """
+    validate_room_name(name)
+    meta = read_meta(name)
+    if meta is None:
+        raise RoomError("room %r does not exist" % (name,))
+    if since is None and not key:
+        raise RoomError("inbox needs --member or --since")
+    cursor_seq = int(since) if since is not None else int(
+        read_cursor(name, key).get("lastAckSeq") or 0)
+    deadline = time.time() + max(0, int(wait or 0))
+    selected = []
+    while True:
+        events = read_events(name)
+        selected = [e for e in events
+                    if int(e.get("seq") or 0) > cursor_seq
+                    and is_visible(e, key, sid)]
+        if selected or time.time() >= deadline:
+            break
+        time.sleep(max(0.05, min(poll, deadline - time.time())))
+    if limit and limit > 0 and len(selected) > limit:
+        selected = selected[-limit:]
+    next_seq = max([int(e.get("seq") or 0) for e in selected] or [cursor_seq])
+    if ack and key:
+        write_cursor(name, key, max(next_seq, cursor_seq))
+    return selected, next_seq, cursor_seq
