@@ -3,8 +3,9 @@
 
 Every test loads a fresh copy of the module under test so module-level
 paths can be pointed at a temporary directory with ``mock.patch.object``.
-No test touches the real ``~/.gemini``, ``~/.claude``, ``~/.codex`` or
-``AppData/Local/acc`` stores.
+No test touches the real ``~/.gemini``, ``~/.claude``, ``~/.codex``,
+``~/.workbuddy``, ``~/.dsh``, ``~/.zcode``, ``~/.minimax``, ``~/.stepcode``,
+``~/.pi-desktop`` stores or ``AppData/Local/acc``.
 """
 import importlib.util
 import os
@@ -16,6 +17,8 @@ _MODULES = {
     "sessions": ("native_sessions_under_test", "native/native-sessions.py"),
     "send": ("native_send_under_test", "native/native-send.py"),
     "claude": ("native_claude_under_test", "native/native-claude.py"),
+    "harnesses": ("native_harnesses_under_test",
+                  "native/native-harnesses.py"),
 }
 
 
