@@ -1,9 +1,9 @@
 ---
 name: hcb-communication
-description: 跨 Harness 通信工具（HCB）使用知识。当需要发现其他 AI 助手（Antigravity/Codex/Claude Desktop 等）的会话、给指定会话发消息、读收件箱、回复消息，或需要判断发送结果状态时使用。只提供工具用法与结果解读，不负责任务规划与调度。
+description: 跨 Harness 通信工具（HCB）使用知识。当需要发现其他 AI 助手（Antigravity/Codex/Claude Desktop/WorkBuddy/DSH/ZCode/OpenCode/StepCode/PI-Desktop/MiniMax 等）的会话、给指定会话发消息、读收件箱、回复消息，在多智能体房间里互聊，或需要判断发送结果状态时使用。只提供工具用法与结果解读，不负责任务规划与调度。
 ---
 
-# HCB 通信四动词
+# HCB 通信五动词
 
 通信入口是 HCB 工程目录下的 `hcb.py`（本机路径见文末"本机备注"）。
 attach、凭据获取、参数构造已全部封装——**你只需提供目标与消息，不需要接触 session/generation，也不需要理解底层传输通道**。
@@ -17,14 +17,15 @@ attach、凭据获取、参数构造已全部封装——**你只需提供目标
 | 要知道**桌面上正打开哪些会话、哪个在运行** | HCB `list`（ACC status 只列 participant，不列窗口/会话/运行状态） |
 | 要知道**自己当前是哪个 AI 会话** | HCB `list --self`（环境变量 + 权威注册表交叉校验，确定性输出；无法确定则 failed，不猜） |
 | 外部读某个 participant 的收件箱 / 回复 | HCB `receive` / `reply`（等价于 acc inbox/reply，只是封装了 attach 凭据） |
+| 要让**多个没有直投门的工具**（PI-Desktop、MiniMax、StepCode 等）互聊 | HCB `room`（房间总线：落盘 + 扇出 + 增量拉取 + 防环） |
 
-四动词与 ACC 原生命令的对应：`receive` = attach+inbox，`reply` = attach+reply，`send`（`--agy` / `--claude` / `--codex` 等）是 ACC 之外的纯原生注入。
+五动词与 ACC 原生命令的对应：`receive` = attach+inbox，`reply` = attach+reply，`send`（`--agy` / `--claude` / `--codex` / `--workbuddy` / `--dsh` / `--zcode` / `--opencode` / `--stepcode` / `--pi` / `--minimax` 等）是 ACC 之外的纯原生注入，`room` 是本地房间总线。
 
 ## 1. 发现会话（list）
 
 ```bash
 python hcb.py list                      # 每会话一行摘要（推荐）
-python hcb.py list --json               # 完整 JSON（含 claude.sessions、acc.openSessions）
+python hcb.py list --json               # 完整 JSON（含 claude.sessions、acc.openSessions、harnesses）
 python hcb.py list --self               # 只输出当前会话自身身份（确定性）
 python hcb.py list --self --json        # 同上，显式 JSON
 python hcb.py list --probe              # 额外做逐会话 agentapi 可达性探测（慢）
@@ -38,10 +39,19 @@ python hcb.py list --probe              # 额外做逐会话 agentapi 可达性�
 - `claude <sessionId> <名称> cwd=<工作目录> status=<状态> perm=<permissionMode>`
   - Claude Desktop Code 会话；`--json` 的 `claude.sessions` 与文本摘要来自同一数据源，含 `permissionMode` / `crossSessionInbound`。
 - `[self]` 标记：该会话与当前进程确定性识别的自身身份一致。
+- `workbuddy` / `dsh` / `zcode` / `minimax` / `opencode` / `stepcode` / `pi` 各一行
+  - 新接入的七款外部工具会话（WorkBuddy、DSH、ZCode、MiniMax、OpenCode、StepCode、PI-Desktop）；
+    `--json` 里在 `harnesses.<platform>` 块中，字段含 `id`、`title`、`cwd`、`status`、`lastActivity`、
+    `source`、`live`（是否有实时通道）、`cold`（是否可冷唤醒）、`capabilities` 与 `confidence`。
+    发现过程严格只读：SQLite 一律 `mode=ro` 打开并在 `finally` 关闭，OpenCode 只走
+    `opencode-cli api session.list`，任何凭据文件都不读。
 - `acc=` 后面的 participant 是该会话在 ACC 总线上的身份——**给该会话回信用这个 participant**。
 
 默认即为快速模式；只有显式 `--probe` 才逐会话探测，`--json` 不会隐式开启慢探测。
-`list --self` 的环境变量 ID 必须命中本地权威注册表（Claude 注册表 / Antigravity 会话库 / Codex rollout），否则返回 `ok=false, action="list", status="failed"`（退出码 `2`），绝不猜测。
+`list --self` 的环境变量 ID 必须命中本地权威注册表（Claude 注册表 / Antigravity 会话库 / Codex rollout /
+WorkBuddy / DSH / ZCode / OpenCode / PI-Desktop 各自的注册表），否则返回 `ok=false, action="list",
+status="failed"`（退出码 `2`），绝不猜测。优先级上 `ZCODE_SESSION_ID` 与 `CODEBUDDY_SESSION_ID`
+必须排在 `CLAUDE_CODE_SESSION_ID` 之前 —— 这两款工具会设置与 Claude 同名的别名变量。
 
 不需要每次通信前都跑 list；只在需要找目标会话 ID / participant 时运行。
 
@@ -69,10 +79,20 @@ python hcb.py send --agy <conversationId> "消息正文" --title "标题"
 python hcb.py send --claude <sessionId|pid> "消息正文"
 python hcb.py send --codex <threadId> "消息正文"          # 仅 daemon 投递
 python hcb.py send --codex-resume <threadId> "消息正文"   # 显式跑一轮
+
+# 新接入七款工具的显式旗标（别名：--pi-desktop / --minmax / --minmaxcode）
+python hcb.py send --workbuddy <sessionId> "消息正文" --resume   # 冷唤醒
+python hcb.py send --dsh <sessionId> "消息正文" --resume         # 冷唤醒
+python hcb.py send --zcode <sessionId> "消息正文" --resume       # 冷唤醒（默认 guarded 模式）
+python hcb.py send --opencode <sessionId> "消息正文" --resume    # 跑一轮（绝不加 --auto）
+python hcb.py send --stepcode <sessionId> "消息正文"             # 需要 HCB_STEPCODE_COOKIE
+python hcb.py send --pi <sessionId> "消息正文"                  # 仅房间总线可达
+python hcb.py send --minimax <sessionId> "消息正文"              # 仅房间总线可达
 ```
 
-平台判定只读三端权威数据源：完整 id 精确匹配，或长度 >= 6 的唯一前缀；同名/跨端多候选时
+平台判定只读十端权威数据源：完整 id 精确匹配，或长度 >= 6 的唯一前缀；同名/跨端多候选时
 直接 `failed` 并列出候选，不会替你挑一个。位置参数与显式旗标同时给出且不一致时也会拒绝。
+显式旗标旁只给一个位置参数时，该参数按正文处理（目标由旗标给出）。
 
 **回邮信封**：当显式给出 `--from`，或当前进程能通过 `list --self` 同源逻辑确定性识别出自身 AI 会话，
 且未传 `--raw` 时，正文首行会前置单行信封：
@@ -87,7 +107,8 @@ python hcb.py send --codex-resume <threadId> "消息正文"   # 显式跑一轮
 返回 JSON：`{ok, action, status, channel, target, detail}`
 
 `channel` 取值：`agentapi`（Antigravity）、`codex-daemon`、`codex-exec-resume`、`claude-pipe`
-（Claude Desktop Code 会话）。
+（Claude Desktop Code 会话）、`workbuddy-resume`、`dsh-headless`、`zcode-resume`、`opencode-run`、
+`stepcode-http`、`pi-pull`、`minimax-pull`。
 
 | status | 含义 | 你该做什么 |
 |---|---|---|
@@ -97,6 +118,22 @@ python hcb.py send --codex-resume <threadId> "消息正文"   # 显式跑一轮
 | `unknown` | 结果未知（无结构化回执且未失败；工具不会自动重试）。Claude `bypassPermissions`/`hold` 目标会返回 `detail.delivery="held_for_approval"`、`detail.reason="claude_inbound_held"`，消息等待目标用户批准 | 可用 receive 或重新 list 核实；**不要因为 unknown 就自动重发同一消息**；`held_for_approval` 需对方在 Claude Desktop 界面批准或切到 Auto 模式 |
 
 退出码：0=`sent|queued`，2=`failed`，3=`unknown`。
+
+### 新接入七款工具的 1:1 裁决
+
+没有直投门时，工具会诚实失败并给出下一步，绝不伪造 `sent`：
+
+| detail.reason | 含义 | 你该做什么 |
+|---|---|---|
+| `workbuddy_requires_resume` / `dsh_requires_resume` / `zcode_requires_resume` / `opencode_requires_resume` | 该工具只有冷唤醒通道 | 加 `--resume` 重试一次（会触发对方模型） |
+| `pi_pull_only` / `minimax_pull_only` | 该工具没有任何入站门 | 改用 `hcb room`（见第 4 节） |
+| `stepcode_auth_required` | 缺少显式凭据 | 由用户导出 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`）后重试 |
+| `stepcode_auth_rejected` | 凭据被拒 | 换有效凭据，不要盲目重试 |
+| `*_cli_unavailable` | 冷唤醒所需的可执行文件不在 PATH | 装好对应 CLI（node / dsh / opencode-cli）再试 |
+
+安全边界：ZCode 冷唤醒强制 `--mode guarded`，只有显式 `--bypass-sandbox` 才传 `yolo`；
+OpenCode 冷唤醒是 `opencode-cli run --session <id> --format json`，绝不加 `--auto`；
+正文一律走 stdin，不进命令行。
 
 ## 3. 接收与回复（receive / reply）
 
@@ -129,7 +166,41 @@ python hcb.py reply <participant> <messageId> "回复正文" --cwd "<工程目�
 - 若走 ACC：让对方运行 `inbox <它自己的participant>` 拿到消息与 messageId，再运行
   `reply <messageId> "正文" --cwd <工程目录>`。
 
-## 4. 各 Harness 已知原生限制（2026-12-19 复核）
+## 4. 房间总线（room）
+
+当对方没有入站门（PI-Desktop、MiniMax、StepCode），或者要一次通知多个会话时，用房间：
+
+```bash
+python hcb.py room create demo --topic "主题" --members "claude:<id>,pi:<id>"  # 建房间
+python hcb.py room join demo                       # 以自身检测身份加入
+python hcb.py room join demo --no-push             # 纯拉取成员（只收不推）
+python hcb.py room list --json                     # 房间清单
+python hcb.py room info demo                       # 成员 + 游标进度
+python hcb.py room send demo "消息正文"            # 广播给全体（自动排除发送者自己）
+python hcb.py room send demo "消息正文" --to "pi:<id>"          # 定向发送
+python hcb.py room send demo "回复正文" --reply-to evt_xxxx    # 回复（hop+1）
+python hcb.py room send demo "消息正文" --idempotency-key k1    # 幂等键
+python hcb.py room inbox demo --member "claude:<id>" --wait 60 --ack  # 拉取增量并推进游标
+python hcb.py room history demo --limit 20          # 回看历史
+```
+
+要点：
+- **先落盘再扇出**：消息一定写进 `~/.hcb/rooms/demo/events.jsonl`（`HCB_HOME` 可改根目录），
+  推送失败也不会丢消息。
+- **两种投递结果**：`deliveries[]` 里逐成员给 `delivery`：`sent`（实时推送成功）、`stored_for_pull`
+  （没有实时通道，等对方 `--wait` 拉取）、`stored_pull_only`（`--no-push` 或纯拉取成员）、
+  `failed` / `unknown`。顶层 `status` 至少一个 `sent` 才是 `sent`，否则 `queued`。
+- **防回环**：`--reply-to` 让新消息继承父事件的 `hop = 父事件.hop + 1`，并把发送者追加进
+  `callerChain`；超过房间的 `maxHops`（默认 4，`--max-hops` 可调）直接拒绝，
+  `detail.reason="hop_limit_exceeded"`，退出码 `2`，不落盘。
+- **幂等**：相同 `(from, idempotencyKey)` 再次提交只返回既有事件（`detail.deduped=true`），不二次推送。
+- **游标**：`inbox` 默认只读；`--ack` 才推进 `lastAckSeq`。定向消息只有收件人可见，
+  广播与 `@自己` 的消息全员可见。
+- **回信**：房间消息的信封形如
+  `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --reply-to evt_xxxx \"...\""]`，
+  按它回即可保持链路。
+
+## 5. 各 Harness 已知原生限制（2026-12-21 复核）
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
@@ -139,15 +210,25 @@ python hcb.py reply <participant> <messageId> "回复正文" --cwd "<工程目�
 4. **Antigravity 桌面会话不加载 ACC MCP**：它收消息不需要 MCP（ACC hook 自动注入下一轮）；
    让它回信用上文第 3 节的标准话术即可。
 5. **ZCode**：控制面可用，turn 执行曾受账号余额影响；**DSH**：配置就绪，会话级收发未验证。
+   两者在 Patchbay 侧都只提供冷唤醒（`--resume`）。
 6. **Claude 权限门**：目标处于 `bypassPermissions`（或 settings 显式 `crossSessionInbound=hold`）时，外部管道发送方无法声明权限类（`no-mode-asserted`），消息会被暂挂等待目标用户在 Claude Desktop 批准；此时返回 `unknown` + `detail.delivery="held_for_approval"`，**不要重发**。`crossSessionInbound=refuse` 会直接 `failed(cross_session_refused)`。
 7. **Claude 未挂载会话**：Claude Desktop 空闲后会卸载后台标签页 worker（注册表消失、管道关闭、转录仍在）。普通 `hcb send` 返回 `failed(claude_session_unloaded)`，用 `--resume`（或 `--claude-resume`）走 `claude -p --resume <sessionId>` 显式唤醒。
-8. **send 的 `sent` 只代表消息已被对方通道接受**（或 Claude 直投模式空闲时接受）；处理与回复取决于对方 agent，工具不保证回复。
+8. **WorkBuddy / DSH / ZCode / OpenCode 只有冷唤醒通道**：普通 `send` 一律 `failed(*_requires_resume)`，
+   不会替你把对方叫醒。
+9. **PI-Desktop 与 MiniMax 没有任何入站门**：普通 `send` 与 `--resume` 都是 `failed(pi_pull_only)` /
+   `failed(minimax_pull_only)`，只能靠房间总线（`hcb room send` + `hcb room inbox --wait`）互聊。
+10. **StepCode 需要显式凭据**：只认调用环境里的 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`）；
+    绝不读取任何授权文件。缺 Cookie 时 `failed(stepcode_auth_required)`，被拒时 `failed(stepcode_auth_rejected)`。
+11. **send 的 `sent` 只代表消息已被对方通道接受**（或 Claude 直投模式空闲时接受）；处理与回复取决于对方 agent，工具不保证回复。
 
-## 5. 边界
+## 6. 边界
 
 本 skill 只覆盖通信工具用法。任务规划、目标选择、智能路由、多代理编排不在其范围内。
 历史会话检索（voyager）、专用 Harness 插件（codex_sessions / zcode-mcp / dsh-bridge）、
 WSL 扩展与测试脚本属于按需组件，日常通信不需要，见 README 的“更多资料”（More resources）一节。
+
+技能分发：`python scripts/install-skills.py --dry-run` 先看会写哪些目录（只向本机已安装的工具分发），
+去掉 `--dry-run` 即安装。
 
 ## 本机备注（仅当前机器有效，其他环境需替换）
 

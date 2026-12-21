@@ -8,6 +8,118 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十二轮：十工具全接入与 `hcb room` 多智能体房间总线（2026-12-21）
+
+**目标**：把 Patchbay 从三端桥扩成十端桥，并给没有入站门的工具（PI-Desktop、MiniMax、StepCode 等）
+一条真正能互聊的路子 —— 本地房间总线。
+
+### 1. 十工具只读发现（实测通过）
+
+`native/native-harnesses.py`（1,225 行）新增七款工具的只读发现器，逐个落到各自的权威存储：
+
+| 平台 | 权威来源 | 过滤 |
+|---|---|---|
+| WorkBuddy | `~/.workbuddy/workbuddy.db`、`~/.workbuddy-ai/workbuddy.db`（`mode=ro`） | `deleted_at IS NULL` |
+| DSH | `~/.dsh/storages/session_projcache.json` + `~/.dsh/sessions/**/` 目录名与 mtime | `zstd` CLI 可用才只读解首行，无 `zstd` 时降级到目录名解析（零第三方包） |
+| ZCode | `~/.zcode/cli/db/db.sqlite` + `~/.zcode/v2/tasks-index.sqlite` | `time_deleted IS NULL`，任务表聚合去重 |
+| MiniMax | `~/.minimax/v2/sqlite/runtime-state.sqlite`（`mode=ro`） | `archived = 0` |
+| OpenCode | `opencode-cli api session.list` | **只走 CLI，绝不直读 `opencode.db`** |
+| StepCode | `~/.stepcode/agent/index/session-search.v1.db` + `agent/sessions/**/*.jsonl` 回退 | JSONL 回退结果标 `confidence=weak` |
+| PI-Desktop | `~/.pi-desktop/pi.sqlite`（`mode=ro`） | `sessions` LEFT JOIN `projects` + 最新 `turns.status` |
+
+安全红线写进单测（`tests/test_ten_harnesses.py::test_module_never_reads_forbidden_sources`）：
+实现源码里不得出现 `opencode.db`、`auth.json`、`web-auth-secret`、`.key`、`ticket`。
+
+**实测**：2026-12-21 在本机跑 `python hcb.py list`，退出码 `0`，无报错，WorkBuddy 5 条、DSH 10 条、
+ZCode 10 条、MiniMax 3 条、StepCode 1 条、PI 10 条会话被真实发现；OpenCode 因本机未装 CLI 而优雅降级
+为空列表（不影响其余工具）。
+
+### 2. 自身身份优先级（实测通过）
+
+`detect_self()` 的优先级链：`DSH_SESSION_ID` → `ZCODE_SESSION_ID` → `CODEBUDDY_SESSION_ID` →
+`PI_SESSION_ID` → `CLAUDE_CODE_SESSION_ID` → `ANTIGRAVITY_CONVERSATION_ID` → `CODEX_THREAD_ID` →
+`OPENCODE_SESSION_ID`。**ZCode 与 WorkBuddy 必须排在 Claude 之前**：这两款工具会设置与 Claude 同名的
+别名环境变量，否则会把别人认成自己。环境变量 id 必须在本平台权威注册表里唯一命中，否则返回 `None`
+—— 宁可说"不知道"，也不猜。
+
+### 3. 一对一投递裁决（接线完成，真实会话投递待复测）
+
+没有直投门的工具一律诚实失败，绝不伪造 `sent`：
+
+| 平台 | 普通 `send` | `--resume` |
+|---|---|---|
+| WorkBuddy | `failed(workbuddy_requires_resume)` | `node codebuddy-lite-wb.mjs -p --resume <id> --output-format json`，正文走 stdin |
+| DSH | `failed(dsh_requires_resume)` | `dsh --profile headless --session-id <id> --json -`，正文走 stdin，不默认绕过审批 |
+| ZCode | `failed(zcode_requires_resume)` | `zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>`；**只有 `--bypass-sandbox` 才传 `yolo`** |
+| OpenCode | `failed(opencode_requires_resume)` | `opencode-cli run --session <id> --format json`，**绝不加 `--auto`**（`run` 会触发一轮模型执行） |
+| StepCode | 无 `HCB_STEPCODE_COOKIE` → `failed(stepcode_auth_required)`；401 → `failed(stepcode_auth_rejected)` | 无冷唤醒通道，`202 {"ok":true}` → `sent`（`channel=stepcode-http`） |
+| PI-Desktop | `failed(pi_pull_only)` | 同左（按设计无入站门） |
+| MiniMax | `failed(minimax_pull_only)` | 同左（按设计无入站门） |
+
+StepCode 的 Cookie **只认调用环境显式注入的 `HCB_STEPCODE_COOKIE`**（可选 `HCB_STEPCODE_URL`），
+绝不读 `~/.stepcode/auth.json` 或 `web-auth-secret`；单测断言 Cookie 不出现在任何输出里。
+
+顺带修掉一个老毛病：`hcb send --claude <id> "msg"` 过去会把正文当成目标、直接报 "missing message"。
+现在显式目标旗标旁只给一个位置参数时，该参数按正文处理；两个位置参数仍是"目标 + 正文"的老语义，
+冲突的目标依旧被拒。
+
+### 4. `hcb room` 房间总线（实测通过）
+
+`native/room.py`（576 行，纯标准库、零守护进程）：
+
+- **存储**：`$HCB_HOME/rooms/<room>/`，默认 `~/.hcb`。`meta.json`（成员、`maxHops`）、`events.jsonl`
+  （append-only）、`cursors/<member>.json`（`lastAckSeq`）、`.lock`。房间名白名单
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，`../evil` 直接拒绝。
+- **锁**：`msvcrt.locking`（POSIX 回退 `fcntl.flock`）的短生命周期文件锁 + 进程内串行化，
+  只在"追加事件 / 改 meta"的毫秒级窗口持有；**扇出推送一律在锁外**，绝不持锁跑外部子进程。
+- **先落盘再扇出**：消息永远持久化成功；推送失败不丢消息。逐成员 `deliveries[]` 给出
+  `sent` / `stored_for_pull` / `stored_pull_only` / `failed` / `unknown`。
+- **防回环**：`--reply-to` 令 `hop = 父事件.hop + 1` 并把发件人追加进 `callerChain`；超过 `maxHops`
+  直接拒绝（`detail.reason=hop_limit_exceeded`，退出码 `2`，**不落盘**）。`--idempotency-key` 让相同
+  `(from, key)` 幂等返回既有事件（`detail.deduped=true`），不二次推送。
+- **游标与轮询**：`inbox` 默认只读；`--ack` 才推进 `lastAckSeq`；`--wait N` 每 0.5 秒探测事件日志的
+  size/mtime，有新消息立即返回。
+
+**实测（2026-12-21，临时 `HCB_HOME`）**：房间 `realtest` 含 agy / claude / pi / minimax / zcode 五个成员。
+
+| 步骤 | 结果 |
+|---|---|
+| `room create realtest --members agy:…,claude:…,pi:…,minimax:…,zcode:…` | ✅ 五成员入房 |
+| `room send realtest "广播" --from claude:…` | ✅ 落盘 seq=1；pi / minimax / zcode 记为 `stored_for_pull`，agy 成员被实时推送（agentapi 回执 `recipientId`） |
+| `room send … --to pi:… --no-push` | ✅ 定向只命中 pi，`delivery=stored_pull_only` |
+| `room inbox realtest --member pi:…` | ✅ 只读返回 2 条，游标停在 `lastAckSeq=0` |
+| `room inbox … --ack` | ✅ 游标推进，再读为空 |
+| 连续 `--reply-to` 链 | ✅ hop 1→2→3→4 递增；第 5 跳 `failed(hop_limit_exceeded)`，退出码 `2`，日志不新增 |
+| `--idempotency-key k-1` 重复提交 | ✅ 两次返回同一 `eventId`，第二次 `detail.deduped=true` |
+
+> 实测备注：广播到 agy 成员时**真的向桌面会话注入了一条消息**（agentapi 返回 `recipientId`）。
+> 后续步骤改用 `--no-push` 并先把 agy 成员移出房间，避免重复打扰真实会话。临时 `HCB_HOME` 已清理。
+
+### 5. 技能一键分发
+
+`scripts/install-skills.py`（纯标准库）：把 `skill/SKILL.md` 同步到本机**已安装**的工具技能目录
+（`~/.agents/skills`、`~/.workbuddy/skills`、`~/.workbuddy-ai/skills`、`~/.dsh/skills`、
+`~/.zcode/skills`、`~/.minimax/skills`、`~/.config/opencode/skills`、`~/.stepcode/agent/skills`、
+`~/.pi/agent/skills`）。父目录不存在即跳过（`state=skipped, reason=parent-missing`），**绝不在没装该
+工具的机器上建垃圾目录**。支持 `--dry-run` 与 `--json`。
+
+### 6. 验证与门禁
+
+- `python -m unittest discover -s tests -v`：271 项全部通过（新增 `test_ten_harnesses.py` 26 项、
+  `test_ten_harnesses_send.py` 32 项、`test_room.py` 34 项，文档契约同步扩充）。
+- `python -m py_compile hcb.py native/*.py scripts/install-skills.py`：退出码 `0`。
+- `git diff --check 21c2697..HEAD`：无输出。
+- `hcb.py:__version__` 仍为 `0.1.1`；`v0.1.0` / `v0.1.1` 标签未移动；未执行 `git push`。
+
+### 7. 边界与未知（第十二轮结束时）
+
+- ❌ **七款新工具的真实冷唤醒投递尚未在活会话上复测**：命令形态按各家文档接好，单测断言到 argv 级别，
+  但本轮没有向真实 WorkBuddy / DSH / ZCode / OpenCode 会话跑过一轮 `--resume`。
+- ❌ **StepCode 的 HTTP 通路只在本机 mock 上验证**（202 接受 / 401 拒绝），未对运行中的 StepCode 实测。
+- ⚙️ **OpenCode 本机未安装**，发现与投递通路只有合成夹具验证。
+- ⚠️ **房间总线是本地的**：成员只有在自己轮询时才看得到消息，没有服务器替谁保持在线。
+- ⚠️ **扇出到活着的桌面会话会真的注入消息**：房间广播前应确认成员列表，或先 `--no-push`。
+
 ## 第十一轮（v0.1.1）：跨会话投递裁决加固、分页 Rollout 聚合与回邮信封（2026-12-18 ~ 2026-12-19）
 
 **目标**：把 v0.1.0 实测暴露的边界问题收敛为 v0.1.1 —— 投递判定不假报 `sent`、兼容新版 harness 的数据布局、让 AI 会话能确定性自省并回信、正文传输不再经 Shell 转义。
