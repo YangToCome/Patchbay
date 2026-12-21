@@ -5,24 +5,36 @@
 ```bash
 # 发现（agy=Antigravity 会话，codex=Codex 线程，claude=Claude 会话；active=True=正被窗口显示）
 hcb list              # 每会话一行摘要
-hcb list --json       # 完整 JSON（含 claude.sessions、acc.openSessions）
+hcb list --json       # 完整 JSON（含 claude.sessions、acc.openSessions、harnesses）
 hcb list --self       # 只输出当前会话自身身份（确定性）
 
 # 发送（消息出现在对方原生界面；平台按 id 自动判定，歧义会拒绝并列出候选）
 hcb send <id> "消息"                     # AI 会话自动前置回邮信封；普通终端不注入
 hcb send <id> --stdin < message.txt      # 多行/引号正文免 Shell 转义
 hcb send <id> --message-file msg.txt     # 从文件读正文
-hcb send <id> "消息" --resume            # Codex 跑一轮 / 唤醒已卸载的 Claude 会话
+hcb send <id> "消息" --resume            # Codex 跑一轮 / 唤醒已卸载的 Claude 会话 / 冷唤醒 WorkBuddy、DSH、ZCode、OpenCode
 hcb send <id> "消息" --raw               # 关闭回邮信封
 hcb send <id> "消息" --from claude:<id>  # 显式指定发件人
+hcb send --workbuddy|--dsh|--zcode|--opencode|--stepcode|--pi|--minimax <id> "消息"  # 显式指定平台
 
 # 接收（不触发对端）与回复（--cwd = 对方会话所在工程目录）
 hcb inbox [participant] --wait 60 --cwd "<工程目录>"
 hcb reply <messageId> "正文" --cwd "<工程目录>"
+
+# 房间（多智能体互聊：广播、定向、增量拉取、防环）
+hcb room create demo --members "claude:<id>,pi:<id>"   # 建房间（已存在则更新）
+hcb room join demo --no-push                          # 以纯拉取成员身份加入
+hcb room send demo "消息" --to "pi:<id>"              # 广播或定向发送
+hcb room send demo "回复" --reply-to evt_xxxxxxxxxxxx  # 回复：自动 hop+1 并追加 callerChain
+hcb room inbox demo --wait 60 --ack                   # 阻塞等新消息并推进游标
 ```
 
 结果 status：`sent`/`queued`=成功；`failed` 看 detail.reason，不要盲目重试；`unknown` 结果未知，不要自动重发
 （Claude `bypassPermissions`/`hold` 目标返回 `unknown` + `detail.delivery=held_for_approval`，需对方用户在界面批准）。
-回信：直投消息按信封里的 `hcb send <senderId>` 回复；ACC inbox 消息按 `hcb reply <messageId>` 回复。
+回信：直投消息按信封里的 `hcb send <senderId>` 回复；ACC inbox 消息按 `hcb reply <messageId>` 回复；
+房间消息按信封里的 `hcb room send <room> --reply-to <eventId> "..."` 回复。
 限制：agy 投递受同项目限制，跨项目报 `PermissionDenied`；Codex 正在桌面 App 打开的线程被锁定；
-Claude 已卸载标签页普通 send 报 `claude_session_unloaded`，需显式 `--resume` 唤醒。
+Claude 已卸载标签页普通 send 报 `claude_session_unloaded`，需显式 `--resume` 唤醒；
+WorkBuddy/DSH/ZCode/OpenCode 普通 send 报 `*_requires_resume`，需显式 `--resume`；
+PI-Desktop/MiniMax 无入站门，报 `pi_pull_only`/`minimax_pull_only`，改用 `hcb room`；StepCode 需显式 `HCB_STEPCODE_COOKIE`。
+房间规则：跳数超过 `maxHops` 报 `hop_limit_exceeded`（不落盘）；`--idempotency-key` 重复提交只落一条事件。

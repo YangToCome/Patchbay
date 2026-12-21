@@ -36,9 +36,10 @@ You have four coding agents open in four windows — Antigravity, Codex, Claude 
 shipped this month. Each has its own context, its own model, its own subscription. None of them can
 talk to the other, because none of them shipped a wire.
 
-Patchbay is the wire. One CLI, four verbs. It finds the agent sessions already running on your
-desktop and delivers your message *into* the one you name — inside its native window, with its own
-context and tools. No restart, no wrapper process, no chat server, no second UI.
+Patchbay is the wire. One CLI, five verbs. It finds the agent sessions already running on your
+desktop — across ten harnesses now — and delivers your message *into* the one you name, inside its
+own window, with its own context and tools. No restart, no wrapper process, no chat server, no
+second UI.
 
 ```bash
 hcb --version                             # print the runtime version
@@ -48,12 +49,14 @@ hcb send 01a216f8 "run the tests, report failures"
 hcb send 01a216f8 --stdin < message.txt   # multi-line body without shell quoting
 hcb inbox                                 # read your own inbox
 hcb reply message_PNjCQHn1fRcv0Dp7 "done, 3 failures"
+hcb room create demo --members "claude:<id>,pi:<id>"   # a shared room for many agents
+hcb room send demo "status?" --to "claude:<id>"        # 1:N broadcast with an anti-loop budget
 ```
 
 `hcb send` and `hcb reply` write into a live session, so they can trigger model usage on the peer
 side; `hcb send --resume` explicitly runs a turn on a Codex thread or wakes an unloaded Claude
-Desktop session (which plain `send` reports as `claude_session_unloaded`). `hcb list` and `hcb inbox`
-only read local stores.
+Desktop session (which plain `send` reports as `claude_session_unloaded`). `hcb list`, `hcb inbox`
+and `hcb room` only read local stores.
 
 <sub>The command is still called `hcb` (Harness Communication Bridge) — the original working name.
 The project is Patchbay. Both are fine to say.</sub>
@@ -74,6 +77,7 @@ it differently and none of them document it. Patchbay reverse-engineers those do
 | **Codex** | `app-server` daemon over WebSocket; `send --json` returns a structured delivery verdict |
 | **Claude Desktop** (Code tab) | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*`; newline-delimited JSON, `auth` frame first |
 | **Inbox / reply** | [ACC](https://github.com/automatis-tools/agents-can-communicate) — a file-backed message store shared across harnesses |
+| **Room bus** | `~/.hcb/rooms/<room>/events.jsonl` — a local, append-only bus for 1:N broadcasts and N:N exchanges |
 
 **Scope boundary.** Patchbay is a transport layer only. It does not plan tasks, choose models, wrap
 or supervise agents, replace their native UI and context, or override their permission gates and
@@ -81,38 +85,48 @@ sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Main features
 
-- **Four verbs, one CLI**: `list` discovers sessions, `send` delivers into one, `inbox` reads an ACC
-  inbox without waking the peer, `reply` answers a recorded message, and `--version` reports the
-  runtime version.
+- **Five verbs, one CLI**: `list` discovers sessions, `send` delivers into one, `inbox` reads an ACC
+  inbox without waking the peer, `reply` answers a recorded message, `room` runs a shared multi-agent
+  bus, and `--version` reports the runtime version.
+- **Ten harnesses, one identity model**: Antigravity, Codex, Claude Desktop, WorkBuddy, DSH, ZCode,
+  OpenCode, StepCode, PI-Desktop and MiniMax are discovered from their own authoritative stores
+  (SQLite in read-only mode, session registries, the OpenCode CLI) — never by guessing.
 - **Three native delivery channels**: Antigravity `agentapi` HTTP, Codex `app-server` daemon
   (plus explicit `--resume`), and the Claude Desktop Code named pipe (plus explicit `--resume` to
   wake an unloaded session).
+- **Honest one-to-one routing for the rest**: WorkBuddy, DSH, ZCode and OpenCode wake a cold session
+  only when you ask for `--resume`; StepCode needs an explicit cookie; PI-Desktop and MiniMax have
+  no inbound door and report `pi_pull_only` / `minimax_pull_only` instead of faking a delivery.
 - **ACC inbox and reply**: attaches with the local ACC CLI, resolves workspaces from session records
   and the event log, and never guesses an identity.
 - **Identity resolution without guessing**: exact ids or unique prefixes of at least six characters
-  across the Antigravity conversation DB, the Claude session registry, and Codex rollout files.
-  Duplicate names, ambiguous prefixes, and cross-platform collisions return `failed` with a
-  candidate list.
+  across all ten stores. Duplicate names, ambiguous prefixes, and cross-platform collisions return
+  `failed` with a candidate list.
 - **Structured verdicts**: `sent`, `queued`, `failed`, and `unknown` come from JSON receipts,
   delivery enums, exit codes, permission parity, and rollout file evidence — never from substring
   sniffing. Claude targets in `bypassPermissions` or `hold` mode report `unknown` with
   `detail.delivery = "held_for_approval"` instead of a false `sent`.
+- **A room bus for many agents**: `hcb room` stores every message in an append-only log, fans it out
+  to members that can be pushed and leaves the rest for `--wait` polling, and stops reply loops with
+  a hop budget and an idempotency key.
 - **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
   `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
   the receiver can answer directly (plain terminals are left untouched).
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. 2,550 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
-  2026-12-19 with `wc -l hcb.py native/*.py`).
+  packages. 4,988 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
+  2026-12-21 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
 **v0.1.1** — 2026-12-19 — [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 
 Release acceptance on 2026-12-19: `python -m unittest discover -s tests -v` → 158 cases passed at
-the release tag; the current tree runs 168 cases (counted 2026-12-19 with the same command).
-`python hcb.py --version` → `hcb 0.1.1`; `git diff --check` is clean. Full release history is in
+the release tag; the current tree runs 271 cases (counted 2026-12-21 with the same command).
+`python hcb.py --version` → `hcb 0.1.1`; `git diff --check` is clean. The ten-harness support and
+the `hcb room` bus are unreleased work recorded in the `## Unreleased` section of
+[CHANGELOG.md](CHANGELOG.md). Full release history is in
 [CHANGELOG.md](CHANGELOG.md). No CI pipeline is configured.
 
 ## Requirements
@@ -189,6 +203,7 @@ harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versio
 | `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id (exact or unique prefix of at least six characters). `--resume` runs one turn on a Codex thread or wakes an unloaded Claude session (`--claude-resume <id>` is equivalent for Claude); this triggers the other agent's model and is deliberately *not* the default. `--from <platform:id>` / `--raw` control the reply envelope. `--stdin` or `--message-file <path>` read the body without shell quoting. Compatible explicit flags: `--agy`, `--codex`, `--codex-resume`, `--claude`. |
 | `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` blocks up to `N` seconds; `--cwd DIR` pins the workspace directory. Alias: `receive`. |
 | `hcb reply <messageId> "msg"` | Reply as the recipient of an ACC message. Workspace and identity are looked up from the local ACC event log. The legacy form `hcb reply <participant> <messageId> "msg"` remains supported; `--cwd DIR` overrides workspace lookup; `--stdin` / `--message-file` supply the body. |
+| `hcb room <subcommand>` | Multi-agent room bus (alias `group`). `create <room> [--topic "..."] [--members p1:id1,...] [--max-hops 4]` creates or updates a room; `join <room> [member...]` and `leave <room> [member...]` manage members (omit the member to use your own detected identity, `--no-push` marks a pull-only member); `list [--json]` lists rooms; `info <room>` shows members and cursor progress; `send <room> [message]` broadcasts or directs a message (`--to`, `--reply-to`, `--idempotency-key`, `--no-push`, `--resume`); `inbox <room> [--member p:id] [--since N] [--wait N] [--ack]` reads increments; `history <room> [--since N] [--limit N]` replays the log. |
 
 `send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
 carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
@@ -214,6 +229,11 @@ caller get `self=true`. `hcb list --self` uses the `ok` / `action` / `status` en
 | `participant`, `workspace` | `inbox`, `reply` | ACC identity used and the workspace directory resolved for attach. |
 | `inReplyTo` | `reply` | The `messageId` that was answered. |
 | `candidates`, `raw` | failures / empty `inbox` | `candidates` lists ambiguous ids or missing ACC identities; `raw` preserves unstructured output when no structured result could be parsed. |
+| `deliveries` | `room send` | Per-member delivery array: `member`, `delivery` (`sent`, `queued`, `failed`, `unknown`, `stored_for_pull`, `stored_pull_only`), plus optional `channel` and `detail`. |
+| `seq`, `eventId` | `room send`, `room inbox`, `room history` | The room's monotonic message number and the event id that `--reply-to` refers to. |
+| `hop`, `maxHops`, `callerChain` | `room send`, `room inbox` | Anti-loop budget: reply depth, the room's limit, and the chain of senders that produced the message. |
+| `idempotencyKey` | `room send`, `room inbox` | Caller-supplied de-duplication key; a repeated `(from, key)` returns the existing event with `detail.deduped = true`. |
+| `nextSeq` | `room inbox` | The highest sequence number returned, so a caller can resume from it. |
 
 ### Examples: self identity, envelopes and zero-escape input
 
@@ -246,12 +266,41 @@ with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\"
 | `failed` | Rejected or unreachable; see `detail` / `detail.reason` (e.g. `claude_session_unloaded`, `cross_session_refused`, `daemon_unreachable`) | `2` |
 | `unknown` | No structured receipt and not failed; never retried automatically. Claude `bypassPermissions` / `hold` targets report `detail.delivery = "held_for_approval"` here until the user approves | `3` |
 
+### Rooms: multi-agent broadcasts
+
+A room is a directory under `~/.hcb/rooms/<room>/` with an append-only `events.jsonl`. Every message
+is stored first, then fanned out: members with a live channel get it pushed, members without one
+(a PI-Desktop or MiniMax session, an unmounted cold session) are recorded as `stored_for_pull` and
+pick it up with `hcb room inbox <room> --wait 60 --ack`.
+
+```bash
+# create a room and let members join with their own detected identity
+hcb room create demo --topic "release review" --members "claude:<id>,pi:<id>"
+hcb room join demo                 # join as the calling session (detected identity)
+hcb room join demo --no-push       # join as a pull-only member
+
+# broadcast to everyone, or direct one member, or answer a specific event
+hcb room send demo "starting the review"
+hcb room send demo "your part?" --to "pi:<id>"
+hcb room send demo "answering" --reply-to evt_1a2b3c4d5e6f7890
+
+# pull side: block for new messages and advance the cursor
+hcb room inbox demo --wait 60 --ack
+hcb room history demo --limit 20
+```
+
+Two rules keep a room from becoming a ping-pong loop: a reply inherits its parent's hop counter
+(`--reply-to` sets `hop = parent.hop + 1` and appends the sender to `callerChain`), and a message
+beyond `maxHops` is refused with `detail.reason = "hop_limit_exceeded"`; and `--idempotency-key`
+makes a repeated `(from, key)` return the existing event with `detail.deduped = true` instead of
+pushing twice.
+
 ## How it works
 
 ```
-                        ┌───────────────────────────────────┐
-     your shell ───────▶│  hcb   list / send / inbox / reply│
-                        └──────┬─────────────────┬──────────┘
+                        ┌────────────────────────────────────────┐
+     your shell ───────▶│  hcb  list / send / inbox / reply / room│
+                        └──────┬─────────────────┬───────────────┘
                                │                 │
         ┌──────────────────────┘                 └──────────────────────┐
         ▼                                                               ▼
@@ -260,16 +309,20 @@ with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\"
    • Antigravity conversation DB                              • Antigravity → agentapi HTTP
    • Codex rollout files + thread store                       • Codex       → app-server WS
    • OS windows (EnumWindows) + ACC identity bindings
+   • native/native-harnesses.py: WorkBuddy / DSH / ZCode
+     / OpenCode / StepCode / PI-Desktop / MiniMax (read-only)
 
- native/native-claude.py
-   • Claude sessions/<pid>.json + <pid>.<hash>.key
-   • Claude      → named pipe
+ native/native-claude.py                native/room.py
+   • Claude sessions/<pid>.json           • ~/.hcb/rooms/<room>/events.jsonl
+   • Claude      → named pipe             • fan-out, hop budget, cursors, --wait
 ```
 
 `list` resolves three layers that the harnesses keep separate: an OS window, an internal conversation
 (Antigravity conversation / Codex thread / Claude session), and a messaging identity (ACC participant).
 `send` resolves the platform from the id itself — it reads the authoritative local store, never a
-guess — then hands off to the channel that can actually reach that session.
+guess — then hands off to the channel that can actually reach that session. For the seven harnesses
+without a live door, the same resolution decides between a cold wake (`--resume`), a pull-only
+verdict, and the room bus.
 
 ## Design rules
 
@@ -281,9 +334,16 @@ guess — then hands off to the channel that can actually reach that session.
    the `codex-sendmessage` CLI exits `0` on "no matching session".
 3. **`unknown` never retries.** An ambiguous result stays ambiguous. Silent re-send of a message into
    someone's context is worse than a failed command.
-4. **Four verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
-   packages. 2,550 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
+4. **Five verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
+   packages. 4,988 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
    the thing that runs.
+5. **Read the stores, never the secrets.** Discovery opens every SQLite file in `mode=ro` and closes
+   the connection in a `finally`; OpenCode is queried through its CLI instead of its database; no
+   credential file (`*.key`, `auth.json`, tickets) is ever read. A harness that needs a secret only
+   works when you hand the secret over explicitly (`HCB_STEPCODE_COOKIE`).
+6. **No door, no delivery.** When a harness has no inbound channel, Patchbay says so
+   (`pi_pull_only`, `minimax_pull_only`, `*_requires_resume`) and points at the room bus. It never
+   fabricates a `sent`.
 
 ## Configuration
 
@@ -296,6 +356,14 @@ harnesses publish under the user profile:
 | Codex | `~/.codex/sessions/` and the local `app-server` on `ws://127.0.0.1:4599` |
 | Claude Desktop | `~/.claude/sessions/<pid>.json` and `<pid>.<hash>.key` |
 | ACC | `~/AppData/Local/acc/workspaces/` |
+| WorkBuddy | `~/.workbuddy/workbuddy.db`, `~/.workbuddy-ai/workbuddy.db`, `~/.workbuddy/sessions/<pid>.json` |
+| DSH | `~/.dsh/storages/session_projcache.json`, `~/.dsh/sessions/**/` |
+| ZCode | `~/.zcode/cli/db/db.sqlite`, `~/.zcode/v2/tasks-index.sqlite` |
+| MiniMax | `~/.minimax/v2/sqlite/runtime-state.sqlite` |
+| OpenCode | `opencode-cli api session.list` (the local database is never opened) |
+| StepCode | `~/.stepcode/agent/index/session-search.v1.db`, `~/.stepcode/agent/sessions/**` |
+| PI-Desktop | `~/.pi-desktop/pi.sqlite` |
+| Room bus | `~/.hcb/rooms/<room>/` (override the root with `HCB_HOME`) |
 
 | Item | Default | Notes |
 |---|---|---|
@@ -304,6 +372,9 @@ harnesses publish under the user profile:
 | `hcb list` process timeout | 240 s | Timeout returns `failed` JSON, exit `2` |
 | `hcb inbox --wait` | 15 s | Inbox call timeout is `max(60, wait + 30)` s |
 | `hcb send` process timeout | 330 s (Claude / `native-send.py`) | Timeout returns `unknown` JSON, exit `3` |
+| `hcb room` hop budget | 4 (`--max-hops`) | A reply beyond the budget is refused with `hop_limit_exceeded`, exit `2` |
+| `hcb room inbox --wait` poll | 0.5 s | The event log's size and mtime are polled, not the whole file |
+| `hcb room` storage | `~/.hcb/rooms/<room>/` | `HCB_HOME` overrides the root; `meta.json` and cursors are written atomically |
 | Antigravity `agentapi` send timeout | 30 s | |
 | Codex daemon send timeout | 60 s | |
 | Codex `--resume` timeout | 300 s | Timeout returns `unknown`; rollout files are re-checked |
@@ -333,11 +404,15 @@ required for normal use.
 │   └── JOURNAL.md
 ├── native/
 │   ├── native-claude.py
+│   ├── native-harnesses.py
 │   ├── native-send.py
-│   └── native-sessions.py
+│   ├── native-sessions.py
+│   └── room.py
 ├── roles/
 │   ├── huanguan/SKILL.md
 │   └── shouxiang/SKILL.md
+├── scripts/
+│   └── install-skills.py
 ├── skill/
 │   ├── SKILL.full.md
 │   ├── SKILL.md
@@ -351,7 +426,10 @@ required for normal use.
 │   ├── test_identity.py
 │   ├── test_review_hardening.py
 │   ├── test_rollout_and_hub.py
+│   ├── test_room.py
 │   ├── test_sessions.py
+│   ├── test_ten_harnesses.py
+│   ├── test_ten_harnesses_send.py
 │   └── test_version.py
 └── wsl/
     ├── acc-wsl-probe.mjs
@@ -367,11 +445,11 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 168 cases (counted 2026-12-19 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 271 cases (counted 2026-12-21 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py scripts/install-skills.py
 git diff --check
 ```
 
@@ -390,6 +468,9 @@ Repository rules (stable branch, scopes, merge topology, gates) are in
 | Self identity | Deterministic `(platform, id)` match of the calling process's environment against local registries; never guessed. | `hcb.py` (`detect_self`) |
 | Verdict | Structured delivery result: `sent`, `queued`, `received`, `failed`, or `unknown`. | `hcb.py`, `native/*` |
 | Rollout / transcript | The harness's on-disk session log used as evidence (Codex `rollout-*.jsonl`, Claude `<sessionId>.jsonl`). | `native/native-send.py`, `native/native-claude.py` |
+| Room | A shared multi-agent bus directory `~/.hcb/rooms/<name>/` holding members, an append-only event log and per-member cursors. | `native/room.py` |
+| Hop / `callerChain` | The anti-loop budget of a room: reply depth, the room limit, and the chain of senders behind one message. | `native/room.py` |
+| Pull-only member | A member with no inbound door (PI-Desktop, MiniMax) that receives room messages by polling `hcb room inbox --wait`. | `native/native-harnesses.py` |
 
 ## Supported harnesses and platforms
 
@@ -401,7 +482,14 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 | **Codex Desktop / CLI** | Discover threads and deliver a message or run one explicit turn | `app-server` WebSocket daemon on `ws://127.0.0.1:4599` (`codex-daemon`); explicit `--resume` through `codex exec resume` (`codex-exec-resume`) | Native harness, desktop + CLI | ✅ Delivery to threads closed in the desktop app; ❌ delivery to a thread open in the desktop app (`thread-store conflict`, writer lock held by the app) | Daemon running for plain `send`; `codex` CLI and rollout files present for `--resume` |
 | **Claude Desktop (Code tab)** | Discover Code-tab sessions, deliver over the per-session pipe, or wake an unloaded session | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*` (`claude-pipe`); explicit `--resume` through `claude -p --resume` | Native desktop harness | ✅ End-to-end verified by the peer's reply; permission-aware verdicts; unloaded tabs fail with `claude_session_unloaded` until `--resume` | Code-tab session open with its pipe for direct send; `crossSessionInbound` not `refuse`; `bypassPermissions` / `hold` returns `unknown` with `detail.delivery = "held_for_approval"` pending user approval |
 | **ACC bus** | Read an inbox without waking a peer and reply to recorded messages | Shared file-backed ACC store through the local `acc` CLI | Cross-harness message bus | ✅ Inbox and reply verified | `acc` on `PATH`; this host attached as a participant (workspace resolved from local session records and events) |
-| **ZCode / DSH / OpenCode** | Cross-harness messaging on the shared bus | ACC native | External harnesses, not directly driven by Patchbay | ⚪ Not covered here — they speak ACC natively, use that directly | Follow each harness's own ACC setup |
+| **WorkBuddy** | Discover sessions from `workbuddy.db`; cold-wake one on request | `node <discovered>/codebuddy-lite-wb.mjs -p --resume <id>` (only with `--resume`) | External harness | ✅ Discovery verified; ⚪ delivery wired from the documented CLI shape, real-session delivery not re-measured yet | `workbuddy.db` for discovery; `node` plus `codebuddy-lite-wb.mjs` for a wake-up |
+| **DSH** | Discover sessions from `session_projcache.json` and the session directories; cold-wake one on request | `dsh --profile headless --session-id <id> --json -` (only with `--resume`, body over stdin) | External harness | ✅ Discovery verified; ⚪ delivery wired from the documented CLI shape, real-session delivery not re-measured yet | `~/.dsh/sessions/` for discovery; `dsh` on `PATH` for a wake-up |
+| **ZCode** | Discover sessions from `db.sqlite` plus `tasks-index.sqlite`; cold-wake one on request | `zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>` (only with `--resume`) | External harness | ✅ Discovery verified; ⚪ delivery wired from the documented CLI shape, real-session delivery not re-measured yet | `~/.zcode/cli/db/db.sqlite` for discovery; `node` plus `zcode.cjs` for a wake-up |
+| **OpenCode** | Discover sessions through the CLI API; run one turn on request | `opencode-cli run --session <id> --format json` (only with `--resume`, never with `--auto`) | External harness | ✅ Discovery verified through `opencode-cli api session.list`; ⚪ delivery wired from the documented CLI shape | `opencode-cli` on `PATH`; the local database is never opened |
+| **StepCode** | Discover sessions from the index database; deliver over the local HTTP API | `POST /api/v1/sessions/<id>/messages` (`stepcode-http`), only with an explicitly supplied cookie | External harness | ✅ Discovery verified; ⚪ HTTP path verified against a local mock, not against a running StepCode | `~/.stepcode/agent/index/session-search.v1.db` for discovery; `HCB_STEPCODE_COOKIE` (and optionally `HCB_STEPCODE_URL`) for delivery |
+| **PI-Desktop** | Discover sessions from `pi.sqlite`; receive room messages by polling | Room bus only (`pi_pull_only`) | External desktop harness | ✅ Discovery verified; ⚪ inbound delivery impossible by design — use `hcb room inbox --wait` | `~/.pi-desktop/pi.sqlite` for discovery |
+| **MiniMax** | Discover sessions from `runtime-state.sqlite`; receive room messages by polling | Room bus only (`minimax_pull_only`) | External desktop harness | ✅ Discovery verified; ⚪ inbound delivery impossible by design — use `hcb room inbox --wait` | `~/.minimax/v2/sqlite/runtime-state.sqlite` for discovery |
+| **`hcb room` bus** | 1:N broadcasts and N:N exchanges between any of the ten platforms | Local append-only event log with per-member cursors (`~/.hcb/rooms/<room>/`) | Cross-harness message bus | ✅ Storage, fan-out, hop budget and cursors verified by tests | `HCB_HOME` for isolation; no daemon, no network |
 
 ## Versioning and compatibility
 
@@ -427,6 +515,12 @@ No support window is promised before `1.0`; fixes land on the latest release.
   `detail.delivery = "held_for_approval"`, never `sent`.
 - **Closed Claude sessions need `--resume`.** The named pipe only exists while the session worker is
   alive; an unloaded tab fails with `claude_session_unloaded` until `--resume` wakes it.
+- **Some harnesses have no inbound door.** PI-Desktop and MiniMax expose no push API and no wake-up
+  CLI, so `hcb send` answers `pi_pull_only` / `minimax_pull_only`; WorkBuddy, DSH, ZCode and OpenCode
+  answer `*_requires_resume` unless you ask for a cold wake. The room bus exists exactly for these
+  cases.
+- **The room bus is local.** Rooms live under `~/.hcb/rooms/` on one machine. A member only sees
+  messages while it polls; there is no server keeping anyone online.
 - **One machine.** Cross-machine messaging is out of scope.
 
 ## Contributing
@@ -447,6 +541,11 @@ Trust boundary: Patchbay runs as your local user, reads harness stores under you
 credentials those harnesses publish on the same machine to inject messages into local sessions. It
 opens no network listener of its own. Run it only on a machine and account you trust, review what
 you send, and use `--bypass-sandbox` deliberately (it only affects `codex exec resume`).
+
+Discovery is strictly read-only: every SQLite file is opened with `mode=ro` and closed in a
+`finally`, OpenCode is queried through its CLI instead of its database, and no credential file
+(`*.key`, `auth.json`, `ticket`) is ever read. The one secret Patchbay accepts is one you hand over
+explicitly — `HCB_STEPCODE_COOKIE` — and it never appears in any output.
 
 ## Role prompts
 
@@ -489,6 +588,8 @@ MIT — see [LICENSE](LICENSE).
 - [CONTRIBUTING.md](CONTRIBUTING.md) — branch, commit, gate, and release rules.
 - [docs/JOURNAL.md](docs/JOURNAL.md) — the engineering log with every measurement and dead end.
 - [skill/SKILL.full.md](skill/SKILL.full.md) — agent-facing usage guide.
+- [scripts/install-skills.py](scripts/install-skills.py) — one-command skill sync for the harnesses
+  installed on this machine (`--dry-run` to preview).
 - [roles/huanguan/SKILL.md](roles/huanguan/SKILL.md) and
   [roles/shouxiang/SKILL.md](roles/shouxiang/SKILL.md) — the two role prompts.
 - [README.zh-CN.md](README.zh-CN.md) — 简体中文说明。

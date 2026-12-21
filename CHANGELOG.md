@@ -4,6 +4,66 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased
+
+Ten-harness coverage and the `hcb room` multi-agent bus. The runtime version
+stays `0.1.1` until the next release tag is cut; everything below is
+development work on `main`.
+
+### Added
+
+- **Ten-harness discovery**: `hcb list` now also reports WorkBuddy, DSH, ZCode,
+  MiniMax, OpenCode, StepCode and PI-Desktop sessions. Every store is read
+  read-only (`mode=ro`, closed in a `finally`), OpenCode is queried through
+  `opencode-cli api session.list` instead of its database, and no credential
+  file is ever read. A missing store degrades to an empty list instead of
+  breaking the whole listing.
+- **Deterministic self identity for the new harnesses**: `hcb list --self`
+  resolves `DSH_SESSION_ID`, `ZCODE_SESSION_ID`, `CODEBUDDY_SESSION_ID`,
+  `PI_SESSION_ID` and `OPENCODE_SESSION_ID` against the authoritative
+  registries, with ZCode and WorkBuddy winning over their Claude-compatible
+  aliases. An id that cannot be proven returns `failed`, never a guess.
+- **Cross-platform target resolution**: `hcb send <id>` matches across all ten
+  platforms by exact id or unique prefix of at least six characters; a prefix
+  that collides across platforms is refused with the full candidate list.
+- **One-to-one routing for the seven new harnesses**: explicit platform flags
+  `--workbuddy`, `--dsh`, `--zcode`, `--opencode`, `--stepcode`, `--pi`
+  (alias `--pi-desktop`) and `--minimax` (aliases `--minmax`, `--minmaxcode`).
+  WorkBuddy, DSH, ZCode and OpenCode wake a cold session only with `--resume`;
+  StepCode needs an explicitly supplied `HCB_STEPCODE_COOKIE`; PI-Desktop and
+  MiniMax answer `pi_pull_only` / `minimax_pull_only` and point at the room
+  bus. ZCode is forced into `--mode guarded` unless `--bypass-sandbox` is given,
+  and OpenCode is never invoked with `--auto`.
+- **`hcb room` bus (alias `hcb group`)**: `create`, `join`, `leave`, `list`,
+  `info`, `send`, `inbox` and `history` over an append-only event log under
+  `~/.hcb/rooms/<room>/` (`HCB_HOME` overrides the root). Messages are stored
+  before they are fanned out, push-capable members are delivered to in real
+  time, the rest are recorded as `stored_for_pull` and picked up with
+  `hcb room inbox --wait N --ack`. A reply inherits its parent's hop counter,
+  a message beyond `maxHops` is refused with `hop_limit_exceeded`, and
+  `--idempotency-key` de-duplicates repeats.
+- **`scripts/install-skills.py`**: one command syncs the `hcb-communication`
+  skill into the skill directories of the harnesses actually installed on this
+  machine (`--dry-run` and `--json` supported); it never creates directories
+  for tools that are not installed.
+- **Skill cards updated** for the ten platforms and the room bus.
+
+### Fixed
+
+- **Explicit platform flags accept a message**: `hcb send --claude <id> "msg"`
+  used to fail with "missing message" because the single positional argument
+  was parsed as the target. A single positional next to an explicit target
+  flag is now the message; two positionals keep the old target-then-message
+  order, and a conflicting target is still refused.
+
+### Known limits
+
+- Discovery for the seven new harnesses is verified against synthetic stores
+  and this machine's real stores; the cold-wake delivery commands follow the
+  documented CLI shapes but have not been re-measured against live sessions.
+- The room bus is local to one machine and has no daemon: a member sees a
+  message only while it polls.
+
 ## v0.1.1 — 2026-12-19
 
 Cross-session message delivery hardening, permission-aware Claude verdicts,

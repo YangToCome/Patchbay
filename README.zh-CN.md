@@ -35,8 +35,9 @@
 你有四个编码 agent 开在四个窗口里 —— Antigravity、Codex、Claude Desktop，还有这个月新出的那个。
 各自有自己的上下文、自己的模型、自己的订阅。它们没法互相说话，因为没人给它们配一根线。
 
-Patchbay 就是那根线。一个 CLI、四个动词：找到你桌面上已经跑着的会话，把消息**投进**你指定的那个
-—— 在它自己的原生窗口里，带着它自己的上下文和工具。不重启、不包一层进程、不起聊天服务器、不换 UI。
+Patchbay 就是那根线。一个 CLI、五个动词：找到你桌面上已经跑着的会话（如今覆盖十款工具），把消息
+**投进**你指定的那个 —— 在它自己的原生窗口里，带着它自己的上下文和工具。不重启、不包一层进程、
+不起聊天服务器、不换 UI。
 
 ```bash
 hcb --version                             # 输出版本号
@@ -46,11 +47,13 @@ hcb send 01a216f8 "跑一遍测试，报告失败项"
 hcb send 01a216f8 --stdin < message.txt   # 多行正文，免 Shell 转义
 hcb inbox                                 # 读自己的收件箱
 hcb reply message_PNjCQHn1fRcv0Dp7 "好了，3 个失败"
+hcb room create demo --members "claude:<id>,pi:<id>"   # 多智能体共享房间
+hcb room send demo "进度？" --to "claude:<id>"          # 1:N 广播，带防环预算
 ```
 
 `hcb send` 与 `hcb reply` 会写入正在运行的会话，可能触发对端模型用量；`hcb send --resume` 会显式让
 Codex 线程跑一轮，或唤醒已卸载的 Claude Desktop 会话（普通 `send` 会返回
-`claude_session_unloaded`）。`hcb list` 与 `hcb inbox` 只读取本地存储。
+`claude_session_unloaded`）。`hcb list`、`hcb inbox` 与 `hcb room` 只读取本地存储。
 
 <sub>命令名仍叫 `hcb`（Harness Communication Bridge，最初的工作名），项目名是 Patchbay。</sub>
 
@@ -69,36 +72,47 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 | **Codex** | `app-server` daemon 的 WebSocket；`send --json` 返回结构化的投递判定 |
 | **Claude Desktop**（Code 标签页） | 每会话一个命名管道 `\\.\pipe\LOCAL\cc-msg-*`；换行分隔 JSON，首帧必须是 `auth` |
 | **inbox / reply** | [ACC](https://github.com/automatis-tools/agents-can-communicate) —— 跨 harness 的文件型消息存储 |
+| **房间总线** | `~/.hcb/rooms/<room>/events.jsonl` —— 本地追加写日志，承载 1:N 广播与 N:N 互聊 |
 
 **边界声明。** Patchbay 只是传输层：不负责规划任务、选择模型、包装或监管 agent，不替代它们的
 原生界面与上下文，也不替代它们的权限门与沙箱策略；它同样不保证对端已经阅读或回复了消息。
 
 ## 主要功能
 
-- **四个动词、一个 CLI**：`list` 发现会话，`send` 投递进指定会话，`inbox` 读取 ACC 收件箱且不唤醒
-  对端，`reply` 回复已记录的消息，`--version` 输出版本号。
+- **五个动词、一个 CLI**：`list` 发现会话，`send` 投递进指定会话，`inbox` 读取 ACC 收件箱且不唤醒
+  对端，`reply` 回复已记录的消息，`room` 承载多智能体共享总线，`--version` 输出版本号。
+- **十款工具、一套身份模型**：Antigravity、Codex、Claude Desktop、WorkBuddy、DSH、ZCode、
+  OpenCode、StepCode、PI-Desktop 与 MiniMax 各自从权威存储发现（SQLite 只读、会话注册表、
+  OpenCode CLI），绝不靠猜。
 - **三条原生投递通道**：Antigravity `agentapi` HTTP、Codex `app-server` daemon（含显式 `--resume`）、
   Claude Desktop Code 命名管道（含显式 `--resume` 唤醒已卸载会话）。
+- **其余工具给出诚实的 1:1 裁决**：WorkBuddy、DSH、ZCode、OpenCode 只在你显式 `--resume` 时才冷唤醒；
+  StepCode 需要显式 Cookie；PI-Desktop 与 MiniMax 没有入站门，返回 `pi_pull_only` /
+  `minimax_pull_only`，绝不假装送达。
 - **ACC 收件箱与回复**：通过本机 ACC CLI attach，依据会话记录与事件日志解析工作区，不猜身份。
-- **不猜身份的目标解析**：在 Antigravity 会话库、Claude 会话注册表与 Codex rollout 文件之间，仅接受
-  完整 ID 或至少 6 位的唯一前缀；同名、歧义前缀与跨平台碰撞一律返回 `failed` 并列出候选。
+- **不猜身份的目标解析**：在十款工具的权威数据源之间，仅接受完整 ID 或至少 6 位的唯一前缀；
+  同名、歧义前缀与跨平台碰撞一律返回 `failed` 并列出候选。
 - **只认结构化判定**：`sent`、`queued`、`failed`、`unknown` 来自 JSON 回执、投递枚举、退出码、
   权限门与 rollout 文件证据，绝不从人类可读输出里嗅子串。Claude 目标处于 `bypassPermissions` 或
   `hold` 模式时返回 `unknown` 且 `detail.delivery = "held_for_approval"`，不再假报 `sent`。
+- **多智能体房间总线**：`hcb room` 把每条消息写进追加写日志，向有实时通道的成员扇出，其余成员用
+  `--wait` 拉取；跳数预算与幂等键杜绝回环与重复推送。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 合计 2,550 行标准库 Python（2026-12-19 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 合计 4,988 行标准库 Python（2026-12-21 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
 **v0.1.1** —— 2026-12-19 —— [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 
 2026-12-19 发布验收：发布标签上 `python -m unittest discover -s tests -v` 158 项全部通过；当前工作树
-以同一命令运行 168 项（2026-12-19 统计）。`python hcb.py --version` 输出 `hcb 0.1.1`；
-`git diff --check` 无输出。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
+以同一命令运行 271 项（2026-12-21 统计）。`python hcb.py --version` 输出 `hcb 0.1.1`；
+`git diff --check` 无输出。十工具接入与 `hcb room` 总线属于未发布内容，记录在
+[CHANGELOG.md](CHANGELOG.md) 顶部的 `## Unreleased` 段。完整版本历史见
+[CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -173,6 +187,7 @@ git pull
 | `hcb send <id> "消息"` | 投递进该会话，平台按 ID 自动推断（完整 ID 或至少 6 位的唯一前缀）。`--resume` 对 Codex 线程跑一轮，或唤醒已卸载的 Claude 会话（Claude 亦可用 `--claude-resume <id>`）；会触发对方模型，刻意不做默认。`--from <platform:id>` / `--raw` 控制回邮信封。`--stdin` 或 `--message-file <path>` 免 Shell 转义读入正文。兼容显式旗标：`--agy`、`--codex`、`--codex-resume`、`--claude`。 |
 | `hcb inbox [participant]` | 读 ACC 收件箱，不唤醒对端。省略 `participant` 时按当前目录解析；`--wait N` 最多阻塞 `N` 秒；`--cwd DIR` 指定工作区目录。别名：`receive`。 |
 | `hcb reply <messageId> "消息"` | 以该消息收件人的身份回复 ACC 消息。工作区与身份从本地 ACC 事件日志反查。旧语法 `hcb reply <participant> <messageId> "消息"` 仍兼容；`--cwd DIR` 可覆盖工作区反查；`--stdin` / `--message-file` 提供正文。 |
+| `hcb room <子命令>` | 多智能体房间总线（别名 `group`）。`create <room> [--topic "..."] [--members p1:id1,...] [--max-hops 4]` 创建或更新房间；`join <room> [member...]` 与 `leave <room> [member...]` 管理成员（省略成员则用自身检测身份，`--no-push` 标记为纯拉取成员）；`list [--json]` 列出房间；`info <room>` 展示成员与游标进度；`send <room> [message]` 广播或定向发送（`--to`、`--reply-to`、`--idempotency-key`、`--no-push`、`--resume`）；`inbox <room> [--member p:id] [--since N] [--wait N] [--ack]` 读增量；`history <room> [--since N] [--limit N]` 回看日志。 |
 
 `send`、`inbox`、`reply` 输出 JSON：`ok`、`action`、`status`；`send` 在选定投递通道后另带
 `channel`。`detail` 为说明字符串或结构化对象，分类失败时带 `detail.reason`，投递细节见
@@ -197,6 +212,11 @@ git pull
 | `participant`、`workspace` | `inbox`、`reply` | 使用的 ACC 身份与 attach 解析出的工作区目录。 |
 | `inReplyTo` | `reply` | 被回复的 `messageId`。 |
 | `candidates`、`raw` | 失败 / 空 `inbox` | `candidates` 列出歧义 ID 或缺失的 ACC 身份；`raw` 在无法解析结构化结果时保留原始输出。 |
+| `deliveries` | `room send` | 逐成员投递明细数组：`member`、`delivery`（`sent`、`queued`、`failed`、`unknown`、`stored_for_pull`、`stored_pull_only`），另含可选的 `channel` 与 `detail`。 |
+| `seq`、`eventId` | `room send`、`room inbox`、`room history` | 房间内单调递增的消息序号，以及 `--reply-to` 引用的事件 ID。 |
+| `hop`、`maxHops`、`callerChain` | `room send`、`room inbox` | 防环预算：回复跳数、房间上限，以及产生该消息的发件人链路。 |
+| `idempotencyKey` | `room send`、`room inbox` | 调用方给出的去重键；相同 `(from, key)` 再次提交只返回既有事件，并带 `detail.deduped = true`。 |
+| `nextSeq` | `room inbox` | 本次返回的最大序号，便于调用方继续增量拉取。 |
 
 ### 示例：自省身份、回邮信封与免转义输入
 
@@ -229,12 +249,39 @@ hcb reply <messageId> --stdin < reply.txt
 | `failed` | 被拒绝或不可达，原因见 `detail` / `detail.reason`（如 `claude_session_unloaded`、`cross_session_refused`、`daemon_unreachable`） | `2` |
 | `unknown` | 没有结构化回执且未失败，不会自动重试。Claude `bypassPermissions` / `hold` 目标在用户批准前返回 `detail.delivery = "held_for_approval"` | `3` |
 
+### 房间：多智能体广播
+
+一个房间就是 `~/.hcb/rooms/<room>/` 下的目录，里面有一条追加写的 `events.jsonl`。消息先落盘、再扇出：
+有实时通道的成员被直接推送；没有通道的成员（PI-Desktop、MiniMax 会话、未挂载的冷会话）记为
+`stored_for_pull`，用 `hcb room inbox <room> --wait 60 --ack` 拉取。
+
+```bash
+# 建房间，并让成员用自身检测到的身份加入
+hcb room create demo --topic "发布评审" --members "claude:<id>,pi:<id>"
+hcb room join demo                 # 以当前调用会话身份加入（检测身份）
+hcb room join demo --no-push       # 以纯拉取成员身份加入
+
+# 广播给全体，或定向某成员，或回复某条事件
+hcb room send demo "开始评审"
+hcb room send demo "你那块呢？" --to "pi:<id>"
+hcb room send demo "答复" --reply-to evt_1a2b3c4d5e6f7890
+
+# 拉取侧：阻塞等待新消息并推进游标
+hcb room inbox demo --wait 60 --ack
+hcb room history demo --limit 20
+```
+
+两条规则让房间不至于变成乒乓回环：回复继承父事件的跳数（`--reply-to` 令 `hop = 父事件.hop + 1`
+并把发件人追加进 `callerChain`），超过 `maxHops` 的消息以 `detail.reason = "hop_limit_exceeded"`
+被拒绝；`--idempotency-key` 让相同 `(from, key)` 的重复提交只返回既有事件并带
+`detail.deduped = true`，不会二次推送。
+
 ## 怎么工作
 
 ```
-                        ┌───────────────────────────────────┐
-     终端 ─────────────▶│  hcb   list / send / inbox / reply │
-                        └──────┬─────────────────┬──────────┘
+                        ┌────────────────────────────────────────┐
+     终端 ─────────────▶│  hcb  list / send / inbox / reply / room│
+                        └──────┬─────────────────┬───────────────┘
                                │                 │
         ┌──────────────────────┘                 └──────────────────────┐
         ▼                                                               ▼
@@ -243,15 +290,18 @@ hcb reply <messageId> --stdin < reply.txt
    • Antigravity 会话库                                       • Antigravity → agentapi HTTP
    • Codex rollout 文件 + 线程存储                            • Codex       → app-server WS
    • 系统窗口（EnumWindows）+ ACC 身份绑定
+   • native/native-harnesses.py：WorkBuddy / DSH / ZCode
+     / OpenCode / StepCode / PI-Desktop / MiniMax（只读）
 
- native/native-claude.py
-   • Claude sessions/<pid>.json + <pid>.<hash>.key
-   • Claude      → 命名管道
+ native/native-claude.py                native/room.py
+   • Claude sessions/<pid>.json           • ~/.hcb/rooms/<room>/events.jsonl
+   • Claude      → 命名管道               • 扇出、跳数预算、游标、--wait
 ```
 
 `list` 会把 harness 自己拆成三层的东西重新对齐：一个 OS 窗口、一个内部会话（Antigravity conversation /
 Codex thread / Claude session）、一个消息身份（ACC participant）。`send` 直接从 ID 推断平台 —— 只读
-权威的本地数据源，不猜 —— 再交给真正能到达那个会话的通道。
+权威的本地数据源，不猜 —— 再交给真正能到达那个会话的通道。对没有实时门的七款工具，同一套解析负责
+在“冷唤醒（`--resume`）”“只拉取裁决”与“房间总线”之间做出选择。
 
 ## 设计原则
 
@@ -261,8 +311,13 @@ Codex thread / Claude session）、一个消息身份（ACC participant）。`se
    绝不从人类可读输出里嗅子串。这条有实际教训：`codex-sendmessage` 对 “no matching session”
    的错误退出码是 `0`。
 3. **`unknown` 永不重试。** 说不清就是说不清。往别人的上下文里悄悄重发一条消息，比一条报错的命令更糟。
-4. **四个动词，零基础设施。** 没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。
-   `hcb.py` 与 `native/*.py` 合计 2,550 行标准库代码。你装的东西就是你跑的东西。
+4. **五个动词，零基础设施。** 没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。
+   `hcb.py` 与 `native/*.py` 合计 4,988 行标准库代码。你装的东西就是你跑的东西。
+5. **只读存储，不碰密钥。** 发现阶段的 SQLite 一律 `mode=ro` 打开并在 `finally` 关闭；OpenCode 只经
+   CLI 查询而不碰它的数据库；任何凭据文件（`*.key`、`auth.json`、票据）一律不读。需要密钥的 harness
+   只在你显式交付时才工作（`HCB_STEPCODE_COOKIE`）。
+6. **没有门就不投递。** 没有入站通道时，Patchbay 直说（`pi_pull_only`、`minimax_pull_only`、
+   `*_requires_resume`）并指向房间总线，绝不伪造 `sent`。
 
 ## 配置
 
@@ -274,6 +329,14 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | Codex | `~/.codex/sessions/` 与本机 `ws://127.0.0.1:4599` 上的 `app-server` |
 | Claude Desktop | `~/.claude/sessions/<pid>.json` 与 `<pid>.<hash>.key` |
 | ACC | `~/AppData/Local/acc/workspaces/` |
+| WorkBuddy | `~/.workbuddy/workbuddy.db`、`~/.workbuddy-ai/workbuddy.db`、`~/.workbuddy/sessions/<pid>.json` |
+| DSH | `~/.dsh/storages/session_projcache.json`、`~/.dsh/sessions/**/` |
+| ZCode | `~/.zcode/cli/db/db.sqlite`、`~/.zcode/v2/tasks-index.sqlite` |
+| MiniMax | `~/.minimax/v2/sqlite/runtime-state.sqlite` |
+| OpenCode | `opencode-cli api session.list`（绝不打开它的本地数据库） |
+| StepCode | `~/.stepcode/agent/index/session-search.v1.db`、`~/.stepcode/agent/sessions/**` |
+| PI-Desktop | `~/.pi-desktop/pi.sqlite` |
+| 房间总线 | `~/.hcb/rooms/<room>/`（`HCB_HOME` 可覆盖根目录） |
 
 | 项 | 默认值 | 说明 |
 |---|---|---|
@@ -282,6 +345,9 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | `hcb list` 子进程超时 | 240 秒 | 超时返回 `failed` JSON，退出码 `2` |
 | `hcb inbox --wait` | 15 秒 | 收件箱调用超时为 `max(60, wait + 30)` 秒 |
 | `hcb send` 子进程超时 | 330 秒（Claude / `native-send.py`） | 超时返回 `unknown` JSON，退出码 `3` |
+| `hcb room` 跳数预算 | 4（`--max-hops`） | 超出预算的回复以 `hop_limit_exceeded` 拒绝，退出码 `2` |
+| `hcb room inbox --wait` 轮询 | 0.5 秒 | 只探测事件日志的大小与 mtime，不整文件重读 |
+| `hcb room` 存储 | `~/.hcb/rooms/<room>/` | `HCB_HOME` 覆盖根目录；`meta.json` 与游标原子写入 |
 | Antigravity `agentapi` 投递超时 | 30 秒 | |
 | Codex daemon 投递超时 | 60 秒 | |
 | Codex `--resume` 超时 | 300 秒 | 超时返回 `unknown`，并重新检查 rollout 文件 |
@@ -310,11 +376,15 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   └── JOURNAL.md
 ├── native/
 │   ├── native-claude.py
+│   ├── native-harnesses.py
 │   ├── native-send.py
-│   └── native-sessions.py
+│   ├── native-sessions.py
+│   └── room.py
 ├── roles/
 │   ├── huanguan/SKILL.md
 │   └── shouxiang/SKILL.md
+├── scripts/
+│   └── install-skills.py
 ├── skill/
 │   ├── SKILL.full.md
 │   ├── SKILL.md
@@ -328,7 +398,10 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── test_identity.py
 │   ├── test_review_hardening.py
 │   ├── test_rollout_and_hub.py
+│   ├── test_room.py
 │   ├── test_sessions.py
+│   ├── test_ten_harnesses.py
+│   ├── test_ten_harnesses_send.py
 │   └── test_version.py
 └── wsl/
     ├── acc-wsl-probe.mjs
@@ -342,11 +415,11 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **单测规模**：168 项（2026-12-19 以 `python -m unittest discover -s tests -v` 统计）。
+- **单测规模**：271 项（2026-12-21 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py scripts/install-skills.py
 git diff --check
 ```
 
@@ -364,6 +437,9 @@ git diff --check
 | 自身身份（Self identity） | 将当前进程环境变量与本地权威注册表交叉校验得到的确定性 `(platform, id)`，不猜测。 | `hcb.py`（`detect_self`） |
 | 判定（Verdict） | 结构化投递结果：`sent`、`queued`、`received`、`failed` 或 `unknown`。 | `hcb.py`、`native/*` |
 | Rollout / 转录 | 作为投递证据的 harness 本地会话日志（Codex `rollout-*.jsonl`、Claude `<sessionId>.jsonl`）。 | `native/native-send.py`、`native/native-claude.py` |
+| 房间（Room） | 多智能体共享总线目录 `~/.hcb/rooms/<name>/`，含成员、追加写事件日志与逐成员游标。 | `native/room.py` |
+| 跳数 / `callerChain` | 房间的防环预算：回复深度、房间上限，以及一条消息背后的发件人链路。 | `native/room.py` |
+| 纯拉取成员 | 没有入站门（PI-Desktop、MiniMax）的房间成员，靠 `hcb room inbox --wait` 轮询取消息。 | `native/native-harnesses.py` |
 
 ## 支持的应用与平台
 
@@ -375,7 +451,14 @@ git diff --check
 | **Codex Desktop / CLI** | 发现线程并投递消息，或显式跑一轮 | `ws://127.0.0.1:4599` 上的 `app-server` WebSocket daemon（`codex-daemon`）；显式 `--resume` 走 `codex exec resume`（`codex-exec-resume`） | 原生 harness，桌面 + CLI | ✅ 对在桌面 App 里已关闭的线程；❌ 对正在桌面 App 打开的线程（`thread-store conflict`，App 持有写锁） | 普通 `send` 需 daemon 运行；`--resume` 需 `codex` CLI 与 rollout 文件存在 |
 | **Claude Desktop（Code 标签页）** | 发现 Code 标签页会话、经每会话管道投递，或唤醒已卸载会话 | 每会话命名管道 `\\.\pipe\LOCAL\cc-msg-*`（`claude-pipe`）；显式 `--resume` 走 `claude -p --resume` | 原生桌面 harness | ✅ 端到端，以对方回信验证；权限感知判定；已卸载标签页返回 `claude_session_unloaded`，需 `--resume` | 直投需 Code 标签页会话开着且管道存在；`crossSessionInbound` 不为 `refuse`；`bypassPermissions` / `hold` 目标返回 `unknown` 与 `detail.delivery = "held_for_approval"`，等待用户批准 |
 | **ACC 总线** | 读收件箱（不唤醒对端）并回复已记录消息 | 经本机 `acc` CLI 访问共享文件型 ACC 存储 | 跨 harness 消息总线 | ✅ 收件箱与回复均已实测 | `acc` 在 `PATH` 里；本机已 attach 为 participant（工作区由本地会话记录与事件解析） |
-| **ZCode / DSH / OpenCode** | 在共享总线上跨 harness 通信 | ACC 原生 | 外部 harness，不由 Patchbay 直接驱动 | ⚪ 不在本工具覆盖内 —— 它们原生讲 ACC，直接用 ACC | 按各 harness 自身的 ACC 配置接入 |
+| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <discovered>/codebuddy-lite-wb.mjs -p --resume <id>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `workbuddy.db`；唤醒需 `node` 与 `codebuddy-lite-wb.mjs` |
+| **DSH** | 从 `session_projcache.json` 与会话目录发现会话；按需冷唤醒 | `dsh --profile headless --session-id <id> --json -`（仅 `--resume`，正文走 stdin） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `~/.dsh/sessions/`；唤醒需 `dsh` 在 `PATH` 里 |
+| **ZCode** | 从 `db.sqlite` 与 `tasks-index.sqlite` 发现会话；按需冷唤醒 | `zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `~/.zcode/cli/db/db.sqlite`；唤醒需 `node` 与 `zcode.cjs` |
+| **OpenCode** | 经 CLI API 发现会话；按需跑一轮 | `opencode-cli run --session <id> --format json`（仅 `--resume`，绝不加 `--auto`） | 外部 harness | ✅ 发现经 `opencode-cli api session.list` 实测；⚪ 投递按文档化 CLI 形态接通 | `opencode-cli` 在 `PATH` 里；绝不打开它的本地数据库 |
+| **StepCode** | 从索引库发现会话；经本机 HTTP API 投递 | `POST /api/v1/sessions/<id>/messages`（`stepcode-http`），且必须显式提供 Cookie | 外部 harness | ✅ 发现已实测；⚪ HTTP 通路以本机 mock 验证，未对运行中的 StepCode 实测 | 发现需 `~/.stepcode/agent/index/session-search.v1.db`；投递需 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`） |
+| **PI-Desktop** | 从 `pi.sqlite` 发现会话；靠轮询接收房间消息 | 仅房间总线（`pi_pull_only`） | 外部桌面 harness | ✅ 发现已实测；⚪ 入站投递按设计不存在 —— 用 `hcb room inbox --wait` | 发现需 `~/.pi-desktop/pi.sqlite` |
+| **MiniMax** | 从 `runtime-state.sqlite` 发现会话；靠轮询接收房间消息 | 仅房间总线（`minimax_pull_only`） | 外部桌面 harness | ✅ 发现已实测；⚪ 入站投递按设计不存在 —— 用 `hcb room inbox --wait` | 发现需 `~/.minimax/v2/sqlite/runtime-state.sqlite` |
+| **`hcb room` 总线** | 十款平台之间的 1:N 广播与 N:N 互聊 | 本地追加写事件日志 + 逐成员游标（`~/.hcb/rooms/<room>/`） | 跨 harness 消息总线 | ✅ 存储、扇出、跳数预算与游标均已用单测验证 | `HCB_HOME` 可做隔离；无 daemon、无网络 |
 
 ## 版本与兼容性
 
@@ -396,6 +479,11 @@ harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch 
   批准，此时返回 `unknown` 且 `detail.delivery = "held_for_approval"`，绝不报 `sent`。
 - **已关闭的 Claude 会话需要 `--resume`。** 命名管道只在会话 worker 存活期间存在；已卸载标签页在
   显式 `--resume` 唤醒前会返回 `claude_session_unloaded`。
+- **有些工具没有入站门。** PI-Desktop 与 MiniMax 既没有推送 API 也没有唤醒 CLI，`hcb send` 因此回答
+  `pi_pull_only` / `minimax_pull_only`；WorkBuddy、DSH、ZCode、OpenCode 在你不要求冷唤醒时回答
+  `*_requires_resume`。房间总线正是为这些场景准备的。
+- **房间总线是本地的。** 房间位于本机 `~/.hcb/rooms/`；成员只有在自己轮询时才能看到消息，
+  没有服务器替谁保持在线。
 - **单机。** 跨机器通信不在范围内。
 
 ## 贡献指南
@@ -413,6 +501,10 @@ harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch 
 信任边界：Patchbay 以当前本地用户身份运行，读取用户目录下的 harness 存储，并使用这些 harness 在
 同一台机器上发布的凭据向本地会话注入消息；它自身不监听任何网络端口。请只在可信机器与账户上运行，
 发送前审阅消息内容，并谨慎使用 `--bypass-sandbox`（它只影响 `codex exec resume`）。
+
+发现阶段严格只读：每个 SQLite 都以 `mode=ro` 打开并在 `finally` 关闭，OpenCode 只经 CLI 查询而不碰
+它的数据库，任何凭据文件（`*.key`、`auth.json`、票据）一律不读。Patchbay 唯一接受的密钥由你显式
+交付 —— `HCB_STEPCODE_COOKIE` —— 且不会出现在任何输出里。
 
 ## 角色提示词
 
@@ -451,6 +543,8 @@ MIT，见 [LICENSE](LICENSE)。
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 分支、提交、门禁与发布规则。
 - [docs/JOURNAL.md](docs/JOURNAL.md) —— 工程日志，记录每次实测与走过的弯路。
 - [skill/SKILL.full.md](skill/SKILL.full.md) —— 给 agent 的完整使用说明。
+- [scripts/install-skills.py](scripts/install-skills.py) —— 一键把技能同步到本机已安装的工具
+  （`--dry-run` 可先预览）。
 - [roles/huanguan/SKILL.md](roles/huanguan/SKILL.md) 与
   [roles/shouxiang/SKILL.md](roles/shouxiang/SKILL.md) —— 两个角色提示词。
 - [README.md](README.md) —— English README.
