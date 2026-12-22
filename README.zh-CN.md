@@ -318,6 +318,8 @@ Codex thread / Claude session）、一个消息身份（ACC participant）。`se
    只在你显式交付时才工作（`HCB_STEPCODE_COOKIE`）。
 6. **没有门就不投递。** 没有入站通道时，Patchbay 直说（`pi_pull_only`、`minimax_pull_only`、
    `*_requires_resume`）并指向房间总线，绝不伪造 `sent`。
+7. **安装位置问注册表。** 冷唤醒 CLI 一律经 Windows 卸载注册表定位（`DisplayName` →
+   `InstallLocation`），不猜路径、不扫全盘；工具没装时诚实返回 `*_cli_unavailable`，不装样子。
 
 ## 配置
 
@@ -337,6 +339,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | StepCode | `~/.stepcode/agent/index/session-search.v1.db`、`~/.stepcode/agent/sessions/**` |
 | PI-Desktop | `~/.pi-desktop/pi.sqlite` |
 | 房间总线 | `~/.hcb/rooms/<room>/`（`HCB_HOME` 可覆盖根目录） |
+| 已安装程序 | Windows 卸载注册表（`HKCU`/`HKLM\...\Uninstall`）—— WorkBuddy、DSH、ZCode、OpenCode、StepCode 与 Node.js 的安装目录 |
 
 | 项 | 默认值 | 说明 |
 |---|---|---|
@@ -451,11 +454,11 @@ git diff --check
 | **Codex Desktop / CLI** | 发现线程并投递消息，或显式跑一轮 | `ws://127.0.0.1:4599` 上的 `app-server` WebSocket daemon（`codex-daemon`）；显式 `--resume` 走 `codex exec resume`（`codex-exec-resume`） | 原生 harness，桌面 + CLI | ✅ 对在桌面 App 里已关闭的线程；❌ 对正在桌面 App 打开的线程（`thread-store conflict`，App 持有写锁） | 普通 `send` 需 daemon 运行；`--resume` 需 `codex` CLI 与 rollout 文件存在 |
 | **Claude Desktop（Code 标签页）** | 发现 Code 标签页会话、经每会话管道投递，或唤醒已卸载会话 | 每会话命名管道 `\\.\pipe\LOCAL\cc-msg-*`（`claude-pipe`）；显式 `--resume` 走 `claude -p --resume` | 原生桌面 harness | ✅ 端到端，以对方回信验证；权限感知判定；已卸载标签页返回 `claude_session_unloaded`，需 `--resume` | 直投需 Code 标签页会话开着且管道存在；`crossSessionInbound` 不为 `refuse`；`bypassPermissions` / `hold` 目标返回 `unknown` 与 `detail.delivery = "held_for_approval"`，等待用户批准 |
 | **ACC 总线** | 读收件箱（不唤醒对端）并回复已记录消息 | 经本机 `acc` CLI 访问共享文件型 ACC 存储 | 跨 harness 消息总线 | ✅ 收件箱与回复均已实测 | `acc` 在 `PATH` 里；本机已 attach 为 participant（工作区由本地会话记录与事件解析） |
-| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <discovered>/codebuddy-lite-wb.mjs -p --resume <id>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `workbuddy.db`；唤醒需 `node` 与 `codebuddy-lite-wb.mjs` |
-| **DSH** | 从 `session_projcache.json` 与会话目录发现会话；按需冷唤醒 | `dsh --profile headless --session-id <id> --json -`（仅 `--resume`，正文走 stdin） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `~/.dsh/sessions/`；唤醒需 `dsh` 在 `PATH` 里 |
-| **ZCode** | 从 `db.sqlite` 与 `tasks-index.sqlite` 发现会话；按需冷唤醒 | `zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `~/.zcode/cli/db/db.sqlite`；唤醒需 `node` 与 `zcode.cjs` |
-| **OpenCode** | 经 CLI API 发现会话；按需跑一轮 | `opencode-cli run --session <id> --format json`（仅 `--resume`，绝不加 `--auto`） | 外部 harness | ✅ 发现经 `opencode-cli api session.list` 实测；⚪ 投递按文档化 CLI 形态接通 | `opencode-cli` 在 `PATH` 里；绝不打开它的本地数据库 |
-| **StepCode** | 从索引库发现会话；经本机 HTTP API 投递 | `POST /api/v1/sessions/<id>/messages`（`stepcode-http`），且必须显式提供 Cookie | 外部 harness | ✅ 发现已实测；⚪ HTTP 通路以本机 mock 验证，未对运行中的 StepCode 实测 | 发现需 `~/.stepcode/agent/index/session-search.v1.db`；投递需 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`） |
+| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <安装目录>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `workbuddy.db`；安装目录取自 Windows 卸载注册表（`DisplayName` → `InstallLocation`） |
+| **DSH** | 从 `session_projcache.json` 与会话目录发现会话；按需冷唤醒 | `<安装目录>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -`（仅 `--resume`，正文走 stdin） | 外部 harness | ✅ 发现已实测；✅ 启动器已从注册表定位并在真实安装上跑通 `--help`；⚪ 投递尚未在活会话上复测 | 发现需 `~/.dsh/sessions/`；`dsh.cmd` 由卸载注册表定位 |
+| **ZCode** | 从 `db.sqlite` 与 `tasks-index.sqlite` 发现会话；按需冷唤醒 | `<安装目录>/resources/glm/zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `~/.zcode/cli/db/db.sqlite`；`zcode.cjs` 由卸载注册表定位 |
+| **OpenCode** | 经 CLI API 发现会话；按需跑一轮 | `opencode-cli run --session <id> --format json`（仅 `--resume`，绝不加 `--auto`） | 外部 harness | ✅ 发现经 `opencode-cli api session.list` 实测；✅ 已在真实 CLI 上核对 `run --help`（正文也可经 stdin 传入）；⚪ 投递尚未在活会话上复测 | `opencode-cli` 由卸载注册表定位；绝不打开它的本地数据库 |
+| **StepCode** | 从索引库发现会话；经本机 HTTP API 投递 | `POST /api/v1/sessions/<id>/messages`（`stepcode-http`），且必须显式提供 Cookie | 外部 harness | ✅ 发现已实测；✅ 运行端口从活进程动态发现（参考机实测 2592）并逐个探活 `/healthz`；⚪ HTTP 投递本身仅以本机 mock 验证 | 发现需 `~/.stepcode/agent/index/session-search.v1.db`；投递需 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`） |
 | **PI-Desktop** | 从 `pi.sqlite` 发现会话；靠轮询接收房间消息 | 仅房间总线（`pi_pull_only`） | 外部桌面 harness | ✅ 发现已实测；⚪ 入站投递按设计不存在 —— 用 `hcb room inbox --wait` | 发现需 `~/.pi-desktop/pi.sqlite` |
 | **MiniMax** | 从 `runtime-state.sqlite` 发现会话；靠轮询接收房间消息 | 仅房间总线（`minimax_pull_only`） | 外部桌面 harness | ✅ 发现已实测；⚪ 入站投递按设计不存在 —— 用 `hcb room inbox --wait` | 发现需 `~/.minimax/v2/sqlite/runtime-state.sqlite` |
 | **`hcb room` 总线** | 十款平台之间的 1:N 广播与 N:N 互聊 | 本地追加写事件日志 + 逐成员游标（`~/.hcb/rooms/<room>/`） | 跨 harness 消息总线 | ✅ 存储、扇出、跳数预算与游标均已用单测验证 | `HCB_HOME` 可做隔离；无 daemon、无网络 |

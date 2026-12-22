@@ -115,10 +115,30 @@ StepCode 的 Cookie **只认调用环境显式注入的 `HCB_STEPCODE_COOKIE`**�
 
 - ❌ **七款新工具的真实冷唤醒投递尚未在活会话上复测**：命令形态按各家文档接好，单测断言到 argv 级别，
   但本轮没有向真实 WorkBuddy / DSH / ZCode / OpenCode 会话跑过一轮 `--resume`。
-- ❌ **StepCode 的 HTTP 通路只在本机 mock 上验证**（202 接受 / 401 拒绝），未对运行中的 StepCode 实测。
+- ❌ **StepCode 的 HTTP 投递本身只在本机 mock 上验证**（202 接受 / 401 拒绝），未对运行中的 StepCode 实测；
+  端口发现与 `/healthz` 探活已在真实进程上跑通（见第 8 节）。
 - ⚙️ **OpenCode 本机未安装**，发现与投递通路只有合成夹具验证。
 - ⚠️ **房间总线是本地的**：成员只有在自己轮询时才看得到消息，没有服务器替谁保持在线。
 - ⚠️ **扇出到活着的桌面会话会真的注入消息**：房间广播前应确认成员列表，或先 `--no-push`。
+
+### 8. 主控 Code Review 整改（2026-12-21）
+
+主控逐行审查提出 5 条意见，逐条整改并留证：
+
+| 意见 | 整改 | 实证 |
+|---|---|---|
+| 冷唤醒可执行文件不许用 `shutil.which` / glob 猜，必须读 Windows 卸载注册表 | 新增 `_uninstall_entries()`（winreg 只读）、`_install_dirs()`（按 `DisplayName` 前缀匹配）、`_dir_from_executable()`（`InstallLocation` 为空时从 `DisplayIcon` / `UninstallString` 反推目录） | 本机解析结果：`codebuddy-lite-wb.mjs` = `D:\AIWorkspace\Tools\WorkBuddy\versions\5.13.2\resources\app.asar.unpacked\cli\dist\codebuddy-lite-wb.mjs`；`zcode.cjs` = `D:\AIWorkspace\Tools\ZCode\resources\glm\zcode.cjs`；`dsh.cmd` = `D:\AIWorkspace\Tools\Deepseek Harness\resources\runtime\cli\bin\dsh.cmd`；`opencode-cli.exe` = `C:\Users\…\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe`（旧代码硬编码的 `@opencodedesktop\resources\` 路径是错的） |
+| StepCode 请求体字段应为 `text`，端口是动态的 | 请求体改为 `{"text": ...}`；端口发现改为 `HCB_STEPCODE_URL` > `STEPCODE_WEB_PORT` > 进程监听端口（tasklist 找 `StepCode.exe` 的 PID，netstat 取 LISTENING 端口），每个候选都要过 `/healthz` | 本机实测：7 个 `StepCode.exe` 进程，监听端口 **2592**，`/healthz` 返回 200 —— 与《实证分析》记录的实例端口一致，证明 3077 硬编码会打空 |
+| 实测 `opencode-cli.exe run --help` | 真机执行：`opencode run [flags] [<message>]`、`--session/-s`、`--format choice(default,json)`、`--auto` 存在但**不传** | 官方文档同时确认正文可经参数或 stdin 传入 —— 现有 stdin 通道成立 |
+| 单测必须清空 `_SELF_ENV_PRIORITY` 上的全部环境变量 | `tests/support.py` 新增 `SELF_ENV_VARS` 与 `clean_env()`；`test_envelope_self_stdin.py` / `test_room.py` / `test_ten_harnesses.py` 的夹具改用它；再加一条漂移守卫断言 `SELF_ENV_VARS` 覆盖运行时优先级链 | 单测此前依赖宿主 harness：在装了 ZCode / WorkBuddy 的机器上 `detect_self()` 会认出别的平台，`test_envelope_self_stdin` 与 `test_room` 偶发红 |
+| 本机技能同步必须真装 | `python scripts/install-skills.py` 实际写入九个已安装工具的技能目录（见第 9 节） | — |
+
+DSH 的 `.cmd` 启动器还有一个坑：Windows 不能直接执行批处理。实测两种引号形态：
+
+- `cmd /c ""<path>" "<arg>""` → `找不到指定的路径`（失败）；
+- `cmd /c "<path>" <arg>`（路径由 Python 的参数引号规则处理）→ 退出码 0，打印 `Usage: dsh [--profile] <name> [options] [app-args...]`。
+
+因此 `_batch_command()` 采用后一种形态，并在真实安装上跑通了 `dsh.cmd --help`。
 
 ## 第十一轮（v0.1.1）：跨会话投递裁决加固、分页 Rollout 聚合与回邮信封（2026-12-18 ~ 2026-12-19）
 
