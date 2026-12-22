@@ -140,6 +140,26 @@ DSH 的 `.cmd` 启动器还有一个坑：Windows 不能直接执行批处理。
 
 因此 `_batch_command()` 采用后一种形态，并在真实安装上跑通了 `dsh.cmd --help`。
 
+### 9. 本机技能同步实装（2026-12-21）
+
+`python scripts/install-skills.py` 已在本机实装（由用户手动执行 —— AI 会话两次被自动模式策略拦下，
+按规则未绕道）。九个目标全部落盘，内容与 `skill/SKILL.md` 逐字节一致
+（sha256 `a220e95cfd28d1a1d50f0cee60e746fae5e4c7895d0e8e3db967c68c0d674cfe`）：
+
+| 工具 | 技能目录 |
+|---|---|
+| agents | `~/.agents/skills/hcb-communication/SKILL.md` |
+| workbuddy | `~/.workbuddy/skills/hcb-communication/SKILL.md` |
+| workbuddy-ai | `~/.workbuddy-ai/skills/hcb-communication/SKILL.md` |
+| dsh | `~/.dsh/skills/hcb-communication/SKILL.md` |
+| zcode | `~/.zcode/skills/hcb-communication/SKILL.md` |
+| minimax | `~/.minimax/skills/hcb-communication/SKILL.md` |
+| opencode | `~/.config/opencode/skills/hcb-communication/SKILL.md` |
+| stepcode | `~/.stepcode/agent/skills/hcb-communication/SKILL.md` |
+| pi | `~/.pi/agent/skills/hcb-communication/SKILL.md` |
+
+装完再跑 `--dry-run`：九个目标全部 `up-to-date`，`written=0 skipped=0`；未安装的工具不建任何目录。
+
 ## 第十一轮（v0.1.1）：跨会话投递裁决加固、分页 Rollout 聚合与回邮信封（2026-12-18 ~ 2026-12-19）
 
 **目标**：把 v0.1.0 实测暴露的边界问题收敛为 v0.1.1 —— 投递判定不假报 `sent`、兼容新版 harness 的数据布局、让 AI 会话能确定性自省并回信、正文传输不再经 Shell 转义。
