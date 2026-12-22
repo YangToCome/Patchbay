@@ -12,6 +12,30 @@ import os
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# 自身份环境变量（hcb.py::_SELF_ENV_PRIORITY 链上的全部变量 + Claude 别名）。
+# 单测必须把这些清干净：它们由宿主 harness 注入，会让 detect_self()
+# 在别的平台上"认出自己"，导致与宿主环境相关的偶发失败。
+SELF_ENV_VARS = (
+    "DSH_SESSION_ID",
+    "ZCODE_SESSION_ID",
+    "CODEBUDDY_SESSION_ID",
+    "PI_SESSION_ID",
+    "OPENCODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_SESSION_ID",
+    "CLAUDE_PID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CODEX_THREAD_ID",
+)
+
+
+def clean_env(**extra):
+    """返回去掉全部自身份环境变量的环境副本（单测隔离用）。"""
+    env = {key: value for key, value in os.environ.items()
+           if key not in SELF_ENV_VARS}
+    env.update(extra)
+    return env
+
 _MODULES = {
     "hcb": ("hcb_under_test", "hcb.py"),
     "sessions": ("native_sessions_under_test", "native/native-sessions.py"),

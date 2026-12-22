@@ -32,6 +32,11 @@ class _RoomCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = self.tmp.name
         self.addCleanup(self.tmp.cleanup)
+        # 宿主 harness 注入的自身份变量会让 detect_self() 认出别的平台，
+        # 单测必须与宿主环境隔离
+        patcher = mock.patch.dict(os.environ, support.clean_env(), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = mock.patch.dict(os.environ, {"HCB_HOME": self.home},
                                   clear=False)
         patcher.start()

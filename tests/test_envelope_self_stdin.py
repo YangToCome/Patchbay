@@ -56,8 +56,8 @@ class SelfIdentityTests(_TempCase):
 
     def test_self_resolves_from_env_and_registry(self):
         with mock.patch.dict(os.environ,
-                             {"CLAUDE_CODE_SESSION_ID": SID,
-                              "CLAUDE_PID": PID}, clear=False):
+                             support.clean_env(CLAUDE_CODE_SESSION_ID=SID,
+                                               CLAUDE_PID=PID), clear=True):
             me = self.hcb.detect_self()
         self.assertEqual(me["platform"], "claude")
         self.assertEqual(me["id"], SID)
@@ -66,21 +66,19 @@ class SelfIdentityTests(_TempCase):
 
     def test_self_ignores_env_id_missing_from_registry(self):
         with mock.patch.dict(os.environ,
-                             {"CLAUDE_CODE_SESSION_ID": "not-a-session"},
-                             clear=False):
-            os.environ.pop("CLAUDE_PID", None)
+                             support.clean_env(
+                                 CLAUDE_CODE_SESSION_ID="not-a-session"),
+                             clear=True):
             self.assertIsNone(self.hcb.detect_self())
 
     def test_self_none_without_env(self):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CLAUDE_CODE", "CLAUDE_PID",
-                                    "ANTIGRAVITY", "CODEX_THREAD"))}
-        with mock.patch.dict(os.environ, env, clear=True):
+        with mock.patch.dict(os.environ, support.clean_env(), clear=True):
             self.assertIsNone(self.hcb.detect_self())
 
     def test_list_self_prints_only_self(self):
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": SID,
-                                          "CLAUDE_PID": PID}, clear=False):
+        with mock.patch.dict(os.environ,
+                             support.clean_env(CLAUDE_CODE_SESSION_ID=SID,
+                                               CLAUDE_PID=PID), clear=True):
             code, out = self.capture(self.hcb.do_list,
                                      Namespace(probe=False, json=True,
                                                json_out=None, self_only=True))
@@ -89,10 +87,7 @@ class SelfIdentityTests(_TempCase):
         self.assertEqual(payload["self"]["id"], SID)
 
     def test_list_self_without_identity_fails(self):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CLAUDE_CODE", "CLAUDE_PID",
-                                    "ANTIGRAVITY", "CODEX_THREAD"))}
-        with mock.patch.dict(os.environ, env, clear=True):
+        with mock.patch.dict(os.environ, support.clean_env(), clear=True):
             code, out = self.capture(self.hcb.do_list,
                                      Namespace(probe=False, json=True,
                                                json_out=None, self_only=True))
@@ -282,6 +277,27 @@ class AccSummaryTests(_TempCase):
         self.assertEqual(code, 2)
         self.assertIn("hcb inbox patchbay", payload["detail"])
         self.assertEqual(payload["candidates"][0]["participant"], "patchbay")
+
+
+class SelfEnvIsolationTests(unittest.TestCase):
+    """单测必须与宿主 harness 注入的自身份变量隔离。"""
+
+    def test_support_filter_covers_the_runtime_priority_chain(self):
+        hcb = support.load("hcb")
+        names = {name for _platform, name in hcb._SELF_ENV_PRIORITY}
+        names |= {"CLAUDE_SESSION_ID", "CLAUDE_PID"}
+        missing = names - set(support.SELF_ENV_VARS)
+        self.assertEqual(missing, set(),
+                         "support.SELF_ENV_VARS 落后于 hcb._SELF_ENV_PRIORITY")
+
+    def test_clean_env_drops_the_ambient_self_variables(self):
+        hcb = support.load("hcb")
+        names = [name for _platform, name in hcb._SELF_ENV_PRIORITY]
+        with mock.patch.dict(os.environ,
+                             {name: "sentinel" for name in names},
+                             clear=False):
+            cleaned = support.clean_env()
+        self.assertEqual([name for name in names if name in cleaned], [])
 
 
 if __name__ == "__main__":
