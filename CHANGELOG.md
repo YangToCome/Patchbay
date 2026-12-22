@@ -55,6 +55,28 @@ development work on `main`.
   was parsed as the target. A single positional next to an explicit target
   flag is now the message; two positionals keep the old target-then-message
   order, and a conflicting target is still refused.
+- **Cold-wake executables come from the uninstall registry**: WorkBuddy, DSH,
+  ZCode, OpenCode, StepCode and Node.js are located through
+  `HKCU/HKLM\...\Uninstall` (`DisplayName` → `InstallLocation`, falling back to
+  the `DisplayIcon` / `UninstallString` path) instead of `shutil.which` or a
+  filesystem glob. On the reference machine this resolves the real
+  `codebuddy-lite-wb.mjs`, `dsh.cmd`, `zcode.cjs` and `opencode-cli.exe`; a
+  tool that is not installed reports `*_cli_unavailable`.
+- **StepCode speaks the real protocol**: the message body uses the `text`
+  field (the server expects `text`, not `message`), and the service port is
+  discovered from the running `StepCode.exe` process (tasklist + netstat) and
+  confirmed with `/healthz`, because the port is dynamic — 2592 on the
+  reference machine, not the 3077 default.
+- **DSH runs its real launcher**: `.cmd` launchers are executed through
+  `cmd.exe /c`; `dsh.cmd --help` was verified against the installed
+  `DeepSeek Harness` build.
+- **OpenCode flags verified against the real CLI**: `opencode-cli run --help`
+  confirms `--session`, `--format json` and that the prompt may also arrive on
+  stdin; `--auto` is still never passed.
+- **Hermetic self-identity tests**: the fixtures now clear every session
+  environment variable from `hcb._SELF_ENV_PRIORITY` (plus the Claude
+  aliases), so the suite no longer depends on the harness that happens to run
+  it.
 
 ### Known limits
 

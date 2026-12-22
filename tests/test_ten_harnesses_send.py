@@ -41,6 +41,15 @@ class _StepCodeHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep the test output clean
         pass
 
+    def do_GET(self):
+        # /healthz 是 StepCode 的公开健康检查（端口探测靠它）
+        payload = json.dumps({"ok": True}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length)
@@ -74,6 +83,7 @@ class _TempCase(unittest.TestCase):
                    os.path.join(self.root, "stepcode"))
         self.patch(self.harnesses, "PI_HOME",
                    os.path.join(self.root, "pi-desktop"))
+        self.real_opencode_cli = self.harnesses._opencode_cli
         self.patch(self.harnesses, "_opencode_cli", lambda: None)
         self.patch(self.hcb, "_load_native_harnesses",
                    lambda: self.harnesses)
@@ -183,19 +193,18 @@ class ColdWakeCommandTests(_TempCase):
 
     def test_dsh_resume_uses_headless_profile_and_stdin(self):
         calls, runner = self.fake_run(stdout=b"{}")
-        self.patch(self.harnesses, "_dsh_exe", lambda: "dsh")
+        self.patch(self.harnesses, "_find_dsh_launcher",
+                   lambda: "C:/apps/dsh.cmd")
         with mock.patch.object(self.harnesses.subprocess, "run", runner):
             v = self.harnesses.send_extra_harness("dsh", UUID_A, "hello",
                                                   resume=True)
         self.assertEqual(v["status"], "sent")
         self.assertEqual(v["channel"], "dsh-headless")
-        cmd = calls[0]["cmd"]
-        self.assertEqual(cmd[0], "dsh")
-        self.assertIn("--profile", cmd)
-        self.assertEqual(cmd[cmd.index("--profile") + 1], "headless")
-        self.assertEqual(cmd[cmd.index("--session-id") + 1],
-                         "session-%s" % UUID_A)
-        self.assertIn("--json", cmd)
+        line = " ".join(calls[0]["cmd"]).replace('"', "")
+        self.assertIn("dsh.cmd", line)
+        self.assertEqual(calls[0]["cmd"][-6:],
+                         ["--profile", "headless", "--session-id",
+                          "session-%s" % UUID_A, "--json", "-"])
         self.assertEqual(calls[0]["kwargs"]["input"], b"hello")
 
     def test_zcode_resume_forces_guarded_mode(self):
@@ -292,8 +301,7 @@ class StepCodeHttpTests(_TempCase):
         self.assertEqual(server.seen[0]["path"],
                          "/api/v1/sessions/sc-1/messages")
         self.assertEqual(server.seen[0]["cookie"], "sid=secret")
-        self.assertEqual(json.loads(server.seen[0]["body"])["message"],
-                         "hello")
+        self.assertEqual(json.loads(server.seen[0]["body"])["text"], "hello")
 
     def test_rejected_cookie_is_failed_not_retried(self):
         server = self._server(401)
@@ -334,6 +342,152 @@ class PullOnlyTests(_TempCase):
         self.assertEqual(v["status"], "failed")
         self.assertEqual(v["detail"]["reason"], "minimax_pull_only")
         self.assertIn("hcb room send", v["detail"]["hint"])
+
+
+class RegistryDiscoveryTests(_TempCase):
+    """安装目录来自 Windows 卸载注册表，而不是 which / glob 猜测。"""
+
+    def _registry(self, entries):
+        self.patch(self.harnesses, "_uninstall_entries", lambda: entries)
+
+    def test_workbuddy_runner_comes_from_the_uninstall_registry(self):
+        base = os.path.join(self.root, "WorkBuddy")
+        script = os.path.join(base, "versions", "5.13.2", "resources",
+                              "app.asar.unpacked", "cli", "dist",
+                              "codebuddy-lite-wb.mjs")
+        support.write(script, "// runner\n")
+        self._registry([("WorkBuddy 5.13.2", base)])
+        self.assertEqual(self.harnesses._find_workbuddy_runner(), script)
+
+    def test_zcode_cli_comes_from_the_uninstall_registry(self):
+        base = os.path.join(self.root, "ZCode")
+        cli = os.path.join(base, "resources", "glm", "zcode.cjs")
+        support.write(cli, "// zcode\n")
+        self._registry([("ZCode 4.2.1", base)])
+        self.assertEqual(self.harnesses._find_zcode_cli(), cli)
+
+    def test_dsh_launcher_comes_from_the_uninstall_registry(self):
+        base = os.path.join(self.root, "Deepseek Harness")
+        launcher = os.path.join(base, "resources", "runtime", "cli", "bin",
+                                "dsh.cmd")
+        support.write(launcher, "@echo off\n")
+        self._registry([("DeepSeek Harness 0.9.64", base)])
+        self.assertEqual(self.harnesses._find_dsh_launcher(), launcher)
+
+    def test_opencode_cli_comes_from_the_uninstall_registry(self):
+        base = os.path.join(self.root, "ai.opencode.desktop")
+        exe = os.path.join(base, "opencode-cli.exe")
+        support.write(exe, "binary")
+        self._registry([("OpenCode", base)])
+        self.patch(self.harnesses, "_opencode_cli", self.real_opencode_cli)
+        self.assertEqual(self.harnesses._opencode_cli(), exe)
+
+    def test_node_comes_from_the_uninstall_registry(self):
+        base = os.path.join(self.root, "nodejs")
+        exe = os.path.join(base, "node.exe")
+        support.write(exe, "binary")
+        self._registry([("Node.js", base)])
+        self.assertEqual(self.harnesses._node_exe(), exe)
+
+    def test_install_dirs_match_the_display_name_prefix(self):
+        base = os.path.join(self.root, "ZCode")
+        os.makedirs(base)
+        other = os.path.join(self.root, "Other")
+        os.makedirs(other)
+        self._registry([("ZCode 4.2.1", base), ("Other Tool", other)])
+        self.assertEqual(self.harnesses._install_dirs(("ZCode",)), [base])
+
+    def test_display_icon_path_yields_the_install_dir(self):
+        self.assertEqual(
+            self.harnesses._dir_from_executable(
+                r"C:\Apps\WorkBuddy\versions\5.13.2\WorkBuddy-app.exe,0"),
+            r"C:\Apps\WorkBuddy\versions\5.13.2")
+        self.assertEqual(
+            self.harnesses._dir_from_executable(
+                r'"C:\Apps\ZCode\unins000.exe" --uninstall'),
+            r"C:\Apps\ZCode")
+
+    def test_unknown_tool_yields_no_cli(self):
+        self._registry([])
+        self.assertIsNone(self.harnesses._find_zcode_cli())
+        self.assertIsNone(self.harnesses._find_dsh_launcher())
+        self.assertIsNone(self.harnesses._find_workbuddy_runner())
+        self.assertIsNone(self.harnesses._opencode_cli())
+
+    def test_dsh_resume_runs_the_registry_launcher(self):
+        base = os.path.join(self.root, "Deepseek Harness")
+        launcher = os.path.join(base, "resources", "runtime", "cli", "bin",
+                                "dsh.cmd")
+        support.write(launcher, "@echo off\n")
+        calls, runner = self.fake_run(stdout=b"{}")
+        self._registry([("DeepSeek Harness", base)])
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness("dsh", UUID_A, "hello",
+                                                  resume=True)
+        self.assertEqual(v["status"], "sent")
+        cmd = calls[0]["cmd"]
+        self.assertIn("dsh.cmd", " ".join(cmd))
+        self.assertEqual(cmd[-6:],
+                         ["--profile", "headless", "--session-id",
+                          "session-%s" % UUID_A, "--json", "-"])
+        self.assertEqual(calls[0]["kwargs"]["input"], b"hello")
+
+    def test_dsh_without_registry_entry_is_unavailable(self):
+        self._registry([])
+        v = self.harnesses.send_extra_harness("dsh", UUID_A, "hello",
+                                              resume=True)
+        self.assertEqual(v["status"], "failed")
+        self.assertEqual(v["detail"]["reason"], "dsh_cli_unavailable")
+
+
+class StepCodeProtocolTests(_TempCase):
+    """StepCode 的请求体字段与动态端口。"""
+
+    def _server(self, status=202):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _StepCodeHandler)
+        server.seen = []
+        server.reply_status = status
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def test_message_body_uses_the_text_field(self):
+        server = self._server(202)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        with mock.patch.dict(os.environ, {"HCB_STEPCODE_COOKIE": "sid=x",
+                                          "HCB_STEPCODE_URL": base},
+                             clear=False):
+            self.harnesses.send_extra_harness("stepcode", "sc-1", "hello")
+        self.assertEqual(json.loads(server.seen[0]["body"]), {"text": "hello"})
+
+    def test_port_is_discovered_from_the_running_process(self):
+        server = self._server(202)
+        port = server.server_address[1]
+        self.patch(self.harnesses, "_stepcode_pids", lambda: [4242])
+        self.patch(self.harnesses, "_listening_ports", lambda pids: [port])
+        env = support.clean_env(HCB_STEPCODE_COOKIE="sid=x")
+        env.pop("HCB_STEPCODE_URL", None)
+        env.pop("STEPCODE_WEB_PORT", None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            v = self.harnesses.send_extra_harness("stepcode", "sc-1",
+                                                  "hello")
+        self.assertEqual(v["status"], "sent")
+        self.assertEqual(len(server.seen), 1)
+
+    def test_explicit_url_wins_over_discovery(self):
+        server = self._server(202)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        self.patch(self.harnesses, "_stepcode_pids", lambda: [4242])
+        self.patch(self.harnesses, "_listening_ports", lambda pids: [9999])
+        with mock.patch.dict(os.environ, {"HCB_STEPCODE_COOKIE": "sid=x",
+                                          "HCB_STEPCODE_URL": base},
+                             clear=False):
+            v = self.harnesses.send_extra_harness("stepcode", "sc-1",
+                                                  "hello")
+        self.assertEqual(v["status"], "sent")
+        self.assertEqual(len(server.seen), 1)
 
 
 class CliFlagTests(_TempCase):

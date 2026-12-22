@@ -622,13 +622,13 @@ def match_minimax(target):
 # ------------------------------------------------------------------ OpenCode
 
 def _opencode_cli():
-    for name in ("opencode-cli", "opencode"):
-        exe = shutil.which(name)
-        if exe:
-            return exe
-    candidate = os.path.join(LOCALAPPDATA, "Programs", "@opencodedesktop",
-                              "resources", "opencode-cli.exe")
-    return candidate if os.path.isfile(candidate) else None
+    """OpenCode CLI：卸载注册表的安装目录（opencode-cli.exe）。"""
+    for base in _install_dirs(("OpenCode",)):
+        for rel in (("opencode-cli.exe",), ("resources", "opencode-cli.exe")):
+            path = os.path.join(base, *rel)
+            if os.path.isfile(path):
+                return path
+    return None
 
 
 def _opencode_sessions():
@@ -871,28 +871,159 @@ def _needs_resume(platform, sid):
                     hint="hcb send %s \"...\" --resume" % sid)
 
 
-def _node_exe():
-    return shutil.which("node")
+# ------------------------------------------------------------------ 安装目录发现
+
+# Windows 卸载注册表：安装事实的权威来源（DisplayName -> InstallLocation）
+_UNINSTALL_ROOTS = (
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU"),
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM"),
+    (r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+     "HKLM"),
+)
 
 
-def _find_workbuddy_runner():
-    """WorkBuddy 的冷唤醒脚本（codebuddy-lite-wb.mjs），取最新一个。"""
-    for base in WORKBUDDY_DIRS:
-        hits = glob.glob(os.path.join(base, "**", "codebuddy-lite-wb.mjs"),
-                         recursive=True)
-        if hits:
-            return max(hits, key=os.path.getmtime)
+def _winreg_value(winreg, key, name):
+    try:
+        value, _kind = winreg.QueryValueEx(key, name)
+    except OSError:
+        return None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
     return None
 
 
-def _dsh_exe():
-    return shutil.which("dsh")
+def _dir_from_executable(value):
+    """从可执行文件路径推出安装目录。
+
+    DisplayIcon 形如 `C:\\...\\WorkBuddy-app.exe,0`；UninstallString 形如
+    `"C:\\...\\unins000.exe"` 或带 `--uninstall` 参数。
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if "," in text:
+        text = text.split(",", 1)[0].strip()
+    text = text.strip('"')
+    if " --" in text:
+        text = text.split(" --", 1)[0].strip().strip('"')
+    if not text:
+        return None
+    return os.path.dirname(text)
+
+
+def _uninstall_entries():
+    """卸载注册表里的 (DisplayName, 安装目录) 列表。
+
+    安装目录优先取 InstallLocation；为空时从 DisplayIcon / UninstallString
+    的可执行文件路径反推。只读；非 Windows、没有 winreg 或读取失败时返回
+    空列表（优雅降级）。
+    """
+    try:
+        import winreg
+    except ImportError:
+        return []
+    hives = {"HKCU": winreg.HKEY_CURRENT_USER,
+             "HKLM": winreg.HKEY_LOCAL_MACHINE}
+    entries = []
+    for root, hive_name in _UNINSTALL_ROOTS:
+        try:
+            base = winreg.OpenKey(hives[hive_name], root)
+        except OSError:
+            continue
+        with base:
+            try:
+                count = winreg.QueryInfoKey(base)[0]
+            except OSError:
+                continue
+            for index in range(count):
+                try:
+                    name = winreg.EnumKey(base, index)
+                    with winreg.OpenKey(base, name) as sub:
+                        display = _winreg_value(winreg, sub, "DisplayName")
+                        location = _winreg_value(winreg, sub, "InstallLocation")
+                        icon = _winreg_value(winreg, sub, "DisplayIcon")
+                        uninstall = _winreg_value(winreg, sub,
+                                                  "UninstallString")
+                except OSError:
+                    continue
+                if not display:
+                    continue
+                if not location:
+                    location = _dir_from_executable(icon) or \
+                        _dir_from_executable(uninstall)
+                if location:
+                    entries.append((display, location))
+    return entries
+
+
+def _install_dirs(display_names, fallbacks=()):
+    """匹配 DisplayName 前缀的安装目录（注册表优先，其次已知回退目录）。"""
+    wanted = [name.lower() for name in display_names or ()]
+    dirs = []
+    if wanted:
+        for display, location in _uninstall_entries():
+            low = display.lower()
+            if any(low.startswith(name) for name in wanted):
+                if location not in dirs:
+                    dirs.append(location)
+    for path in fallbacks or ():
+        if path and path not in dirs:
+            dirs.append(path)
+    return [path for path in dirs if os.path.isdir(path)]
+
+
+def _node_exe():
+    """Node 可执行文件：卸载注册表的安装目录 -> %ProgramFiles%\\nodejs。
+
+    不用 shutil.which 猜：注册表是安装事实的权威来源。
+    """
+    for base in _install_dirs(("Node.js",)):
+        path = os.path.join(base, "node.exe")
+        if os.path.isfile(path):
+            return path
+    program_files = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    fallback = os.path.join(program_files, "nodejs", "node.exe")
+    return fallback if os.path.isfile(fallback) else None
+
+
+def _find_workbuddy_runner():
+    """WorkBuddy 冷唤醒脚本：注册表安装目录下的已知布局。
+
+    `versions/<版本>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`
+    或安装目录下的同名布局；不猜、不扫全盘。
+    """
+    rel = ("resources", "app.asar.unpacked", "cli", "dist",
+           "codebuddy-lite-wb.mjs")
+    candidates = []
+    for base in _install_dirs(("WorkBuddy", "WorkBuddy AI")):
+        candidates.append(os.path.join(base, *rel))
+        versions = os.path.join(base, "versions")
+        if os.path.isdir(versions):
+            for name in sorted(os.listdir(versions)):
+                candidates.append(os.path.join(versions, name, *rel))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _find_dsh_launcher():
+    """DSH 启动器：<安装目录>/resources/runtime/cli/bin/dsh.cmd。"""
+    for base in _install_dirs(("DeepSeek Harness",)):
+        path = os.path.join(base, "resources", "runtime", "cli", "bin",
+                            "dsh.cmd")
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def _find_zcode_cli():
-    hits = glob.glob(os.path.join(ZCODE_HOME, "**", "zcode.cjs"),
-                     recursive=True)
-    return max(hits, key=os.path.getmtime) if hits else None
+    """ZCode CLI：<安装目录>/resources/glm/zcode.cjs。"""
+    for base in _install_dirs(("ZCode",)):
+        path = os.path.join(base, "resources", "glm", "zcode.cjs")
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def find_session(platform, sid):
@@ -915,6 +1046,18 @@ def find_session(platform, sid):
         if len(pref) == 1:
             return pref[0]
     return None
+
+
+def _batch_command(script, args):
+    """.cmd / .bat 启动器必须经 cmd.exe 执行（Windows 不能直接运行批处理）。
+
+    实测可用形态：`cmd.exe /c "<脚本路径>" <参数...>`（路径含空格时由
+    Python 的参数引号规则处理，cmd 只解析 /c 之后的整条命令行）。
+    """
+    if os.name == "nt" and script.lower().endswith((".cmd", ".bat")):
+        comspec = os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/c", script] + list(args)
+    return [script] + list(args)
 
 
 def _run_cli(cmd, body, timeout, channel):
@@ -965,15 +1108,15 @@ def send_dsh(sid, body, resume=False, bypass_sandbox=False,
     channel = _CHANNEL["dsh"]
     if not resume:
         return _needs_resume("dsh", sid)
-    exe = _dsh_exe()
-    if not exe:
+    launcher = _find_dsh_launcher()
+    if not launcher:
         return _verdict("failed", channel, reason="dsh_cli_unavailable",
                         hint="install the dsh CLI to cold wake a session")
     session_id = str(sid)
     if not session_id.startswith("session-"):
         session_id = "session-%s" % session_id
-    cmd = [exe, "--profile", "headless", "--session-id", session_id,
-           "--json", "-"]
+    args = ["--profile", "headless", "--session-id", session_id, "--json", "-"]
+    cmd = _batch_command(launcher, args)
     return _run_cli(cmd, body, timeout, channel)
 
 
@@ -1017,20 +1160,84 @@ def _stepcode_cookie():
     return cookie or None
 
 
+def _stepcode_pids():
+    """运行中的 StepCode.exe 进程 PID（tasklist 按映像名过滤）。"""
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq StepCode.exe", "/NH", "/FO", "CSV"],
+            capture_output=True, timeout=15, creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return []
+    pids = []
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        parts = [part.strip('"') for part in line.split('","')]
+        if len(parts) >= 2 and parts[0].lower() == "stepcode.exe":
+            try:
+                pids.append(int(parts[1]))
+            except ValueError:
+                continue
+    return pids
+
+
+def _listening_ports(pids):
+    """这些 PID 正在监听的本机 TCP 端口（netstat -ano）。"""
+    wanted = {str(pid) for pid in pids or ()}
+    if not wanted:
+        return []
+    try:
+        proc = subprocess.run(["netstat", "-ano", "-p", "TCP"],
+                              capture_output=True, timeout=20,
+                              creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return []
+    ports = []
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[0].upper() != "TCP":
+            continue
+        local, state, pid = parts[1], parts[3], parts[4]
+        if state.upper() != "LISTENING" or pid not in wanted:
+            continue
+        host, _, port = local.rpartition(":")
+        if host not in ("127.0.0.1", "0.0.0.0", "::1", "[::1]"):
+            continue
+        try:
+            ports.append(int(port))
+        except ValueError:
+            continue
+    return sorted(set(ports))
+
+
+def _stepcode_healthy(base, timeout=2):
+    """GET <base>/healthz -> 200（StepCode 的公开健康检查）。"""
+    try:
+        req = urllib.request.Request(base + "/healthz")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def _stepcode_base_url():
-    """显式 HCB_STEPCODE_URL 优先；否则探测本机 StepCode 的 /healthz。"""
+    """StepCode 服务地址。
+
+    端口是动态的（STEPCODE_WEB_PORT，默认 3077，实测实例可能是 2592）：
+    显式 HCB_STEPCODE_URL > STEPCODE_WEB_PORT > 运行中进程的监听端口 >
+    默认端口 —— 每个候选都要通过 /healthz 探活才算数。
+    """
     url = (os.environ.get("HCB_STEPCODE_URL") or "").strip()
     if url:
         return url.rstrip("/")
-    for port in (STEPCODE_DEFAULT_PORT,):
+    candidates = []
+    env_port = (os.environ.get("STEPCODE_WEB_PORT") or "").strip()
+    if env_port.isdigit():
+        candidates.append(int(env_port))
+    candidates.append(STEPCODE_DEFAULT_PORT)
+    candidates.extend(_listening_ports(_stepcode_pids()))
+    for port in candidates:
         base = "http://127.0.0.1:%d" % port
-        try:
-            req = urllib.request.Request(base + "/healthz")
-            with urllib.request.urlopen(req, timeout=2) as resp:
-                if resp.status == 200:
-                    return base
-        except Exception:
-            continue
+        if _stepcode_healthy(base):
+            return base
     return None
 
 
@@ -1053,7 +1260,8 @@ def send_stepcode(sid, body, resume=False, bypass_sandbox=False,
                         hint="set HCB_STEPCODE_URL or start StepCode locally")
     url = base + "/api/v1/sessions/%s/messages" % urllib.parse.quote(
         str(sid))
-    data = json.dumps({"message": body or ""}).encode("utf-8")
+    # StepCode 的消息体字段是 `text`（另可选 files / entryId），不是 `message`
+    data = json.dumps({"text": body or ""}).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST", headers={
         "Content-Type": "application/json",
         "Cookie": cookie})

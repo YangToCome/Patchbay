@@ -319,13 +319,7 @@ class SelfIdentityPriorityTests(_TempCase):
         ])
 
     def _env(self, **kw):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CLAUDE_CODE", "CLAUDE_PID", "CLAUDE_",
-                                    "ANTIGRAVITY", "CODEX_THREAD", "DSH_",
-                                    "ZCODE_", "CODEBUDDY_", "PI_",
-                                    "OPENCODE_"))}
-        env.update(kw)
-        return env
+        return support.clean_env(**kw)
 
     def test_zcode_variable_wins_over_claude_alias(self):
         with mock.patch.dict(os.environ, self._env(
