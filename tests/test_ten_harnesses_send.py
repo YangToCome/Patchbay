@@ -494,6 +494,14 @@ class CliFlagTests(_TempCase):
     def parser(self):
         return self.hcb.build_parser()
 
+    def _capture(self, args):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = self.hcb.do_send(args)
+        return code, buf.getvalue()
+
     def test_platform_flags_parse(self):
         parser = self.parser()
         for flag, dest in (("--workbuddy", "workbuddy"),
@@ -514,6 +522,42 @@ class CliFlagTests(_TempCase):
             ["send", "--minmax", "sid-1"]).minimax, "sid-1")
         self.assertEqual(parser.parse_args(
             ["send", "--minmaxcode", "sid-1"]).minimax, "sid-1")
+
+    def test_platform_flag_combines_with_resume(self):
+        # `hcb send --<platform> <id> --resume "..."` 是文档化的冷唤醒写法，
+        # 不能被 argparse 的互斥组挡住
+        parser = self.parser()
+        for flag, dest in (("--workbuddy", "workbuddy"),
+                           ("--dsh", "dsh"), ("--zcode", "zcode"),
+                           ("--opencode", "opencode")):
+            args = parser.parse_args(["send", flag, "sid-1", "--resume",
+                                      "hello"])
+            self.assertEqual(getattr(args, dest), "sid-1")
+            self.assertTrue(args.resume)
+            self.assertEqual(args.message, "hello")
+            self.assertIsNone(args.target)
+
+    def test_platform_flag_and_resume_reach_the_cold_wake(self):
+        parser = self.hcb.build_parser()
+        args = parser.parse_args(["send", "--opencode", "ses_1", "--resume",
+                                  "hello"])
+        seen = {}
+
+        def fake_send(platform, sid, body, resume=False,
+                      bypass_sandbox=False):
+            seen.update(platform=platform, sid=sid, body=body, resume=resume)
+            return {"status": "sent", "channel": "opencode-run",
+                    "detail": {"delivery": "cli-resume"}}
+
+        with mock.patch.object(self.harnesses, "send_extra_harness",
+                               side_effect=fake_send):
+            code, out = self._capture(args)
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "sent")
+        self.assertEqual(seen["platform"], "opencode")
+        self.assertEqual(seen["sid"], "ses_1")
+        self.assertTrue(seen["resume"])
 
     def test_platform_flags_are_mutually_exclusive(self):
         parser = self.parser()
