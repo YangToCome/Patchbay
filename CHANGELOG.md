@@ -47,9 +47,31 @@ development work on `main`.
   machine (`--dry-run` and `--json` supported); it never creates directories
   for tools that are not installed.
 - **Skill cards updated** for the ten platforms and the room bus.
+- **Test suite**: 296 cases (counted 2026-12-24 with
+  `python -m unittest discover -s tests -v`), including live-session
+  regression tests for the cold-wake fixes below.
 
 ### Fixed
 
+- **`--resume` combines with an explicit platform flag**: `hcb send --zcode <id>
+  "..." --resume` used to fail in argparse ("not allowed with argument")
+  because `--resume` sat inside the mutually exclusive group. It is now an
+  ordinary modifier and routes to the cold wake.
+- **Cold-wake verdicts follow the CLI's real behaviour (live-session audit,
+  2026-12-24)**:
+  - a CLI that exits `0` but writes to stderr is `failed`
+    (`*_cli_reported_error`), not `sent` — WorkBuddy exits `0` after printing
+    `No conversation found` or `Authentication required`;
+  - failed verdicts keep the stdout excerpt as evidence (OpenCode writes its
+    model error JSON to stdout);
+  - ZCode receives the prompt as `--prompt <text>` in argv (`-p` is ambiguous
+    there) and runs with `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` /
+    `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` injected when the files exist;
+  - WorkBuddy cold wake runs in the session's cwd with `CODEBUDDY_CONFIG_DIR`
+    pointing at the data root that holds `projects/**/<sid>.jsonl`, and an
+    authentication error adds a sign-in hint;
+  - DSH adds a `hcb room send` hint when the session runs under an agent
+    preset the one-shot headless runner cannot compose.
 - **Explicit platform flags accept a message**: `hcb send --claude <id> "msg"`
   used to fail with "missing message" because the single positional argument
   was parsed as the target. A single positional next to an explicit target
@@ -81,8 +103,14 @@ development work on `main`.
 ### Known limits
 
 - Discovery for the seven new harnesses is verified against synthetic stores
-  and this machine's real stores; the cold-wake delivery commands follow the
-  documented CLI shapes but have not been re-measured against live sessions.
+  and this machine's real stores (all ten platforms returned sessions on
+  2026-12-24, including OpenCode once its CLI was installed).
+- Cold-wake was measured against live sessions on 2026-12-24: ZCode is `sent`
+  end-to-end; WorkBuddy needs a signed-in lite CLI (`Authentication required`);
+  DSH desktop sessions run under an agent preset the one-shot runner cannot
+  compose; OpenCode `run` is invoked correctly but the provider answered
+  `Model unavailable`. The last three report honest `failed` verdicts with
+  evidence.
 - The room bus is local to one machine and has no daemon: a member sees a
   message only while it polls.
 

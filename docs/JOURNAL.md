@@ -15,7 +15,7 @@
 
 ### 1. 十工具只读发现（实测通过）
 
-`native/native-harnesses.py`（1,225 行）新增七款工具的只读发现器，逐个落到各自的权威存储：
+`native/native-harnesses.py`（1,508 行）新增七款工具的只读发现器，逐个落到各自的权威存储：
 
 | 平台 | 权威来源 | 过滤 |
 |---|---|---|
@@ -42,15 +42,16 @@ ZCode 10 条、MiniMax 3 条、StepCode 1 条、PI 10 条会话被真实发现�
 别名环境变量，否则会把别人认成自己。环境变量 id 必须在本平台权威注册表里唯一命中，否则返回 `None`
 —— 宁可说"不知道"，也不猜。
 
-### 3. 一对一投递裁决（接线完成，真实会话投递待复测）
+### 3. 一对一投递裁决（真机验收 2026-12-24）
 
-没有直投门的工具一律诚实失败，绝不伪造 `sent`：
+没有直投门的工具一律诚实失败，绝不伪造 `sent`。冷唤醒 CLI 只有在**退出码 0 且 stderr 干净**时才算
+`sent`（WorkBuddy 打印 `No conversation found` / `Authentication required` 时仍以 0 退出，见第 10 节）：
 
 | 平台 | 普通 `send` | `--resume` |
 |---|---|---|
-| WorkBuddy | `failed(workbuddy_requires_resume)` | `node codebuddy-lite-wb.mjs -p --resume <id> --output-format json`，正文走 stdin |
-| DSH | `failed(dsh_requires_resume)` | `dsh --profile headless --session-id <id> --json -`，正文走 stdin，不默认绕过审批 |
-| ZCode | `failed(zcode_requires_resume)` | `zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>`；**只有 `--bypass-sandbox` 才传 `yolo`** |
+| WorkBuddy | `failed(workbuddy_requires_resume)` | `node codebuddy-lite-wb.mjs -p --resume <id> --output-format json`，正文走 stdin，带会话 cwd 与 `CODEBUDDY_CONFIG_DIR` |
+| DSH | `failed(dsh_requires_resume)` | `dsh --profile headless --session-id <id> --json -`，正文走 stdin，不默认绕过审批；agent preset 报错附 `hcb room send` 提示 |
+| ZCode | `failed(zcode_requires_resume)` | `zcode.cjs --prompt <正文> --resume <id> --mode guarded --json --cwd <cwd>`，注入 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` / `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`；**只有 `--bypass-sandbox` 才传 `yolo`** |
 | OpenCode | `failed(opencode_requires_resume)` | `opencode-cli run --session <id> --format json`，**绝不加 `--auto`**（`run` 会触发一轮模型执行） |
 | StepCode | 无 `HCB_STEPCODE_COOKIE` → `failed(stepcode_auth_required)`；401 → `failed(stepcode_auth_rejected)` | 无冷唤醒通道，`202 {"ok":true}` → `sent`（`channel=stepcode-http`） |
 | PI-Desktop | `failed(pi_pull_only)` | 同左（按设计无入站门） |
@@ -105,19 +106,20 @@ StepCode 的 Cookie **只认调用环境显式注入的 `HCB_STEPCODE_COOKIE`**�
 
 ### 6. 验证与门禁
 
-- `python -m unittest discover -s tests -v`：271 项全部通过（新增 `test_ten_harnesses.py` 26 项、
-  `test_ten_harnesses_send.py` 32 项、`test_room.py` 34 项，文档契约同步扩充）。
+- `python -m unittest discover -s tests -v`：296 项全部通过（2026-12-24 统计；`test_ten_harnesses.py` 26 项、
+  `test_ten_harnesses_send.py` 55 项、`test_room.py` 34 项，文档契约同步扩充）。
 - `python -m py_compile hcb.py native/*.py scripts/install-skills.py`：退出码 `0`。
 - `git diff --check 21c2697..HEAD`：无输出。
 - `hcb.py:__version__` 仍为 `0.1.1`；`v0.1.0` / `v0.1.1` 标签未移动；未执行 `git push`。
 
-### 7. 边界与未知（第十二轮结束时）
+### 7. 边界与未知（真机验收 2026-12-24 后更新）
 
-- ❌ **七款新工具的真实冷唤醒投递尚未在活会话上复测**：命令形态按各家文档接好，单测断言到 argv 级别，
-  但本轮没有向真实 WorkBuddy / DSH / ZCode / OpenCode 会话跑过一轮 `--resume`。
-- ❌ **StepCode 的 HTTP 投递本身只在本机 mock 上验证**（202 接受 / 401 拒绝），未对运行中的 StepCode 实测；
-  端口发现与 `/healthz` 探活已在真实进程上跑通（见第 8 节）。
-- ⚙️ **OpenCode 本机未安装**，发现与投递通路只有合成夹具验证。
+- ✅ **四款冷唤醒工具已在活会话上实测**（第 10 节）：ZCode `sent` 并收到模型回复；WorkBuddy 缺登录凭据、
+  DSH 桌面会话在 agent preset 下、OpenCode provider 报模型不可用 —— 三者均为带证据的诚实 `failed`。
+- ✅ **StepCode 真机**：动态端口发现（本次 6461，上次 2592）+ `/healthz` 探活通过；无效 Cookie 被 401 拒绝
+  （`stepcode_auth_rejected`）；202 接受路径仍只在本机 mock 验证（无有效 Cookie 可测）。
+- ✅ **OpenCode 已安装**：`hcb list` 能发现其真实会话；投递通路见上。
+- ⚠️ **WorkBuddy 冷唤醒需要用户先登录 lite CLI 或桌面端**（`Authentication required. Please use /login`）。
 - ⚠️ **房间总线是本地的**：成员只有在自己轮询时才看得到消息，没有服务器替谁保持在线。
 - ⚠️ **扇出到活着的桌面会话会真的注入消息**：房间广播前应确认成员列表，或先 `--no-push`。
 
@@ -159,6 +161,45 @@ DSH 的 `.cmd` 启动器还有一个坑：Windows 不能直接执行批处理。
 | pi | `~/.pi/agent/skills/hcb-communication/SKILL.md` |
 
 装完再跑 `--dry-run`：九个目标全部 `up-to-date`，`written=0 skipped=0`；未安装的工具不建任何目录。
+
+### 10. 真机十工具验收与冷唤醒修复（2026-12-24）
+
+**范围**：独立验收十款工具的真实发现与投递，并对四款冷唤醒工具跑真实 `--resume` ping；发现的真实 CLI
+缺陷按 TDD 开短期分支修复并 `--no-ff` 合并。
+
+| 项 | 结果 |
+|---|---|
+| `hcb list --json` | ✅ 退出码 0；十平台均有会话：agy 43、codex 17、claude 3、WorkBuddy 17、DSH 59、ZCode 244、MiniMax 3、OpenCode 1、StepCode 1、PI 21 |
+| 7 款新工具普通 `send`（不带 `--resume`） | ✅ 全部退出码 2，reason 依次为 `workbuddy_requires_resume` / `dsh_requires_resume` / `zcode_requires_resume` / `opencode_requires_resume` / `stepcode_auth_required` / `pi_pull_only` / `minimax_pull_only` |
+| StepCode 真机 | ✅ 动态端口发现（本次 6461，上次 2592）且 `/healthz` 通过；无效 Cookie → `failed(stepcode_auth_rejected, httpStatus=401)`，未读取任何凭据文件 |
+| ZCode `--resume` ping | ✅ `sent`（`zcode-resume`），stdout JSON 含 `"response": "HCB_PING_OK"` |
+| WorkBuddy `--resume` ping | 🟡 `failed(workbuddy_resume_cli_reported_error)`：CLI 已定位到会话，但 stderr 报 `Authentication required. Please use /login`（退出码 0），附登录提示 |
+| DSH `--resume` ping | 🟡 `failed(dsh_headless_cli_failed)`：桌面会话运行在 agent preset `standard` 下，one-shot headless runner 无法组合（`--help` 无对应选项），附 `hcb room send` 提示 |
+| OpenCode `--resume` ping | 🟡 `failed(opencode_run_cli_failed)`：`run` 已正确发起，provider 返回 `Model unavailable`；stdout 错误 JSON 保留为证据 |
+| 十成员 `hcb room` 集成（临时 `HCB_HOME`，全程 `--no-push`） | ✅ 创建 10 成员房间；广播 9 个投递全为 `stored_pull_only`；定向只命中目标；`inbox` 只读 2 条且 `lastAckSeq=0`，`--ack` 后重读为空；`--reply-to` 链 hop 2→3→4，第 5 跳 `hop_limit_exceeded`（退出码 2，不落盘）；`--idempotency-key` 重复提交同 `eventId` 且 `deduped=true`；临时目录已清理 |
+
+**发现并修复的真实缺陷**（分支 `fix/send-resume-with-platform`、`fix/cold-wake-real-cli`，均 `--no-ff` 合并）：
+
+1. `--resume` 与显式平台旗标互斥（argparse 分组错误）→ 移出互斥组，作为普通修饰符。
+2. `_run_cli` 只看退出码 → WorkBuddy 退出 0 却在 stderr 报错时被判 `sent`（假送达）。现在退出码 0 且
+   stderr 非空判 `failed(*_cli_reported_error)`；失败裁决同时保留 stdout 证据。
+3. ZCode：`-p` 有歧义（`--prompt` 需要参数）；脱离安装布局启动时找不到 provider 配置 → 改为
+   `--prompt <正文>` 并注入 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` / `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`。
+4. WorkBuddy：不带会话 cwd 与 `CODEBUDDY_CONFIG_DIR` 时 CLI 找不到会话 → 冷唤醒带上两者；鉴权错误附
+   sign-in 提示。
+5. DSH：agent preset 报错附 `hcb room send` 提示。
+
+**验证**：
+- `python -m unittest discover -s tests -p "test_ten_harnesses_send.py"`：55 项全部通过（新增
+  `ColdWakeRealityTests` 8 项，先红后绿）。
+- `python -m unittest discover -s tests`：296 项全部通过。
+- 修复后真机复跑：ZCode `sent` + `HCB_PING_OK`；WorkBuddy / DSH / OpenCode 均为带证据的诚实 `failed`。
+
+**边界与未知**：
+- WorkBuddy 冷唤醒需要用户先登录 lite CLI（`/login`）或桌面端；`hcb` 不读取桌面端凭据。
+- DSH 桌面会话的 agent preset 是上游 one-shot runner 的限制，需要改用 `hcb room send` 轮询。
+- OpenCode 的 `Model unavailable` 是 provider 侧限制。
+- StepCode 202 接受路径仍只在本机 mock 验证。
 
 ## 第十一轮（v0.1.1）：跨会话投递裁决加固、分页 Rollout 聚合与回邮信封（2026-12-18 ~ 2026-12-19）
 
