@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.1.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
+[![Version](https://img.shields.io/badge/version-v0.2.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -123,14 +123,12 @@ sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Current version
 
-**v0.1.1** — 2026-12-19 — [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
+**v0.2.0** — 2026-12-24 — [Release v0.2.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.0)
 
-Release acceptance on 2026-12-19: `python -m unittest discover -s tests -v` → 158 cases passed at
-the release tag; the current tree runs 296 cases (counted 2026-12-24 with the same command).
-`python hcb.py --version` → `hcb 0.1.1`; `git diff --check` is clean. The ten-harness support and
-the `hcb room` bus are unreleased work recorded in the `## Unreleased` section of
-[CHANGELOG.md](CHANGELOG.md). Full release history is in
-[CHANGELOG.md](CHANGELOG.md). No CI pipeline is configured.
+Release acceptance on 2026-12-24: `python -m unittest discover -s tests -v` → 297 cases passed;
+5,274 lines of standard-library Python across `hcb.py` and `native/*.py` (counted 2026-12-24 with
+`wc -l hcb.py native/*.py`); `python hcb.py --version` → `hcb 0.2.0`; `git diff --check` is clean.
+Full release history is in [CHANGELOG.md](CHANGELOG.md). No CI pipeline is configured.
 
 ## Requirements
 
@@ -185,7 +183,7 @@ Patchbay is source-installed, so upgrading is a Git operation. Pin the latest re
 
 ```bash
 git fetch --tags
-git checkout v0.1.1
+git checkout v0.2.0
 ```
 
 Or track `main` to pick up post-release commits:
@@ -452,7 +450,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 296 cases (counted 2026-12-24 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 297 cases (counted 2026-12-24 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -503,7 +501,7 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag (`git fetch --tags && git checkout v0.1.1`) and check the
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.2.0`) and check the
 changelog before upgrading; track `main` only if you want post-release commits. Roll back by
 checking out the previous tag (`git checkout v0.1.0`); there is no migration step or state to
 convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.

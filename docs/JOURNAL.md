@@ -102,11 +102,12 @@ StepCode 的 Cookie **只认调用环境显式注入的 `HCB_STEPCODE_COOKIE`**�
 （`~/.agents/skills`、`~/.workbuddy/skills`、`~/.workbuddy-ai/skills`、`~/.dsh/skills`、
 `~/.zcode/skills`、`~/.minimax/skills`、`~/.config/opencode/skills`、`~/.stepcode/agent/skills`、
 `~/.pi/agent/skills`）。父目录不存在即跳过（`state=skipped, reason=parent-missing`），**绝不在没装该
-工具的机器上建垃圾目录**。支持 `--dry-run` 与 `--json`。
+工具的机器上建垃圾目录**。支持 `--dry-run` 与 `--json`。v0.2.0 发布前增补 `~/.codex/skills` 与
+`~/.claude/skills` 两个目标（同样按守卫目录存在才写），Codex → Claude 通信开箱即用。
 
 ### 6. 验证与门禁
 
-- `python -m unittest discover -s tests -v`：296 项全部通过（2026-12-24 统计；`test_ten_harnesses.py` 26 项、
+- `python -m unittest discover -s tests -v`：297 项全部通过（2026-12-24 统计；`test_ten_harnesses.py` 26 项、
   `test_ten_harnesses_send.py` 55 项、`test_room.py` 34 项，文档契约同步扩充）。
 - `python -m py_compile hcb.py native/*.py scripts/install-skills.py`：退出码 `0`。
 - `git diff --check 21c2697..HEAD`：无输出。
@@ -192,7 +193,7 @@ DSH 的 `.cmd` 启动器还有一个坑：Windows 不能直接执行批处理。
 **验证**：
 - `python -m unittest discover -s tests -p "test_ten_harnesses_send.py"`：55 项全部通过（新增
   `ColdWakeRealityTests` 8 项，先红后绿）。
-- `python -m unittest discover -s tests`：296 项全部通过。
+- `python -m unittest discover -s tests`：297 项全部通过。
 - 修复后真机复跑：ZCode `sent` + `HCB_PING_OK`；WorkBuddy / DSH / OpenCode 均为带证据的诚实 `failed`。
 
 **边界与未知**：

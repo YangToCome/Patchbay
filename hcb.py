@@ -38,7 +38,7 @@ hcb.py -- HCB 通信入口：list / send / inbox / reply
 import argparse, glob, json, os, re, shutil, sqlite3, subprocess, sys
 
 # 运行时版本单一来源（§2.5：日常开发保持 -dev，仅发布聚合提交定版）
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")

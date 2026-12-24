@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.1.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
+[![Version](https://img.shields.io/badge/version-v0.2.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **把任意两个 AI 编码会话接起来。**
@@ -108,12 +108,11 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 
 ## 当前版本
 
-**v0.1.1** —— 2026-12-19 —— [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
+**v0.2.0** —— 2026-12-24 —— [Release v0.2.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.0)
 
-2026-12-19 发布验收：发布标签上 `python -m unittest discover -s tests -v` 158 项全部通过；当前工作树
-以同一命令运行 296 项（2026-12-24 统计）。`python hcb.py --version` 输出 `hcb 0.1.1`；
-`git diff --check` 无输出。十工具接入与 `hcb room` 总线属于未发布内容，记录在
-[CHANGELOG.md](CHANGELOG.md) 顶部的 `## Unreleased` 段。完整版本历史见
+2026-12-24 发布验收：`python -m unittest discover -s tests -v` 297 项全部通过；`hcb.py` 与
+`native/*.py` 合计 5,274 行标准库 Python（2026-12-24 以 `wc -l hcb.py native/*.py` 统计）；
+`python hcb.py --version` 输出 `hcb 0.2.0`；`git diff --check` 无输出。完整版本历史见
 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
@@ -168,7 +167,7 @@ Patchbay 是源码安装，升级就是一次 Git 操作。固定到最新已发
 
 ```bash
 git fetch --tags
-git checkout v0.1.1
+git checkout v0.2.0
 ```
 
 或者跟踪 `main` 获取发布后的提交：
@@ -420,7 +419,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **单测规模**：296 项（2026-12-24 以 `python -m unittest discover -s tests -v` 统计）。
+- **单测规模**：297 项（2026-12-24 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -469,7 +468,7 @@ git diff --check
 
 Patchbay 遵循 [Semantic Versioning](https://semver.org/)。运行时版本单一来源是 `hcb.py:__version__`；
 `hcb --version` 输出该值，版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目处于 `0.x` 阶段：私有
-harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.1.1`）并
+harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.2.0`）并
 查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.1.0`）；
 没有迁移步骤或需要转换的状态。同一 minor 系列内 `hcb list --json` 只增字段、不删除既有键。
 `1.0` 之前不承诺支持周期；修复只落在最新发布版本上。

@@ -4,11 +4,12 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased
+## v0.2.0 — 2026-12-24
 
-Ten-harness coverage and the `hcb room` multi-agent bus. The runtime version
-stays `0.1.1` until the next release tag is cut; everything below is
-development work on `main`.
+Ten-harness coverage (WorkBuddy, DSH, ZCode, OpenCode, StepCode, PI-Desktop
+and MiniMax join Antigravity, Codex and Claude Desktop), the `hcb room`
+multi-agent bus, registry-based cold-wake discovery, one-command skill sync
+and the live-session audit fixes from 2026-12-24.
 
 ### Added
 
