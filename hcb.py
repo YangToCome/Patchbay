@@ -1498,8 +1498,11 @@ def build_parser():
     g.add_argument("--minimax", "--minmax", "--minmaxcode", metavar="SESSION_ID",
                    dest="minimax", action=_ExplicitTarget,
                    help="显式指向 MiniMax 会话（仅房间总线可达）")
-    g.add_argument("--resume", action="store_true",
-                   help="对 target 显式执行 codex resume 或 Claude 唤醒")
+    # --resume 是修饰符而非互斥目标：必须能与任意平台旗标组合
+    # （文档写法 `hcb send --zcode <id> "..." --resume`）
+    p_send.add_argument("--resume", action="store_true",
+                        help="对 target 显式执行冷唤醒（codex / claude / "
+                             "七款外部 harness）")
     p_send.add_argument("--title", default="ACC peer message")
     p_send.add_argument("--codex-model", default=None)
     p_send.add_argument("--bypass-sandbox", action="store_true")

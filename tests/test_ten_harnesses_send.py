@@ -494,6 +494,14 @@ class CliFlagTests(_TempCase):
     def parser(self):
         return self.hcb.build_parser()
 
+    def _capture(self, args):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = self.hcb.do_send(args)
+        return code, buf.getvalue()
+
     def test_platform_flags_parse(self):
         parser = self.parser()
         for flag, dest in (("--workbuddy", "workbuddy"),
@@ -541,7 +549,7 @@ class CliFlagTests(_TempCase):
             return {"status": "sent", "channel": "opencode-run",
                     "detail": {"delivery": "cli-resume"}}
 
-        with mock.patch.object(self.hcb, "_send_harness",
+        with mock.patch.object(self.harnesses, "send_extra_harness",
                                side_effect=fake_send):
             code, out = self._capture(args)
         payload = json.loads(out)
