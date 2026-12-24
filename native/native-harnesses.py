@@ -1060,13 +1060,27 @@ def _batch_command(script, args):
     return [script] + list(args)
 
 
-def _run_cli(cmd, body, timeout, channel):
-    """跑一次冷唤醒 CLI：正文走 stdin，退出码 0 才算 sent。"""
+def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
+    """跑一次冷唤醒 CLI：退出码 0 且 stderr 无报错才算 sent。
+
+    body 为 None 时表示正文已放进 argv（如 ZCode 的 --prompt），不再写 stdin。
+    env 与 os.environ 合并后传给子进程；cwd 为空时沿用当前目录。
+    """
     reason = channel.replace("-", "_")
+    kwargs = {"capture_output": True, "timeout": timeout,
+              "creationflags": CREATE_NO_WINDOW}
+    if body is None:
+        kwargs["stdin"] = subprocess.DEVNULL
+    else:
+        kwargs["input"] = (body or "").encode("utf-8")
+    if env is not None:
+        merged = dict(os.environ)
+        merged.update(env)
+        kwargs["env"] = merged
+    if cwd:
+        kwargs["cwd"] = cwd
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout,
-                              input=(body or "").encode("utf-8"),
-                              creationflags=CREATE_NO_WINDOW)
+        proc = subprocess.run(cmd, **kwargs)
     except subprocess.TimeoutExpired:
         return _verdict("unknown", channel,
                         reason="%s_timeout" % reason,
@@ -1075,13 +1089,61 @@ def _run_cli(cmd, body, timeout, channel):
         return _verdict("failed", channel,
                         reason="%s_spawn_failed" % reason,
                         error=str(exc))
+    stderr = _excerpt(proc.stderr)
+    stdout = _excerpt(proc.stdout)
     if proc.returncode == 0:
+        # 实测：WorkBuddy 找不到会话/未登录时仍以 0 退出，只在 stderr 报错
+        if stderr:
+            detail = {"exitCode": 0, "stderr": stderr, "stdout": stdout}
+            if "authentication required" in stderr.lower():
+                detail["hint"] = ("the CLI has no signed-in credentials; "
+                                  "sign in (e.g. /login) and retry")
+            return _verdict("failed", channel,
+                            reason="%s_cli_reported_error" % reason,
+                            **detail)
         return _verdict("sent", channel, delivery="cli-resume", exitCode=0,
-                        evidence=_excerpt(proc.stdout))
+                        evidence=stdout)
     return _verdict("failed", channel,
                     reason="%s_cli_failed" % reason,
                     exitCode=proc.returncode,
-                    stderr=_excerpt(proc.stderr))
+                    stderr=stderr, stdout=stdout)
+
+
+def _workbuddy_config_dir(sid):
+    """含 projects/**/<sid>.jsonl 的 WorkBuddy 数据根目录（CLI 只认它）。"""
+    for base in WORKBUDDY_DIRS:
+        projects = os.path.join(base, "projects")
+        if not os.path.isdir(projects):
+            continue
+        for _root, _dirs, files in os.walk(projects):
+            if "%s.jsonl" % sid in files:
+                return base
+    for base in WORKBUDDY_DIRS:
+        if os.path.isdir(base):
+            return base
+    return None
+
+
+def _zcode_provider_env():
+    """ZCode 内置/个人 provider 配置的环境变量（脱离安装布局启动时必需）。"""
+    env = {}
+    personal = os.path.join(ZCODE_HOME, "v2", "provider_config.json")
+    if os.path.isfile(personal):
+        env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = personal
+    runtime = os.path.join(ZCODE_HOME, "v2", "runtime", "provider")
+    found = []
+    if os.path.isdir(runtime):
+        pattern = os.path.join(runtime, "*", "*", "endpoint-*",
+                               "zcode-builtin.json")
+        for path in glob.glob(pattern):
+            try:
+                found.append((os.path.getmtime(path), path))
+            except OSError:
+                continue
+    if found:
+        found.sort()
+        env["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"] = found[-1][1]
+    return env
 
 
 def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
@@ -1099,7 +1161,10 @@ def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
                         hint="workbuddy cold wake needs node and "
                              "codebuddy-lite-wb.mjs")
     cmd = [node, script, "-p", "--resume", sid, "--output-format", "json"]
-    return _run_cli(cmd, body, timeout, channel)
+    workdir = cwd or (find_session("workbuddy", sid) or {}).get("cwd")
+    config_dir = _workbuddy_config_dir(sid)
+    env = {"CODEBUDDY_CONFIG_DIR": config_dir} if config_dir else None
+    return _run_cli(cmd, body, timeout, channel, env=env, cwd=workdir)
 
 
 def send_dsh(sid, body, resume=False, bypass_sandbox=False,
@@ -1117,7 +1182,14 @@ def send_dsh(sid, body, resume=False, bypass_sandbox=False,
         session_id = "session-%s" % session_id
     args = ["--profile", "headless", "--session-id", session_id, "--json", "-"]
     cmd = _batch_command(launcher, args)
-    return _run_cli(cmd, body, timeout, channel)
+    verdict = _run_cli(cmd, body, timeout, channel)
+    detail = verdict.get("detail") or {}
+    if verdict.get("status") == "failed" and \
+            "agent preset" in (detail.get("stderr") or "").lower():
+        detail["hint"] = ("desktop sessions run under an agent preset the "
+                          "one-shot headless runner cannot compose; use "
+                          "hcb room send to reach this session")
+    return verdict
 
 
 def send_zcode(sid, body, resume=False, bypass_sandbox=False,
@@ -1133,11 +1205,14 @@ def send_zcode(sid, body, resume=False, bypass_sandbox=False,
                         runner=script, node=node,
                         hint="zcode cold wake needs node and zcode.cjs")
     mode = "yolo" if bypass_sandbox else "guarded"
-    cmd = [node, script, "-p", "--resume", sid, "--mode", mode, "--json"]
+    # 实测：-p 在 zcode.cjs 里是 --prompt 的歧义缩写，必须用 --prompt <正文>
+    cmd = [node, script, "--prompt", body or "", "--resume", sid,
+           "--mode", mode, "--json"]
     workdir = cwd or (find_session("zcode", sid) or {}).get("cwd")
     if workdir:
         cmd += ["--cwd", workdir]
-    return _run_cli(cmd, body, timeout, channel)
+    return _run_cli(cmd, None, timeout, channel,
+                    env=_zcode_provider_env(), cwd=workdir)
 
 
 def send_opencode(sid, body, resume=False, bypass_sandbox=False,

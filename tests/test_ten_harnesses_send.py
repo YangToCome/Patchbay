@@ -268,6 +268,145 @@ class ColdWakeCommandTests(_TempCase):
         self.assertEqual(calls[0]["kwargs"]["input"], b"hello")
 
 
+class ColdWakeRealityTests(_TempCase):
+    """Real CLI probes (2026-12-24) turned into regression tests.
+
+    - exit 0 with an error on stderr is NOT sent (WorkBuddy printed
+      ``No conversation found`` / ``Authentication required`` and exited 0)
+    - failed verdicts keep stdout evidence (OpenCode puts its model error
+      JSON on stdout)
+    - ZCode takes the prompt as ``--prompt <text>`` (``-p`` is ambiguous)
+      and needs the provider config env vars when launched outside its
+      bundled layout
+    - WorkBuddy needs the session cwd plus ``CODEBUDDY_CONFIG_DIR``
+    - DSH desktop sessions under an agent preset get a room hint
+    """
+
+    def test_cli_exit_zero_with_stderr_error_is_failed(self):
+        calls, runner = self.fake_run(
+            returncode=0, stdout=b'{"ok": true}',
+            stderr=b"No conversation found with session ID: wb-1")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses._run_cli(["node", "runner.mjs"], "hello", 10,
+                                        "workbuddy-resume")
+        self.assertEqual(v["status"], "failed")
+        self.assertEqual(v["detail"]["reason"],
+                         "workbuddy_resume_cli_reported_error")
+        self.assertEqual(v["detail"]["exitCode"], 0)
+        self.assertIn("No conversation found", v["detail"]["stderr"])
+        self.assertIn('"ok": true', v["detail"]["stdout"])
+
+    def test_auth_required_on_stderr_gets_sign_in_hint(self):
+        calls, runner = self.fake_run(
+            returncode=0, stdout=b"",
+            stderr=b"Authentication required. Please use /login command to "
+                   b"sign in to your account")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses._run_cli(["node", "runner.mjs"], "hello", 10,
+                                        "workbuddy-resume")
+        self.assertEqual(v["status"], "failed")
+        self.assertIn("/login", v["detail"]["hint"])
+
+    def test_cli_failed_keeps_stdout_evidence(self):
+        calls, runner = self.fake_run(
+            returncode=1,
+            stdout=b'{"type":"error","error":{"message":"Model unavailable"}}',
+            stderr=b"")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses._run_cli(["opencode-cli", "run"], "hello", 10,
+                                        "opencode-run")
+        self.assertEqual(v["status"], "failed")
+        self.assertEqual(v["detail"]["reason"], "opencode_run_cli_failed")
+        self.assertIn("Model unavailable", v["detail"]["stdout"])
+
+    def test_zcode_resume_passes_prompt_as_argument(self):
+        script = os.path.join(self.root, "zcode", "bin", "zcode.cjs")
+        support.write(script, "// zcode\n")
+        calls, runner = self.fake_run(stdout=b'{"response": "HCB_PING_OK"}')
+        self.patch(self.harnesses, "_find_zcode_cli", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness("zcode", "sess_1",
+                                                  "Reply with ONLY: HCB_PING_OK",
+                                                  resume=True)
+        self.assertEqual(v["status"], "sent")
+        cmd = calls[0]["cmd"]
+        self.assertNotIn("-p", cmd)
+        self.assertEqual(cmd[cmd.index("--prompt") + 1],
+                         "Reply with ONLY: HCB_PING_OK")
+        self.assertEqual(cmd[cmd.index("--resume") + 1], "sess_1")
+        self.assertNotIn("input", calls[0]["kwargs"])
+
+    def test_zcode_resume_sets_provider_env(self):
+        script = os.path.join(self.root, "zcode", "bin", "zcode.cjs")
+        support.write(script, "// zcode\n")
+        builtin = os.path.join(self.root, "zcode", "v2", "runtime", "provider",
+                               "windows-x86_64", "4.2.1", "endpoint-x",
+                               "zcode-builtin.json")
+        personal = os.path.join(self.root, "zcode", "v2",
+                                "provider_config.json")
+        support.write(builtin, "{}\n")
+        support.write(personal, "{}\n")
+        calls, runner = self.fake_run(stdout=b"{}")
+        self.patch(self.harnesses, "_find_zcode_cli", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            self.harnesses.send_extra_harness("zcode", "sess_1", "hello",
+                                              resume=True)
+        env = calls[0]["kwargs"]["env"]
+        self.assertEqual(env["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"], builtin)
+        self.assertEqual(env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"], personal)
+
+    def test_zcode_without_provider_config_leaves_env_unset(self):
+        script = os.path.join(self.root, "zcode", "bin", "zcode.cjs")
+        support.write(script, "// zcode\n")
+        calls, runner = self.fake_run(stdout=b"{}")
+        self.patch(self.harnesses, "_find_zcode_cli", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            self.harnesses.send_extra_harness("zcode", "sess_1", "hello",
+                                              resume=True)
+        env = calls[0]["kwargs"]["env"]
+        self.assertNotIn("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", env)
+        self.assertNotIn("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE", env)
+
+    def test_workbuddy_resume_uses_session_cwd_and_config_dir(self):
+        empty = os.path.join(self.root, "wb-empty")
+        data = os.path.join(self.root, "wb-data")
+        os.makedirs(empty, exist_ok=True)
+        support.write(os.path.join(data, "projects", "p", "wb-1.jsonl"),
+                      "{}\n")
+        self.patch(self.harnesses, "WORKBUDDY_DIRS", (empty, data))
+        self.patch(self.harnesses, "find_session",
+                   lambda platform, sid: {"cwd": "C:/w"})
+        script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
+        support.write(script, "// runner\n")
+        calls, runner = self.fake_run(stdout=b'{"ok": true}')
+        self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness("workbuddy", "wb-1",
+                                                  "hello", resume=True)
+        self.assertEqual(v["status"], "sent")
+        self.assertEqual(calls[0]["kwargs"]["cwd"], "C:/w")
+        self.assertEqual(calls[0]["kwargs"]["env"]["CODEBUDDY_CONFIG_DIR"],
+                         data)
+
+    def test_dsh_agent_preset_error_gets_room_hint(self):
+        calls, runner = self.fake_run(
+            returncode=1,
+            stderr=b'dsh: session "session-x" runs under agent preset '
+                   b'"standard", which the one-shot runner does not compose')
+        self.patch(self.harnesses, "_find_dsh_launcher",
+                   lambda: "C:/apps/dsh.cmd")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness("dsh", UUID_A, "hello",
+                                                  resume=True)
+        self.assertEqual(v["status"], "failed")
+        self.assertEqual(v["detail"]["reason"], "dsh_headless_cli_failed")
+        self.assertIn("hcb room", v["detail"]["hint"])
+
+
 class StepCodeHttpTests(_TempCase):
     def _server(self, status=202):
         server = ThreadingHTTPServer(("127.0.0.1", 0), _StepCodeHandler)
