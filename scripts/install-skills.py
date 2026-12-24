@@ -27,6 +27,8 @@ DEFAULT_SOURCE = os.path.join(REPO_ROOT, "skill", "SKILL.md")
 # 守卫目录不存在 = 该工具没装 -> 跳过，不建目录
 TARGETS = (
     ("agents", (".agents", "skills"), (".agents",)),
+    ("codex", (".codex", "skills"), (".codex",)),
+    ("claude", (".claude", "skills"), (".claude",)),
     ("workbuddy", (".workbuddy", "skills"), (".workbuddy",)),
     ("workbuddy-ai", (".workbuddy-ai", "skills"), (".workbuddy-ai",)),
     ("dsh", (".dsh", "skills"), (".dsh",)),

@@ -243,13 +243,19 @@ class ReadmeRoomBusTests(unittest.TestCase):
             self.assertIn(token, zh, "README.zh-CN.md missing room %s" % token)
 
     def test_current_version_stays_the_released_tag(self):
+        hcb = support.load("hcb")
+        tag = "v%s" % hcb.__version__
         for rel in ("README.md", "README.zh-CN.md"):
             text = read(rel)
-            self.assertIn("v0.1.1", text, rel)
+            self.assertIn(tag, text, rel)
 
-    def test_changelog_records_the_unreleased_capabilities(self):
+    def test_changelog_records_the_current_release_capabilities(self):
+        hcb = support.load("hcb")
         text = read("CHANGELOG.md")
-        self.assertIn("## Unreleased", text)
+        release_heading = "## v%s" % hcb.__version__
+        self.assertTrue("## Unreleased" in text or release_heading in text,
+                        "CHANGELOG.md has neither ## Unreleased nor %s"
+                        % release_heading)
         for token in ("hcb room", "WorkBuddy", "OpenCode", "StepCode",
                       "PI-Desktop", "MiniMax"):
             self.assertIn(token, text, "CHANGELOG.md missing %s" % token)
@@ -284,6 +290,21 @@ class InstallSkillsTests(unittest.TestCase):
             # dry-run 绝不落盘
             self.assertFalse(os.path.exists(
                 os.path.join(home, ".workbuddy", "skills")))
+
+    def test_codex_and_claude_targets_follow_the_guard_rule(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".codex"))
+            payload = self._run(home, "--dry-run")
+            targets = {t["tool"]: t for t in payload["targets"]}
+            self.assertEqual(targets["codex"]["state"], "would-write")
+            self.assertEqual(targets["claude"]["state"], "skipped")
+            self.assertEqual(targets["claude"]["reason"], "parent-missing")
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".claude"))
+            self._run(home)
+            self.assertTrue(os.path.isfile(os.path.join(
+                home, ".claude", "skills", "hcb-communication", "SKILL.md")))
+            self.assertFalse(os.path.exists(os.path.join(home, ".codex")))
 
     def test_install_writes_identical_content(self):
         with tempfile.TemporaryDirectory() as home:

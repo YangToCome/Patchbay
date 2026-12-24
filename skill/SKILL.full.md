@@ -200,7 +200,7 @@ python hcb.py room history demo --limit 20          # 回看历史
   `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --reply-to evt_xxxx \"...\""]`，
   按它回即可保持链路。
 
-## 5. 各 Harness 已知原生限制（2026-12-21 复核）
+## 5. 各 Harness 已知原生限制（2026-12-24 复核）
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
@@ -209,12 +209,15 @@ python hcb.py room history demo --limit 20          # 回看历史
 3. **Antigravity 非项目（文件夹类）会话**走公开 API 端点，网络代理断开或地区受限时整批 turn 失败（400 User location is not supported）。项目会话走专用端点相对稳定。
 4. **Antigravity 桌面会话不加载 ACC MCP**：它收消息不需要 MCP（ACC hook 自动注入下一轮）；
    让它回信用上文第 3 节的标准话术即可。
-5. **ZCode**：控制面可用，turn 执行曾受账号余额影响；**DSH**：配置就绪，会话级收发未验证。
+5. **ZCode**：冷唤醒（`--resume`）已在真机活会话上端到端通过（`--prompt <正文> --mode guarded`，
+   返回 `sent` 与模型回复）；**DSH**：桌面会话运行在 `standard` agent preset 下，单次 headless
+   runner 无法组合该 preset（`failed(dsh_headless_cli_failed)`），需要互聊时走 `hcb room`。
    两者在 Patchbay 侧都只提供冷唤醒（`--resume`）。
 6. **Claude 权限门**：目标处于 `bypassPermissions`（或 settings 显式 `crossSessionInbound=hold`）时，外部管道发送方无法声明权限类（`no-mode-asserted`），消息会被暂挂等待目标用户在 Claude Desktop 批准；此时返回 `unknown` + `detail.delivery="held_for_approval"`，**不要重发**。`crossSessionInbound=refuse` 会直接 `failed(cross_session_refused)`。
 7. **Claude 未挂载会话**：Claude Desktop 空闲后会卸载后台标签页 worker（注册表消失、管道关闭、转录仍在）。普通 `hcb send` 返回 `failed(claude_session_unloaded)`，用 `--resume`（或 `--claude-resume`）走 `claude -p --resume <sessionId>` 显式唤醒。
 8. **WorkBuddy / DSH / ZCode / OpenCode 只有冷唤醒通道**：普通 `send` 一律 `failed(*_requires_resume)`，
-   不会替你把对方叫醒。
+   不会替你把对方叫醒。WorkBuddy 冷唤醒需要 lite CLI 已登录（未登录时 CLI 退出码仍为 0，`hcb` 如实判
+   `failed(workbuddy_resume_cli_reported_error)`）；OpenCode 的模型可用性取决于 provider 配置。
 9. **PI-Desktop 与 MiniMax 没有任何入站门**：普通 `send` 与 `--resume` 都是 `failed(pi_pull_only)` /
    `failed(minimax_pull_only)`，只能靠房间总线（`hcb room send` + `hcb room inbox --wait`）互聊。
 10. **StepCode 需要显式凭据**：只认调用环境里的 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`）；
