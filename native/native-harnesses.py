@@ -1094,9 +1094,13 @@ def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
     if proc.returncode == 0:
         # 实测：WorkBuddy 找不到会话/未登录时仍以 0 退出，只在 stderr 报错
         if stderr:
+            detail = {"exitCode": 0, "stderr": stderr, "stdout": stdout}
+            if "authentication required" in stderr.lower():
+                detail["hint"] = ("the CLI has no signed-in credentials; "
+                                  "sign in (e.g. /login) and retry")
             return _verdict("failed", channel,
                             reason="%s_cli_reported_error" % reason,
-                            exitCode=0, stderr=stderr, stdout=stdout)
+                            **detail)
         return _verdict("sent", channel, delivery="cli-resume", exitCode=0,
                         evidence=stdout)
     return _verdict("failed", channel,

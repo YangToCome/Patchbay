@@ -296,6 +296,17 @@ class ColdWakeRealityTests(_TempCase):
         self.assertIn("No conversation found", v["detail"]["stderr"])
         self.assertIn('"ok": true', v["detail"]["stdout"])
 
+    def test_auth_required_on_stderr_gets_sign_in_hint(self):
+        calls, runner = self.fake_run(
+            returncode=0, stdout=b"",
+            stderr=b"Authentication required. Please use /login command to "
+                   b"sign in to your account")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses._run_cli(["node", "runner.mjs"], "hello", 10,
+                                        "workbuddy-resume")
+        self.assertEqual(v["status"], "failed")
+        self.assertIn("/login", v["detail"]["hint"])
+
     def test_cli_failed_keeps_stdout_evidence(self):
         calls, runner = self.fake_run(
             returncode=1,
