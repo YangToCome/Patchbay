@@ -97,6 +97,9 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Honest one-to-one routing for the rest**: WorkBuddy, DSH, ZCode and OpenCode wake a cold session
   only when you ask for `--resume`; StepCode needs an explicit cookie; PI-Desktop and MiniMax have
   no inbound door and report `pi_pull_only` / `minimax_pull_only` instead of faking a delivery.
+  A cold-wake CLI counts as `sent` only when it exits `0` with a clean stderr — WorkBuddy exits `0`
+  even when it prints `No conversation found` or `Authentication required`, and that is reported as
+  `failed` (`*_cli_reported_error`) with the stderr and stdout evidence kept.
 - **ACC inbox and reply**: attaches with the local ACC CLI, resolves workspaces from session records
   and the event log, and never guesses an identity.
 - **Identity resolution without guessing**: exact ids or unique prefixes of at least six characters
@@ -115,15 +118,15 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. 4,988 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
-  2026-12-21 with `wc -l hcb.py native/*.py`).
+  packages. 5,274 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
+  2026-12-24 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
 **v0.1.1** — 2026-12-19 — [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 
 Release acceptance on 2026-12-19: `python -m unittest discover -s tests -v` → 158 cases passed at
-the release tag; the current tree runs 271 cases (counted 2026-12-21 with the same command).
+the release tag; the current tree runs 296 cases (counted 2026-12-24 with the same command).
 `python hcb.py --version` → `hcb 0.1.1`; `git diff --check` is clean. The ten-harness support and
 the `hcb room` bus are unreleased work recorded in the `## Unreleased` section of
 [CHANGELOG.md](CHANGELOG.md). Full release history is in
@@ -335,7 +338,7 @@ verdict, and the room bus.
 3. **`unknown` never retries.** An ambiguous result stays ambiguous. Silent re-send of a message into
    someone's context is worse than a failed command.
 4. **Five verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
-   packages. 4,988 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
+   packages. 5,274 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
    the thing that runs.
 5. **Read the stores, never the secrets.** Discovery opens every SQLite file in `mode=ro` and closes
    the connection in a `finally`; OpenCode is queried through its CLI instead of its database; no
@@ -449,7 +452,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 271 cases (counted 2026-12-21 with `python -m unittest discover -s tests -v`).
+- **Test suite**: 296 cases (counted 2026-12-24 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -486,11 +489,11 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 | **Codex Desktop / CLI** | Discover threads and deliver a message or run one explicit turn | `app-server` WebSocket daemon on `ws://127.0.0.1:4599` (`codex-daemon`); explicit `--resume` through `codex exec resume` (`codex-exec-resume`) | Native harness, desktop + CLI | ✅ Delivery to threads closed in the desktop app; ❌ delivery to a thread open in the desktop app (`thread-store conflict`, writer lock held by the app) | Daemon running for plain `send`; `codex` CLI and rollout files present for `--resume` |
 | **Claude Desktop (Code tab)** | Discover Code-tab sessions, deliver over the per-session pipe, or wake an unloaded session | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*` (`claude-pipe`); explicit `--resume` through `claude -p --resume` | Native desktop harness | ✅ End-to-end verified by the peer's reply; permission-aware verdicts; unloaded tabs fail with `claude_session_unloaded` until `--resume` | Code-tab session open with its pipe for direct send; `crossSessionInbound` not `refuse`; `bypassPermissions` / `hold` returns `unknown` with `detail.delivery = "held_for_approval"` pending user approval |
 | **ACC bus** | Read an inbox without waking a peer and reply to recorded messages | Shared file-backed ACC store through the local `acc` CLI | Cross-harness message bus | ✅ Inbox and reply verified | `acc` on `PATH`; this host attached as a participant (workspace resolved from local session records and events) |
-| **WorkBuddy** | Discover sessions from `workbuddy.db`; cold-wake one on request | `node <install>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id>` (only with `--resume`) | External harness | ✅ Discovery verified; ⚪ delivery wired from the documented CLI shape, real-session delivery not re-measured yet | `workbuddy.db` for discovery; the install directory comes from the Windows uninstall registry (`DisplayName` → `InstallLocation`) |
-| **DSH** | Discover sessions from `session_projcache.json` and the session directories; cold-wake one on request | `<install>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -` (only with `--resume`, body over stdin) | External harness | ✅ Discovery verified; ✅ launcher resolved and `--help` executed on a real install; ⚪ delivery not re-measured on a live session | `~/.dsh/sessions/` for discovery; `dsh.cmd` resolved from the uninstall registry |
-| **ZCode** | Discover sessions from `db.sqlite` plus `tasks-index.sqlite`; cold-wake one on request | `<install>/resources/glm/zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>` (only with `--resume`) | External harness | ✅ Discovery verified; ⚪ delivery wired from the documented CLI shape, real-session delivery not re-measured yet | `~/.zcode/cli/db/db.sqlite` for discovery; `zcode.cjs` resolved from the uninstall registry |
-| **OpenCode** | Discover sessions through the CLI API; run one turn on request | `opencode-cli run --session <id> --format json` (only with `--resume`, never with `--auto`) | External harness | ✅ Discovery verified through `opencode-cli api session.list`; ✅ `run --help` verified on the real CLI (the prompt may also arrive on stdin); ⚪ delivery not re-measured on a live session | `opencode-cli` resolved from the uninstall registry; the local database is never opened |
-| **StepCode** | Discover sessions from the index database; deliver over the local HTTP API | `POST /api/v1/sessions/<id>/messages` (`stepcode-http`), only with an explicitly supplied cookie | External harness | ✅ Discovery verified; ✅ the running port is discovered from the live process (2592 on the reference machine) and `/healthz` is probed; ⚪ the HTTP path itself is verified against a local mock | `~/.stepcode/agent/index/session-search.v1.db` for discovery; `HCB_STEPCODE_COOKIE` (and optionally `HCB_STEPCODE_URL`) for delivery |
+| **WorkBuddy** | Discover sessions from `workbuddy.db`; cold-wake one on request | `node <install>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id> --output-format json` (only with `--resume`; body over stdin, session cwd and `CODEBUDDY_CONFIG_DIR` set) | External harness | ✅ Discovery verified; 🟡 cold-wake measured on a live session (2026-12-24): the CLI finds the conversation, then reports `Authentication required. Please use /login` — `hcb` returns `failed` (`workbuddy_resume_cli_reported_error`) with a sign-in hint | `workbuddy.db` for discovery; the install directory comes from the Windows uninstall registry (`DisplayName` → `InstallLocation`); a signed-in lite CLI |
+| **DSH** | Discover sessions from `session_projcache.json` and the session directories; cold-wake one on request | `<install>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -` (only with `--resume`, body over stdin) | External harness | ✅ Discovery verified; ✅ launcher resolved and `--help` executed on a real install; 🟡 cold-wake measured on a live session (2026-12-24): desktop sessions run under an agent preset the one-shot headless runner cannot compose — `hcb` returns `failed` (`dsh_headless_cli_failed`) with a `hcb room send` hint | `~/.dsh/sessions/` for discovery; `dsh.cmd` resolved from the uninstall registry |
+| **ZCode** | Discover sessions from `db.sqlite` plus `tasks-index.sqlite`; cold-wake one on request | `<install>/resources/glm/zcode.cjs --prompt <text> --resume <id> --mode guarded --json --cwd <cwd>` (only with `--resume`; provider config env vars injected) | External harness | ✅ Discovery verified; ✅ cold-wake end-to-end verified on a live session (2026-12-24): `sent`, stdout JSON carries the model's `HCB_PING_OK` reply | `~/.zcode/cli/db/db.sqlite` for discovery; `zcode.cjs` resolved from the uninstall registry |
+| **OpenCode** | Discover sessions through the CLI API; run one turn on request | `opencode-cli run --session <id> --format json` (only with `--resume`, never with `--auto`) | External harness | ✅ Discovery verified through `opencode-cli api session.list` (installed on the reference machine); ✅ `run --help` verified on the real CLI; 🟡 cold-wake measured on a live session (2026-12-24): `run` was invoked, the provider answered `Model unavailable` — `hcb` returns `failed` (`opencode_run_cli_failed`) with the stdout error JSON as evidence | `opencode-cli` resolved from the uninstall registry; the local database is never opened |
+| **StepCode** | Discover sessions from the index database; deliver over the local HTTP API | `POST /api/v1/sessions/<id>/messages` (`stepcode-http`), only with an explicitly supplied cookie | External harness | ✅ Discovery verified; ✅ the running port is discovered from the live process (2592 on the reference machine, re-discovered as 6461 on 2026-12-24) and `/healthz` is probed; ✅ a real `send` with an invalid cookie was rejected with 401 (`stepcode_auth_rejected`); ⚪ the 202-accepted path is verified against a local mock | `~/.stepcode/agent/index/session-search.v1.db` for discovery; `HCB_STEPCODE_COOKIE` (and optionally `HCB_STEPCODE_URL`) for delivery |
 | **PI-Desktop** | Discover sessions from `pi.sqlite`; receive room messages by polling | Room bus only (`pi_pull_only`) | External desktop harness | ✅ Discovery verified; ⚪ inbound delivery impossible by design — use `hcb room inbox --wait` | `~/.pi-desktop/pi.sqlite` for discovery |
 | **MiniMax** | Discover sessions from `runtime-state.sqlite`; receive room messages by polling | Room bus only (`minimax_pull_only`) | External desktop harness | ✅ Discovery verified; ⚪ inbound delivery impossible by design — use `hcb room inbox --wait` | `~/.minimax/v2/sqlite/runtime-state.sqlite` for discovery |
 | **`hcb room` bus** | 1:N broadcasts and N:N exchanges between any of the ten platforms | Local append-only event log with per-member cursors (`~/.hcb/rooms/<room>/`) | Cross-harness message bus | ✅ Storage, fan-out, hop budget and cursors verified by tests | `HCB_HOME` for isolation; no daemon, no network |

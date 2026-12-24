@@ -88,7 +88,9 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   Claude Desktop Code 命名管道（含显式 `--resume` 唤醒已卸载会话）。
 - **其余工具给出诚实的 1:1 裁决**：WorkBuddy、DSH、ZCode、OpenCode 只在你显式 `--resume` 时才冷唤醒；
   StepCode 需要显式 Cookie；PI-Desktop 与 MiniMax 没有入站门，返回 `pi_pull_only` /
-  `minimax_pull_only`，绝不假装送达。
+  `minimax_pull_only`，绝不假装送达。冷唤醒 CLI 只有在退出码为 `0` 且 stderr 干净时才算 `sent` ——
+  WorkBuddy 打印 `No conversation found` 或 `Authentication required` 时仍以 `0` 退出，`hcb` 如实返回
+  `failed`（`*_cli_reported_error`）并保留 stderr / stdout 证据。
 - **ACC 收件箱与回复**：通过本机 ACC CLI attach，依据会话记录与事件日志解析工作区，不猜身份。
 - **不猜身份的目标解析**：在十款工具的权威数据源之间，仅接受完整 ID 或至少 6 位的唯一前缀；
   同名、歧义前缀与跨平台碰撞一律返回 `failed` 并列出候选。
@@ -102,14 +104,14 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 合计 4,988 行标准库 Python（2026-12-21 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 合计 5,274 行标准库 Python（2026-12-24 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
 **v0.1.1** —— 2026-12-19 —— [Release v0.1.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.1.1)
 
 2026-12-19 发布验收：发布标签上 `python -m unittest discover -s tests -v` 158 项全部通过；当前工作树
-以同一命令运行 271 项（2026-12-21 统计）。`python hcb.py --version` 输出 `hcb 0.1.1`；
+以同一命令运行 296 项（2026-12-24 统计）。`python hcb.py --version` 输出 `hcb 0.1.1`；
 `git diff --check` 无输出。十工具接入与 `hcb room` 总线属于未发布内容，记录在
 [CHANGELOG.md](CHANGELOG.md) 顶部的 `## Unreleased` 段。完整版本历史见
 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
@@ -312,7 +314,7 @@ Codex thread / Claude session）、一个消息身份（ACC participant）。`se
    的错误退出码是 `0`。
 3. **`unknown` 永不重试。** 说不清就是说不清。往别人的上下文里悄悄重发一条消息，比一条报错的命令更糟。
 4. **五个动词，零基础设施。** 没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。
-   `hcb.py` 与 `native/*.py` 合计 4,988 行标准库代码。你装的东西就是你跑的东西。
+   `hcb.py` 与 `native/*.py` 合计 5,274 行标准库代码。你装的东西就是你跑的东西。
 5. **只读存储，不碰密钥。** 发现阶段的 SQLite 一律 `mode=ro` 打开并在 `finally` 关闭；OpenCode 只经
    CLI 查询而不碰它的数据库；任何凭据文件（`*.key`、`auth.json`、票据）一律不读。需要密钥的 harness
    只在你显式交付时才工作（`HCB_STEPCODE_COOKIE`）。
@@ -418,7 +420,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **单测规模**：271 项（2026-12-21 以 `python -m unittest discover -s tests -v` 统计）。
+- **单测规模**：296 项（2026-12-24 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -454,11 +456,11 @@ git diff --check
 | **Codex Desktop / CLI** | 发现线程并投递消息，或显式跑一轮 | `ws://127.0.0.1:4599` 上的 `app-server` WebSocket daemon（`codex-daemon`）；显式 `--resume` 走 `codex exec resume`（`codex-exec-resume`） | 原生 harness，桌面 + CLI | ✅ 对在桌面 App 里已关闭的线程；❌ 对正在桌面 App 打开的线程（`thread-store conflict`，App 持有写锁） | 普通 `send` 需 daemon 运行；`--resume` 需 `codex` CLI 与 rollout 文件存在 |
 | **Claude Desktop（Code 标签页）** | 发现 Code 标签页会话、经每会话管道投递，或唤醒已卸载会话 | 每会话命名管道 `\\.\pipe\LOCAL\cc-msg-*`（`claude-pipe`）；显式 `--resume` 走 `claude -p --resume` | 原生桌面 harness | ✅ 端到端，以对方回信验证；权限感知判定；已卸载标签页返回 `claude_session_unloaded`，需 `--resume` | 直投需 Code 标签页会话开着且管道存在；`crossSessionInbound` 不为 `refuse`；`bypassPermissions` / `hold` 目标返回 `unknown` 与 `detail.delivery = "held_for_approval"`，等待用户批准 |
 | **ACC 总线** | 读收件箱（不唤醒对端）并回复已记录消息 | 经本机 `acc` CLI 访问共享文件型 ACC 存储 | 跨 harness 消息总线 | ✅ 收件箱与回复均已实测 | `acc` 在 `PATH` 里；本机已 attach 为 participant（工作区由本地会话记录与事件解析） |
-| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <安装目录>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `workbuddy.db`；安装目录取自 Windows 卸载注册表（`DisplayName` → `InstallLocation`） |
-| **DSH** | 从 `session_projcache.json` 与会话目录发现会话；按需冷唤醒 | `<安装目录>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -`（仅 `--resume`，正文走 stdin） | 外部 harness | ✅ 发现已实测；✅ 启动器已从注册表定位并在真实安装上跑通 `--help`；⚪ 投递尚未在活会话上复测 | 发现需 `~/.dsh/sessions/`；`dsh.cmd` 由卸载注册表定位 |
-| **ZCode** | 从 `db.sqlite` 与 `tasks-index.sqlite` 发现会话；按需冷唤醒 | `<安装目录>/resources/glm/zcode.cjs -p --resume <id> --mode guarded --json --cwd <cwd>`（仅 `--resume`） | 外部 harness | ✅ 发现已实测；⚪ 投递按文档化 CLI 形态接通，尚未在真实会话上复测 | 发现需 `~/.zcode/cli/db/db.sqlite`；`zcode.cjs` 由卸载注册表定位 |
-| **OpenCode** | 经 CLI API 发现会话；按需跑一轮 | `opencode-cli run --session <id> --format json`（仅 `--resume`，绝不加 `--auto`） | 外部 harness | ✅ 发现经 `opencode-cli api session.list` 实测；✅ 已在真实 CLI 上核对 `run --help`（正文也可经 stdin 传入）；⚪ 投递尚未在活会话上复测 | `opencode-cli` 由卸载注册表定位；绝不打开它的本地数据库 |
-| **StepCode** | 从索引库发现会话；经本机 HTTP API 投递 | `POST /api/v1/sessions/<id>/messages`（`stepcode-http`），且必须显式提供 Cookie | 外部 harness | ✅ 发现已实测；✅ 运行端口从活进程动态发现（参考机实测 2592）并逐个探活 `/healthz`；⚪ HTTP 投递本身仅以本机 mock 验证 | 发现需 `~/.stepcode/agent/index/session-search.v1.db`；投递需 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`） |
+| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <安装目录>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id> --output-format json`（仅 `--resume`；正文走 stdin，带上会话 cwd 与 `CODEBUDDY_CONFIG_DIR`） | 外部 harness | ✅ 发现已实测；🟡 冷唤醒已在活会话上实测（2026-12-24）：CLI 能找到会话，但提示 `Authentication required. Please use /login` —— `hcb` 返回 `failed`（`workbuddy_resume_cli_reported_error`）并附登录提示 | 发现需 `workbuddy.db`；安装目录取自 Windows 卸载注册表（`DisplayName` → `InstallLocation`）；需已登录的 lite CLI |
+| **DSH** | 从 `session_projcache.json` 与会话目录发现会话；按需冷唤醒 | `<安装目录>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -`（仅 `--resume`，正文走 stdin） | 外部 harness | ✅ 发现已实测；✅ 启动器已从注册表定位并在真实安装上跑通 `--help`；🟡 冷唤醒已在活会话上实测（2026-12-24）：桌面会话运行在 one-shot headless runner 无法组合的 agent preset 下 —— `hcb` 返回 `failed`（`dsh_headless_cli_failed`）并提示改用 `hcb room send` | 发现需 `~/.dsh/sessions/`；`dsh.cmd` 由卸载注册表定位 |
+| **ZCode** | 从 `db.sqlite` 与 `tasks-index.sqlite` 发现会话；按需冷唤醒 | `<安装目录>/resources/glm/zcode.cjs --prompt <正文> --resume <id> --mode guarded --json --cwd <cwd>`（仅 `--resume`；注入 provider 配置环境变量） | 外部 harness | ✅ 发现已实测；✅ 冷唤醒在活会话上端到端实测通过（2026-12-24）：`sent`，stdout JSON 含模型的 `HCB_PING_OK` 回复 | 发现需 `~/.zcode/cli/db/db.sqlite`；`zcode.cjs` 由卸载注册表定位 |
+| **OpenCode** | 经 CLI API 发现会话；按需跑一轮 | `opencode-cli run --session <id> --format json`（仅 `--resume`，绝不加 `--auto`） | 外部 harness | ✅ 发现经 `opencode-cli api session.list` 实测（参考机已安装）；✅ 已在真实 CLI 上核对 `run --help`；🟡 冷唤醒已在活会话上实测（2026-12-24）：`run` 已正确发起，provider 返回 `Model unavailable` —— `hcb` 返回 `failed`（`opencode_run_cli_failed`）并以 stdout 错误 JSON 为证据 | `opencode-cli` 由卸载注册表定位；绝不打开它的本地数据库 |
+| **StepCode** | 从索引库发现会话；经本机 HTTP API 投递 | `POST /api/v1/sessions/<id>/messages`（`stepcode-http`），且必须显式提供 Cookie | 外部 harness | ✅ 发现已实测；✅ 运行端口从活进程动态发现（参考机实测 2592，2026-12-24 再次发现为 6461）并逐个探活 `/healthz`；✅ 真实 `send` 使用无效 Cookie 被 401 拒绝（`stepcode_auth_rejected`）；⚪ 202 接受路径仅以本机 mock 验证 | 发现需 `~/.stepcode/agent/index/session-search.v1.db`；投递需 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`） |
 | **PI-Desktop** | 从 `pi.sqlite` 发现会话；靠轮询接收房间消息 | 仅房间总线（`pi_pull_only`） | 外部桌面 harness | ✅ 发现已实测；⚪ 入站投递按设计不存在 —— 用 `hcb room inbox --wait` | 发现需 `~/.pi-desktop/pi.sqlite` |
 | **MiniMax** | 从 `runtime-state.sqlite` 发现会话；靠轮询接收房间消息 | 仅房间总线（`minimax_pull_only`） | 外部桌面 harness | ✅ 发现已实测；⚪ 入站投递按设计不存在 —— 用 `hcb room inbox --wait` | 发现需 `~/.minimax/v2/sqlite/runtime-state.sqlite` |
 | **`hcb room` 总线** | 十款平台之间的 1:N 广播与 N:N 互聊 | 本地追加写事件日志 + 逐成员游标（`~/.hcb/rooms/<room>/`） | 跨 harness 消息总线 | ✅ 存储、扇出、跳数预算与游标均已用单测验证 | `HCB_HOME` 可做隔离；无 daemon、无网络 |
