@@ -13,11 +13,10 @@ native-claude.py -- Claude Code 会话管道投递（Claude Desktop 内置 Code 
 - 宿主会话记录：`%LOCALAPPDATA%\\Claude-3p\\claude-code-sessions\\**\\<hostSessionId>.json`
   {sessionId, cliSessionId, permissionMode, ...}，permissionMode 决定入站策略。
 
-投递裁决（2.1.347 的 peer_inbound_gate 行为）：
-- 目标 permissionMode=bypassPermissions（或 settings 显式 crossSessionInbound=hold）时，
-  外部管道发送方声明不了权限类（no-mode-asserted），消息会被暂挂等待用户批准，
-  此时绝不报 sent：无活跃证据 -> unknown + delivery=held_for_approval。
-- settings crossSessionInbound=refuse -> failed（不写管道）。
+投递前预判（外部管道客户端不声明权限类）：
+- refuse 或无审批框宿主上的 hold -> failed，鉴权前返回。
+- 终端默认暂挂（如 bypassPermissions）才可能弹框；显式 hold 要等策略放行。
+- 用户级 accept 可覆盖权限模式默认值；项目配置只能收紧策略。
 - 直投模式（auto/acceptEdits 等）：目标原本 busy -> queued，原本 idle -> sent；
   写入后连接被服务器关闭 -> failed。
 
@@ -37,6 +36,7 @@ failed + reason=claude_session_unloaded，提示显式 --resume；--resume 走
 import argparse, glob, json, os, shutil, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
+USER_SETTINGS_PATH = os.path.join(HOME, ".claude", "settings.json")
 SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
 PROJECTS_DIR = os.path.join(HOME, ".claude", "projects")
 LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or os.path.join(
@@ -47,8 +47,7 @@ CLAUDE_3P_DIR = os.path.join(LOCALAPPDATA, "Claude-3p", "claude-code")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-DIRECT_MODES = ("auto", "acceptEdits", "default", "plan")
-HOLD_MODE = "bypassPermissions"
+DIRECT_MODES = ("auto", "acceptEdits", "default", "manual", "plan", "dontAsk")
 
 
 def _find_claude_exe():
@@ -93,24 +92,49 @@ def _host_record(session_id, host_session_id=None):
 
 
 def _cross_session_inbound(cwd):
-    """读取目标 cwd 下 .claude/settings*.json 的 crossSessionInbound。
+    """仅预判可见文件的策略；目标的托管策略和 --settings 不可观测。
 
-    settings.local.json 覆盖 settings.json；未设置返回 None。
+    https://code.claude.com/docs/en/settings-reference#crosssessioninbound
+    项目两级均只能收紧用户策略或模式默认值，不是普通的同名键覆盖。
     """
-    if not cwd:
-        return None
-    value = None
-    for name in ("settings.json", "settings.local.json"):
-        record = _read_json(os.path.join(cwd, ".claude", name))
-        if isinstance(record, dict) and "crossSessionInbound" in record:
-            value = record.get("crossSessionInbound")
-    return value
+    sources = [(USER_SETTINGS_PATH, True)]
+    if cwd:
+        sources.extend((os.path.join(cwd, ".claude", name), False)
+                       for name in ("settings.json", "settings.local.json"))
+    policy = None
+    for path, trusted in sources:
+        record = _read_json(path)
+        if not isinstance(record, dict) or "crossSessionInbound" not in record:
+            continue
+        value = record["crossSessionInbound"]
+        if value == "refuse":
+            return "refuse"
+        if value != "accept":  # hold 或无法识别的值；仍需检查其他来源的 refuse
+            policy = "hold"
+        elif trusted:
+            policy = "accept"
+    return policy
+
+
+def _effective_inbound_policy(session):
+    """已合并的设置优先；未设置时按无权限类声明的发送方预判。"""
+    policy = session.get("crossSessionInbound")
+    if policy is not None:
+        return policy if policy in ("accept", "refuse") else "hold"
+    mode = session.get("permissionMode")
+    # bypassPermissions 和未知非空模式从严；保留旧注册记录缺少模式时的行为。
+    return "accept" if not mode or mode in DIRECT_MODES else "hold"
+
+
+def _supports_hold_dialog(session):
+    """仅交互终端支持默认暂挂的审批框；Desktop 也可能登记为 interactive。"""
+    return (not session.get("hostSessionId")
+            and str(session.get("entrypoint") or "").lower() in ("cli", "")
+            and str(session.get("kind") or "").lower() in ("interactive", ""))
 
 
 def find_sessions():
-    """全部运行中 Claude 会话 -> [{pid, sessionId, name, cwd, status, tempo,
-    entrypoint, hostSessionId, permissionMode, crossSessionInbound, socket,
-    keyFile, updatedAt}]（按 updatedAt 新->旧）。"""
+    """运行中会话及可观测的入站策略（按 updatedAt 新→旧；只枚举密钥路径）。"""
     out = []
     for f in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
         base = os.path.basename(f)[:-5]  # "<pid>"
@@ -125,19 +149,25 @@ def find_sessions():
         keys = glob.glob(os.path.join(SESSIONS_DIR, base + ".*.key"))
         sid = d.get("sessionId")
         host = _host_record(sid, d.get("hostSessionId"))
-        out.append({"pid": int(base),
-                    "sessionId": sid,
-                    "name": d.get("name"),
-                    "cwd": d.get("cwd"),
-                    "status": d.get("status"),
-                    "tempo": d.get("tempo"),
-                    "entrypoint": d.get("entrypoint"),
-                    "hostSessionId": d.get("hostSessionId"),
-                    "permissionMode": (host or {}).get("permissionMode"),
-                    "crossSessionInbound": _cross_session_inbound(d.get("cwd")),
-                    "socket": sock,
-                    "keyFile": keys[0] if keys else None,
-                    "updatedAt": d.get("updatedAt")})
+        # 纯 CLI 没有 Desktop 宿主记录，可能只在进程注册表中发布权限模式。
+        mode = (host or {}).get("permissionMode", d.get("permissionMode"))
+        session = {"pid": int(base),
+                   "sessionId": sid,
+                   "name": d.get("name"),
+                   "cwd": d.get("cwd"),
+                   "status": d.get("status"),
+                   "tempo": d.get("tempo"),
+                   "entrypoint": d.get("entrypoint"),
+                   "kind": d.get("kind"),
+                   "hostSessionId": d.get("hostSessionId"),
+                   "permissionMode": mode,
+                   "crossSessionInbound": _cross_session_inbound(d.get("cwd")),
+                   "socket": sock,
+                   "keyFile": keys[0] if keys else None,
+                   "updatedAt": d.get("updatedAt")}
+        session["inbound"] = _effective_inbound_policy(session)
+        session["supportsHoldDialog"] = _supports_hold_dialog(session)
+        out.append(session)
     out.sort(key=lambda s: -(s.get("updatedAt") or 0))
     return out
 
@@ -289,13 +319,32 @@ def send(target, message, timeout=20):
                     % s.get("sessionId")}
 
     perm = s.get("permissionMode")
-    inbound = s.get("crossSessionInbound")
+    inbound = _effective_inbound_policy(s)
     if inbound == "refuse":
         return "failed", {
             "reason": "cross_session_refused",
             "permissionMode": perm,
             "note": "target settings set crossSessionInbound=refuse; "
                     "the session will not accept cross-session messages"}
+    if inbound == "hold" and not _supports_hold_dialog(s):
+        if s.get("crossSessionInbound") == "hold":
+            advice = ("Check crossSessionInbound in user, .claude/settings.json "
+                      "and .claude/settings.local.json settings. Fix invalid values "
+                      "or remove explicit holds first; switching to Auto alone "
+                      "cannot override them.")
+        else:
+            advice = ("Default holds expire after 5 minutes unless dialogExpiry "
+                      "is changed. Prefer switching the target to Auto.")
+        return "failed", {
+            "reason": "claude_desktop_inbound_held_unsupported",
+            "delivery": "dropped_or_unapprovable",
+            "permissionMode": perm,
+            "entrypoint": s.get("entrypoint"),
+            "note": ("Not sent: Claude Desktop, IDE and non-interactive hosts "
+                     "have no cross-session approval dialog. " + advice +
+                     ' Only for trusted peers, set {"crossSessionInbound": "accept"} '
+                     "in ~/.claude/settings.json (user-wide); project settings "
+                     "can only restrict delivery.")}
     if not s.get("keyFile"):
         return "failed", (f"no auth key published for pid {s['pid']} "
                           "(session may be shutting down)")
@@ -338,10 +387,16 @@ def send(target, message, timeout=20):
                 break
             time.sleep(0.1)
 
-        hold_mode = (perm == HOLD_MODE or inbound == "hold"
-                     or (perm is not None and perm not in DIRECT_MODES))
-        if hold_mode:
-            # 权限门会暂挂外部消息；只有目标真的开始处理才可判 sent
+        if inbound == "hold":
+            # 显式 hold 不会弹框或按 dialogExpiry 过期，别把无关活动当作放行。
+            if s.get("crossSessionInbound") == "hold":
+                return "unknown", {
+                    "delivery": "held_by_policy",
+                    "reason": "claude_inbound_held",
+                    "permissionMode": perm,
+                    "note": "An explicit or invalid inbound setting holds messages "
+                            "without an approval dialog. Check the target settings; "
+                            "an effective accept releases held messages. Do not resend."}
             if _settle(s["pid"], s.get("sessionId"), before_status,
                        before_updated):
                 return "sent", {"delivery": "accepted", "permissionMode": perm}
@@ -349,10 +404,9 @@ def send(target, message, timeout=20):
                 "delivery": "held_for_approval",
                 "reason": "claude_inbound_held",
                 "permissionMode": perm,
-                "note": "Target Claude session holds external pipe messages "
-                        "for user approval in bypassPermissions/hold mode; "
-                        "approve in Claude Desktop UI or switch the session "
-                        "to Auto mode."}
+                "note": "Only the interactive Claude Code terminal can show the "
+                        "approval dialog. Unanswered messages are dropped at "
+                        "dialogExpiry (default: 5 minutes). Do not resend."}
         if before_status == "busy":
             return "queued", {"delivery": "queued_on_busy_session",
                               "permissionMode": perm}

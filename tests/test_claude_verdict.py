@@ -285,6 +285,7 @@ class DeliveryVerdictTests(_TempCase):
         status, detail = self.run_send(status_after="busy", updated_after=99)
         self.assertEqual(status, "unknown")
         self.assertEqual(detail["reason"], "claude_inbound_held")
+        self.assertEqual(detail["delivery"], "held_by_policy")
         self.assertIn("accept", detail["note"])
         self.assertNotIn("5 minutes", detail["note"])
         self.opener.assert_called_once_with("fake-pipe")
