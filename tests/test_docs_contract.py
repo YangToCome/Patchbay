@@ -324,6 +324,20 @@ class InstallSkillsTests(unittest.TestCase):
 
 
 class JournalAndSkillTests(unittest.TestCase):
+    def test_claude_inbound_guidance_distinguishes_terminal_and_desktop(self):
+        files = ("README.md", "README.zh-CN.md", "skill/SKILL.md",
+                 "skill/SKILL.min.md", "skill/SKILL.full.md")
+        for rel in files:
+            with self.subTest(file=rel):
+                text = " ".join(read(rel).replace("`", "").split())
+                self.assertNotRegex(text, r"(?i)approv(?:e|al) (?:in|on) (?:the )?"
+                                    r"Claude Desktop|在\s*(?:Claude Desktop\s*)?"
+                                    r"(?:界面|UI)?\s*批准")
+                for token in ("claude_desktop_inbound_held_unsupported", "Auto",
+                              "crossSessionInbound", "held_for_approval",
+                              "held_by_policy", "~/.claude/settings.json"):
+                    self.assertIn(token, text, "%s missing %s" % (rel, token))
+
     def test_journal_documents_round_eleven(self):
         text = read("docs/JOURNAL.md")
         self.assertIn("第十一轮", text)

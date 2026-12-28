@@ -270,13 +270,22 @@ def do_list(args):
                     (t.get("acc") or {}).get("participant")))
             # 与 --json / --json-out 共用 native-sessions.py 的同一份数据
             for c in (d.get("claude") or {}).get("sessions", [])[:10]:
-                lines.append("claude  %s%s  %s  cwd=%s status=%s perm=%s" % (
+                inbound = c.get("inbound", "-")
+                if inbound == "hold":
+                    if not c.get("supportsHoldDialog"):
+                        inbound += "(no-dialog)"
+                    elif c.get("crossSessionInbound") == "hold":
+                        inbound += "(policy)"
+                    else:
+                        inbound += "(terminal)"
+                lines.append("claude  %s%s  %s  cwd=%s status=%s "
+                             "perm=%s inbound=%s" % (
                     c.get("sessionId") or c.get("pid"),
                     " [self]" if c.get("self") else "",
                     str(c.get("name") or "")[:38],
                     str(c.get("cwd") or "")[:46],
                     str(c.get("status") or ""),
-                    c.get("permissionMode") or "-"))
+                    c.get("permissionMode") or "-", inbound))
             # 新增 7 款工具（十工具接入）：只读发现，单行一条
             harnesses = d.get("harnesses") or {}
             for platform in ("workbuddy", "dsh", "zcode", "minimax",

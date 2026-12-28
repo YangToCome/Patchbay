@@ -107,8 +107,8 @@ sandbox policy. It does not verify that a peer read or answered a message.
   `failed` with a candidate list.
 - **Structured verdicts**: `sent`, `queued`, `failed`, and `unknown` come from JSON receipts,
   delivery enums, exit codes, permission parity, and rollout file evidence — never from substring
-  sniffing. Claude targets in `bypassPermissions` or `hold` mode report `unknown` with
-  `detail.delivery = "held_for_approval"` instead of a false `sent`.
+  sniffing. If a Claude session would hold a message but cannot show an approval dialog,
+  Patchbay returns `failed` before reading the authentication key or opening the pipe.
 - **A room bus for many agents**: `hcb room` stores every message in an append-only log, fans it out
   to members that can be pushed and leaves the rest for `--wait` polling, and stops reply loops with
   a hop budget and an idempotency key.
@@ -118,17 +118,16 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. 5,274 lines of standard-library Python across `hcb.py` and `native/*.py` (counted
-  2026-12-24 with `wc -l hcb.py native/*.py`).
+  packages. The working tree contains 5,337 lines of standard-library Python across `hcb.py` and
+  `native/*.py` (counted 2026-12-28 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
 **v0.2.0** — 2026-12-24 — [Release v0.2.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.0)
 
-Release acceptance on 2026-12-24: `python -m unittest discover -s tests -v` → 297 cases passed;
-5,274 lines of standard-library Python across `hcb.py` and `native/*.py` (counted 2026-12-24 with
-`wc -l hcb.py native/*.py`); `python hcb.py --version` → `hcb 0.2.0`; `git diff --check` is clean.
-Full release history is in [CHANGELOG.md](CHANGELOG.md). No CI pipeline is configured.
+`python hcb.py --version` still prints `hcb 0.2.0`. The Claude inbound checks described below
+are **unreleased** and are not in the v0.2.0 tag. See [CHANGELOG.md](CHANGELOG.md) for the
+release history. No CI pipeline is configured.
 
 ## Requirements
 
@@ -200,7 +199,7 @@ harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versio
 | Command | What it does |
 |---|---|
 | `hcb --version` / `hcb -V` | Print `hcb <version>` from the runtime version source and exit `0`. |
-| `hcb list` | One line per session: `agy <conversationId> …`, `codex <threadId> …`, `claude <sessionId> … perm=<permissionMode>`, `acc=<participant>`. `--json` prints the full discovery record, `--json-out <file>` also writes it, `--probe` adds per-session `agentapi` reachability checks (slow). `--self` prints only the calling AI session's deterministic identity (failed, exit `2`, when none can be proven). |
+| `hcb list` | One line per session: `agy <conversationId> …`, `codex <threadId> …`, `claude <sessionId> … perm=<permissionMode> inbound=<policy>`, `acc=<participant>`. `--json` prints the full discovery record, `--json-out <file>` also writes it, `--probe` adds per-session `agentapi` reachability checks (slow). `--self` prints only the calling AI session's deterministic identity (failed, exit `2`, when none can be proven). |
 | `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id (exact or unique prefix of at least six characters). `--resume` runs one turn on a Codex thread or wakes an unloaded Claude session (`--claude-resume <id>` is equivalent for Claude); this triggers the other agent's model and is deliberately *not* the default. `--from <platform:id>` / `--raw` control the reply envelope. `--stdin` or `--message-file <path>` read the body without shell quoting. Compatible explicit flags: `--agy`, `--codex`, `--codex-resume`, `--claude`. |
 | `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` blocks up to `N` seconds; `--cwd DIR` pins the workspace directory. Alias: `receive`. |
 | `hcb reply <messageId> "msg"` | Reply as the recipient of an ACC message. Workspace and identity are looked up from the local ACC event log. The legacy form `hcb reply <participant> <messageId> "msg"` remains supported; `--cwd DIR` overrides workspace lookup; `--stdin` / `--message-file` supply the body. |
@@ -221,8 +220,9 @@ caller get `self=true`. `hcb list --self` uses the `ok` / `action` / `status` en
 | `channel` | `send` | Delivery channel: `agentapi`, `codex-daemon`, `codex-exec-resume`, or `claude-pipe`. |
 | `target` | `send`, failed `list --self` | Resolved conversation, thread, session, or message id. |
 | `detail` | `send`, `inbox`, `reply`, failed `list` | Human-readable string or structured object; carries the machine-readable fields below. |
-| `detail.reason` | classified failures | Failure class such as `daemon_unreachable`, `claude_session_unloaded`, `cross_session_refused`, `cross_project_denied`, `language_server_unreachable`, `claude_inbound_held`. |
-| `detail.delivery` | `send` verdict nuance | Channel-level evidence: `accepted`, `queued_on_busy_session`, `held_for_approval`, `resumed_turn`, or `resume_timeout`. |
+| `detail.reason` | classified failures or holds | Examples: `daemon_unreachable`, `claude_session_unloaded`, `cross_session_refused`, `claude_desktop_inbound_held_unsupported`, `cross_project_denied`, `language_server_unreachable`, `claude_inbound_held`. |
+| `detail.delivery` | `send` verdict nuance | Channel-level evidence: `accepted`, `queued_on_busy_session`, `dropped_or_unapprovable`, `held_for_approval`, `held_by_policy`, `resumed_turn`, or `resume_timeout`. |
+| `claude.sessions[]` | `hcb list --json` | `crossSessionInbound` is the policy from visible settings, or `null`. `inbound` includes the mode default (`accept`, `hold`, `refuse`); `entrypoint`, `kind` and `supportsHoldDialog` describe the host. |
 | `self` | `hcb list --self`; matching sessions in `list --json` | Under `--self`, the identity object (`platform`, `id`, `confidence`, `source`; Claude records add `pid`, `cwd`, `name`, `permissionMode`, `hostSessionId`). In discovery records, matching entries get `self: true`. |
 | `acc.openSessions` | `hcb list --json` | Open ACC identities (`participant`, `workspaceId`, `harness`, `checkoutRoot`). |
 | `antigravity`, `codex`, `claude` | `hcb list --json` | Discovery blocks; `codex.daemonReachable` and `antigravity.desktopEndpoint.alive` expose channel reachability, and `self` marks the calling session. |
@@ -265,7 +265,28 @@ with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\"
 | `received` | `inbox` returned messages | `0` |
 | `self` | `hcb list --self` proved the calling session's identity | `0` |
 | `failed` | Rejected or unreachable; see `detail` / `detail.reason` (e.g. `claude_session_unloaded`, `cross_session_refused`, `daemon_unreachable`) | `2` |
-| `unknown` | No structured receipt and not failed; never retried automatically. Claude `bypassPermissions` / `hold` targets report `detail.delivery = "held_for_approval"` here until the user approves | `3` |
+| `unknown` | Delivery is unconfirmed. Do not resend automatically: a held message may still be released. | `3` |
+
+### Claude inbound checks
+
+Read `inbound=` in `hcb list` before sending. `accept` allows a direct attempt; `refuse` returns
+`cross_session_refused` without a write. A hold depends on the receiver:
+
+- **`hold(no-dialog)`**: Claude Desktop has no cross-session approval dialog. HCB also treats IDE,
+  SDK and non-interactive hosts as unable to prompt. It returns `failed` (exit `2`,
+  `claude_desktop_inbound_held_unsupported`) without reading the key or opening the pipe.
+- **`hold(terminal)`**: only the interactive terminal can show the default approval dialog.
+  Without new activity, HCB returns `unknown` / `held_for_approval`. The dialog normally expires
+  after 5 minutes (`dialogExpiry`); this is not the HCB observation window.
+- **`hold(policy)`**: the terminal is holding messages by setting, not awaiting a click. HCB returns
+  `unknown` / `held_by_policy`. Explicit holds do not expire on that timer; an effective `accept`
+  releases them.
+
+For the default `bypassPermissions` hold, switch the receiver to **Auto**. If you trust all peers,
+`{"crossSessionInbound":"accept"}` in `~/.claude/settings.json` opts in for the whole user account.
+Check `.claude/settings.json` and `.claude/settings.local.json` for stricter rules: they can restrict
+but not grant access. Resolve explicit holds or invalid values first; `refuse` takes precedence.
+See [Claude Code's inbound rules](https://code.claude.com/docs/en/settings-reference#crosssessioninbound).
 
 ### Rooms: multi-agent broadcasts
 
@@ -336,8 +357,7 @@ verdict, and the room bus.
 3. **`unknown` never retries.** An ambiguous result stays ambiguous. Silent re-send of a message into
    someone's context is worse than a failed command.
 4. **Five verbs, no infrastructure.** No server, no database, no daemon of ours, no third-party Python
-   packages. 5,274 lines of stdlib Python across `hcb.py` and `native/*.py`. The thing you install is
-   the thing that runs.
+   packages. The Python source you install is the code that runs.
 5. **Read the stores, never the secrets.** Discovery opens every SQLite file in `mode=ro` and closes
    the connection in a `finally`; OpenCode is queried through its CLI instead of its database; no
    credential file (`*.key`, `auth.json`, tickets) is ever read. A harness that needs a secret only
@@ -384,7 +404,7 @@ harnesses publish under the user profile:
 | Codex daemon send timeout | 60 s | |
 | Codex `--resume` timeout | 300 s | Timeout returns `unknown`; rollout files are re-checked |
 | Claude pipe auth settle | 0.8 s | Then read-only liveness polling every 0.1 s up to 2.5 s |
-| Claude hold observation window | 1.2 s | `bypassPermissions` / `hold` targets must show busy or `updatedAt` growth to count as `sent` |
+| Claude hold observation window | 1.2 s | Interactive terminal default holds only: a transition to busy or an increase in `updatedAt` counts as activity |
 | Claude `--resume` timeout | 300 s | Timeout returns `unknown`; transcript `(mtime, size)` is re-checked |
 | Codex discovery cap | 25 newest threads | Older threads are not listed |
 | `hcb list` text caps | 15 Codex lines / 10 Claude lines | `--json` returns the full set |
@@ -450,7 +470,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Test suite**: 297 cases (counted 2026-12-24 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 309 cases (counted 2026-12-28 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -485,7 +505,7 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 |---|---|---|---|---|---|
 | **Antigravity Desktop** | Discover conversations and inject into the live desktop session | Local HTTP `agentapi` on the language server; hub metadata in `~/.gemini/antigravity/daemon/hub_<port>.json` | Native desktop harness | ✅ Messages appear in the native window and the agent handles them there | Desktop app running with a live hub (PID and port checked); same-project rule applies to sends originating inside Antigravity (`cross_project_denied`) |
 | **Codex Desktop / CLI** | Discover threads and deliver a message or run one explicit turn | `app-server` WebSocket daemon on `ws://127.0.0.1:4599` (`codex-daemon`); explicit `--resume` through `codex exec resume` (`codex-exec-resume`) | Native harness, desktop + CLI | ✅ Delivery to threads closed in the desktop app; ❌ delivery to a thread open in the desktop app (`thread-store conflict`, writer lock held by the app) | Daemon running for plain `send`; `codex` CLI and rollout files present for `--resume` |
-| **Claude Desktop (Code tab)** | Discover Code-tab sessions, deliver over the per-session pipe, or wake an unloaded session | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*` (`claude-pipe`); explicit `--resume` through `claude -p --resume` | Native desktop harness | ✅ End-to-end verified by the peer's reply; permission-aware verdicts; unloaded tabs fail with `claude_session_unloaded` until `--resume` | Code-tab session open with its pipe for direct send; `crossSessionInbound` not `refuse`; `bypassPermissions` / `hold` returns `unknown` with `detail.delivery = "held_for_approval"` pending user approval |
+| **Claude Desktop (Code tab)** | Discover Code-tab sessions, deliver over the per-session pipe, or wake an unloaded session | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*` (`claude-pipe`); explicit `--resume` through `claude -p --resume` | Native desktop harness | ✅ End-to-end verified by the peer's reply; permission-aware verdicts; unloaded tabs fail with `claude_session_unloaded` until `--resume` | Direct send needs a live pipe and `inbound=accept`. `hold(no-dialog)` fails before authentication; there is no Desktop approval button |
 | **ACC bus** | Read an inbox without waking a peer and reply to recorded messages | Shared file-backed ACC store through the local `acc` CLI | Cross-harness message bus | ✅ Inbox and reply verified | `acc` on `PATH`; this host attached as a participant (workspace resolved from local session records and events) |
 | **WorkBuddy** | Discover sessions from `workbuddy.db`; cold-wake one on request | `node <install>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id> --output-format json` (only with `--resume`; body over stdin, session cwd and `CODEBUDDY_CONFIG_DIR` set) | External harness | ✅ Discovery verified; 🟡 cold-wake measured on a live session (2026-12-24): the CLI finds the conversation, then reports `Authentication required. Please use /login` — `hcb` returns `failed` (`workbuddy_resume_cli_reported_error`) with a sign-in hint | `workbuddy.db` for discovery; the install directory comes from the Windows uninstall registry (`DisplayName` → `InstallLocation`); a signed-in lite CLI |
 | **DSH** | Discover sessions from `session_projcache.json` and the session directories; cold-wake one on request | `<install>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -` (only with `--resume`, body over stdin) | External harness | ✅ Discovery verified; ✅ launcher resolved and `--help` executed on a real install; 🟡 cold-wake measured on a live session (2026-12-24): desktop sessions run under an agent preset the one-shot headless runner cannot compose — `hcb` returns `failed` (`dsh_headless_cli_failed`) with a `hcb room send` hint | `~/.dsh/sessions/` for discovery; `dsh.cmd` resolved from the uninstall registry |
@@ -514,10 +534,10 @@ No support window is promised before `1.0`; fixes land on the latest release.
 - **Reverse-engineering is version-fragile.** These are private protocols. A harness update can break a
   channel silently. When something stops working after an upgrade, suspect this first — the journal in
   [`docs/JOURNAL.md`](docs/JOURNAL.md) records the exact build each finding was measured against.
-- **`sent` means accepted, not answered.** For the Claude pipe an external process has no inbox of its
-  own, so no delivery receipt comes back. `sent` = the server took it. Targets in `bypassPermissions`
-  or `hold` mode park external messages for user approval; those return `unknown` with
-  `detail.delivery = "held_for_approval"`, never `sent`.
+- **`sent` does not mean answered.** The Claude pipe returns no delivery receipt. HCB estimates
+  inbound policy from visible settings and registry metadata, not managed settings, the receiver's
+  `--settings` flag or live mode changes. `plan` is treated as prompting; an interactive terminal
+  with bypass available can classify it differently. Activity alone is not proof of a reply.
 - **Closed Claude sessions need `--resume`.** The named pipe only exists while the session worker is
   alive; an unloaded tab fails with `claude_session_unloaded` until `--resume` wakes it.
 - **Some harnesses have no inbound door.** PI-Desktop and MiniMax expose no push API and no wake-up

@@ -8,6 +8,39 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十三轮：Claude 跨会话入站检查（2026-12-28，未发布）
+
+**问题**：排查记录来自 Claude Desktop `20.3155.1.0` + Claude Code `2.1.358`。旧版在写完管道后才判断
+`hold`，把没有审批框的桌面会话报成等待审批。外部管道客户端没有声明权限类；接收端为
+`bypassPermissions` 时，默认会暂挂这类消息。**本节取代第十一轮对暂挂和审批的旧说明**。
+
+**判定依据**：[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+与 [crossSessionInbound](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)。
+用户确认以官方设置规则为准，而不是简单地让最后一个文件覆盖前面的文件。
+
+- 用户级 `~/.claude/settings.json` 中的 `accept` 可放行默认暂挂；项目 `.claude/settings.json` 和
+  `.claude/settings.local.json` 只能收紧。`refuse` 优先，`always-deliver` 等未知值按 `hold` 处理。
+- 无配置时补全 `manual`、`dontAsk` 等直投模式。缺失权限模式沿用旧判定，未知非空模式从严。
+- Desktop、IDE、SDK 和非交互宿主无法显示终端审批框，`hold` 返回
+  `failed(claude_desktop_inbound_held_unsupported)`、`delivery=dropped_or_unapprovable`（退出码 `2`）。
+  与 `refuse` 一样，不读鉴权密钥、不打开管道。房间消息仍可拉取。
+- 交互终端默认暂挂保留 1.2 秒活动观察窗；没有新活动返回 `unknown(held_for_approval)`，
+  审批框默认 5 分钟过期。终端显式暂挂返回 `unknown(held_by_policy)`，不因其他活动误判送达，
+  也不按 `dialogExpiry` 过期。`unknown` 均不自动重试。
+
+**实测与回归**（`fix/claude-desktop-inbound-hold`）：
+
+- 本机只读 `python hcb.py list` 与原生 `--list`：4 个 `claude-desktop-3p` 会话都登记为
+  `kind=interactive` 且有 `hostSessionId`。3 个 `bypassPermissions` 显示 `inbound=hold(no-dialog)`，
+  1 个 `auto` 显示 `inbound=accept`。不把 `interactive` 字段单独当成能弹框的证据。
+- `cf362e4` 测试先行：308 项中 15 个测试方法共 37 处断言失败（含子用例）；`dec3ab1` 修复后
+  308 项通过。合成夹具检查了读取密钥和打开管道的调用次数；房间测试在隔离环境运行真实子进程。
+- 增加双语 README 和三份技能卡的防回退断言后，`python -m unittest discover -s tests -v`：
+  309 项通过。`wc -l hcb.py native/*.py`：5,337 行。版本保持 `0.2.0`，不移动发布标签。
+
+**边界**：上述列表与测试没有向真实接收端写入消息，未实测等待 5 分钟。HCB 无法观察托管设置、
+接收端 `--settings`、终端能否进入绕过权限模式或策略实时变化；`inbound` 是预判，不是回执。
+
 ## 第十二轮：十工具全接入与 `hcb room` 多智能体房间总线（2026-12-21）
 
 **目标**：把 Patchbay 从三端桥扩成十端桥，并给没有入站门的工具（PI-Desktop、MiniMax、StepCode 等）

@@ -199,6 +199,7 @@ class SendContractTests(unittest.TestCase):
 class ListContractTests(unittest.TestCase):
     def setUp(self):
         self.hcb = support.load("hcb")
+        self.hcb.detect_self = lambda: None
         self.proc = mock.Mock(returncode=0, stdout=b"{}", stderr=b"")
 
     def test_default_list_is_fast_even_with_json(self):

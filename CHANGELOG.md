@@ -4,6 +4,23 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased
+
+### Fixed
+
+- Claude sends now fail before key access or pipe open when the receiving host
+  cannot show an approval dialog and its inbound policy is `hold`. The reason
+  is `claude_desktop_inbound_held_unsupported` (exit `2`); room messages stay
+  in the log even when the live push fails.
+- Honor a user-level `crossSessionInbound: "accept"` over the default for
+  `bypassPermissions`. Project and local settings can only restrict delivery;
+  `refuse` wins, and invalid values hold. `manual` and `dontAsk` are direct
+  by default. An interactive CLI's default hold (`held_for_approval`) differs
+  from a settings hold (`held_by_policy`), which has no approval deadline.
+- `hcb list` shows `inbound=` alongside `perm=`. The JSON session records add
+  `kind`, `inbound`, and `supportsHoldDialog`. Both READMEs and all three skill
+  cards explain where approval is possible.
+
 ## v0.2.0 — 2026-12-24
 
 Ten-harness coverage (WorkBuddy, DSH, ZCode, OpenCode, StepCode, PI-Desktop
