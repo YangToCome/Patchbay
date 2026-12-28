@@ -4,7 +4,13 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased
+## v0.2.1 — 2026-12-28
+
+Claude cross-session inbound gate patch: deliveries are preflighted before any
+pipe open or key access, `hold` on a host that cannot show an approval dialog is
+reported as `claude_desktop_inbound_held_unsupported` (exit `2`), and
+`crossSessionInbound` follows the official precedence. Both READMEs, all three
+skill cards and `hcb list` explain the new inbound verdicts.
 
 ### Fixed
 
