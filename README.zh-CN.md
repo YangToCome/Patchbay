@@ -269,6 +269,9 @@ hcb reply <messageId> --stdin < reply.txt
 不能授权。显式暂挂或非法值须先处理，`refuse` 优先。详见
 [Claude Code 入站规则](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)。
 
+在 Claude Desktop `20.3155.1.0` 与 Claude Code `2.1.358` 的实测中，用户级 `accept` 设置对运行中的
+`bypassPermissions` 会话立即生效，无需重开标签页。
+
 ### 房间：多智能体广播
 
 一个房间就是 `~/.hcb/rooms/<room>/` 下的目录，里面有一条追加写的 `events.jsonl`。消息先落盘、再扇出：

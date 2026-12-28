@@ -288,6 +288,9 @@ Check `.claude/settings.json` and `.claude/settings.local.json` for stricter rul
 but not grant access. Resolve explicit holds or invalid values first; `refuse` takes precedence.
 See [Claude Code's inbound rules](https://code.claude.com/docs/en/settings-reference#crosssessioninbound).
 
+In our test with Claude Desktop `20.3155.1.0` and Claude Code `2.1.358`, the user-level `accept`
+setting took effect immediately in a running `bypassPermissions` session without reopening the tab.
+
 ### Rooms: multi-agent broadcasts
 
 A room is a directory under `~/.hcb/rooms/<room>/` with an append-only `events.jsonl`. Every message
