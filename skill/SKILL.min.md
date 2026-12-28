@@ -29,8 +29,11 @@ hcb room send demo "回复" --reply-to evt_xxxxxxxxxxxx  # 回复：自动 hop+1
 hcb room inbox demo --wait 60 --ack                   # 阻塞等新消息并推进游标
 ```
 
-结果 status：`sent`/`queued`=成功；`failed` 看 detail.reason，不要盲目重试；`unknown` 结果未知，不要自动重发
-（Claude `bypassPermissions`/`hold` 目标返回 `unknown` + `detail.delivery=held_for_approval`，需对方用户在界面批准）。
+结果 status：`sent`/`queued`=成功；`failed` 看 detail.reason，不要盲目重试；`unknown` 结果未知，不要自动重发。
+Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非交互宿主无审批框，
+发送前返回 `failed(claude_desktop_inbound_held_unsupported)`。`bypassPermissions` 默认挂起可请目标用户切到 `Auto`；
+仅信任所有来源时才考虑在 `~/.claude/settings.json` 设 `{"crossSessionInbound":"accept"}`。项目只能收紧，显式 `hold` 须先解除。
+仅交互终端默认挂起才有 `unknown(held_for_approval)`（默认 5 分钟过期）；终端显式挂起为 `unknown(held_by_policy)`，等策略允许，不按该期限过期。
 回信：直投消息按信封里的 `hcb send <senderId>` 回复；ACC inbox 消息按 `hcb reply <messageId>` 回复；
 房间消息按信封里的 `hcb room send <room> --reply-to <eventId> "..."` 回复。
 限制：agy 投递受同项目限制，跨项目报 `PermissionDenied`；Codex 正在桌面 App 打开的线程被锁定；

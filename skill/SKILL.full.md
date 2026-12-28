@@ -36,8 +36,9 @@ python hcb.py list --probe              # 额外做逐会话 agentapi 可达性�
   - Antigravity 会话。`active=True` 表示该会话标题出现在某个桌面窗口标题中（用户正看着它）。注意这是基于窗口标题的启发式判断，桌面版本更新可能失效。
 - `codex <threadId> <标题> cwd=<工作目录> last=<最近活动>`
   - Codex 线程（桌面 App 与 CLI 共享）；`--json` 的 `codex.daemonReachable` 表示 4599 是否可达。
-- `claude <sessionId> <名称> cwd=<工作目录> status=<状态> perm=<permissionMode>`
-  - Claude Desktop Code 会话；`--json` 的 `claude.sessions` 与文本摘要来自同一数据源，含 `permissionMode` / `crossSessionInbound`。
+- `claude <sessionId> <名称> cwd=<工作目录> status=<状态> perm=<permissionMode> inbound=<策略>`
+  - `accept` 可直投；`refuse` 拒绝；`hold(no-dialog)` 发送前拦截；`hold(terminal)` 等待终端审批；`hold(policy)` 等待策略放行。
+  - `--json` 的 `claude.sessions` 给出 `permissionMode`、文件策略 `crossSessionInbound`、预判 `inbound` 和宿主能力 `supportsHoldDialog`。
 - `[self]` 标记：该会话与当前进程确定性识别的自身身份一致。
 - `workbuddy` / `dsh` / `zcode` / `minimax` / `opencode` / `stepcode` / `pi` 各一行
   - 新接入的七款外部工具会话（WorkBuddy、DSH、ZCode、MiniMax、OpenCode、StepCode、PI-Desktop）；
@@ -115,7 +116,7 @@ python hcb.py send --minimax <sessionId> "消息正文"              # 仅房间
 | `sent` | 有结构化回执（agentapi recipientId / daemon started_turn / resume 退出码 0），或 Claude 直投模式空闲时接受（`detail.delivery=accepted`） | 可以等待对方处理 |
 | `queued` | 已排队（agentapi/Codex 对方正在运行；或 Claude 直投模式目标原为 busy，`detail.delivery=queued_on_busy_session`） | 无需动作，对方下轮会收到 |
 | `failed` | 失败。`detail.reason` 给分类原因（`daemon_unreachable`、`cross_session_refused`、`claude_session_unloaded`、`claude_session_already_live`、同项目限制、线程被锁等） | 按原因处理，不要盲目重试 |
-| `unknown` | 结果未知（无结构化回执且未失败；工具不会自动重试）。Claude `bypassPermissions`/`hold` 目标会返回 `detail.delivery="held_for_approval"`、`detail.reason="claude_inbound_held"`，消息等待目标用户批准 | 可用 receive 或重新 list 核实；**不要因为 unknown 就自动重发同一消息**；`held_for_approval` 需对方在 Claude Desktop 界面批准或切到 Auto 模式 |
+| `unknown` | 没有确认送达。交互式 Claude CLI 的 `detail.reason=claude_inbound_held` 分两类：默认暂挂 `held_for_approval`、设置暂挂 `held_by_policy` | 前者请目标用户查看终端提示；后者检查生效策略。**不要自动重发** |
 
 退出码：0=`sent|queued`，2=`failed`，3=`unknown`。
 
@@ -200,7 +201,7 @@ python hcb.py room history demo --limit 20          # 回看历史
   `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --reply-to evt_xxxx \"...\""]`，
   按它回即可保持链路。
 
-## 5. 各 Harness 已知原生限制（2026-12-24 复核）
+## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
@@ -213,7 +214,10 @@ python hcb.py room history demo --limit 20          # 回看历史
    返回 `sent` 与模型回复）；**DSH**：桌面会话运行在 `standard` agent preset 下，单次 headless
    runner 无法组合该 preset（`failed(dsh_headless_cli_failed)`），需要互聊时走 `hcb room`。
    两者在 Patchbay 侧都只提供冷唤醒（`--resume`）。
-6. **Claude 权限门**：目标处于 `bypassPermissions`（或 settings 显式 `crossSessionInbound=hold`）时，外部管道发送方无法声明权限类（`no-mode-asserted`），消息会被暂挂等待目标用户在 Claude Desktop 批准；此时返回 `unknown` + `detail.delivery="held_for_approval"`，**不要重发**。`crossSessionInbound=refuse` 会直接 `failed(cross_session_refused)`。
+6. **Claude 入站策略**：`refuse` 直接返回 `failed(cross_session_refused)`。Claude Desktop、IDE 和非交互宿主没有跨会话审批框；若 `inbound=hold(no-dialog)`，HCB 在读密钥和打开管道前返回 `failed(claude_desktop_inbound_held_unsupported)`。房间推送失败不影响已存事件，成员可用 `hcb room inbox` 拉取。
+   - 外部发送方不声明权限类。`bypassPermissions` 默认暂挂时，优先请目标用户切换为 `Auto`。只有信任所有可联系该用户的会话时，才考虑由用户在 `~/.claude/settings.json` 设置 `{"crossSessionInbound":"accept"}`。不要替用户改权限。
+   - 项目 `.claude/settings.json` 与 `.claude/settings.local.json` 只能收紧策略。显式 `hold` 须先解除；`always-deliver` 等未知值按暂挂处理。HCB 无法看到托管策略或目标启动参数。
+   - 仅交互终端的默认暂挂会提示审批，`dialogExpiry` 默认 5 分钟；无新活动时为 `unknown(held_for_approval)`。终端显式 `hold` 为 `unknown(held_by_policy)`，不按该期限过期，生效策略变为 `accept` 才释放。**不要自动重发**。
 7. **Claude 未挂载会话**：Claude Desktop 空闲后会卸载后台标签页 worker（注册表消失、管道关闭、转录仍在）。普通 `hcb send` 返回 `failed(claude_session_unloaded)`，用 `--resume`（或 `--claude-resume`）走 `claude -p --resume <sessionId>` 显式唤醒。
 8. **WorkBuddy / DSH / ZCode / OpenCode 只有冷唤醒通道**：普通 `send` 一律 `failed(*_requires_resume)`，
    不会替你把对方叫醒。WorkBuddy 冷唤醒需要 lite CLI 已登录（未登录时 CLI 退出码仍为 0，`hcb` 如实判
