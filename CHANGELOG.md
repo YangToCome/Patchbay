@@ -4,6 +4,15 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased
+
+### Fixed
+
+- Room `--resume` keeps live Claude sessions on the pipe and tries the Codex daemon before
+  cold-starting an unreachable or unrecognized thread. Ambiguous outcomes are not retried.
+- Cold starts strip parent session IDs. Room reply commands identify the recipient with
+  `--from`, and `room send` accepts flags between the room name and the message.
+
 ## v0.2.1 — 2026-12-28
 
 Claude cross-session inbound gate patch: deliveries are preflighted before any
