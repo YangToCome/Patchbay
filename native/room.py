@@ -389,12 +389,15 @@ def history(name, since=0, limit=HISTORY_LIMIT):
 
 # ------------------------------------------------------------------ 发消息
 
-def build_envelope(name, event):
+def build_envelope(name, event, recipient_key=None):
     """推送正文前的单行房间信封。"""
+    sender = ""
+    if recipient_key and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*", recipient_key):
+        sender = "--from %s " % recipient_key
     return ('[hcb room=%s seq=%s from=%s hop=%s/%s reply="hcb room send %s '
-            '--reply-to %s \\"...\\""]'
+            '%s--reply-to %s \\"...\\""]'
             % (name, event.get("seq"), event.get("from"),
-               event.get("hop"), event.get("maxHops"), name,
+               event.get("hop"), event.get("maxHops"), name, sender,
                event.get("eventId")))
 
 
@@ -515,10 +518,6 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
 def fan_out(name, event, targets, no_push=False, resume=False, pusher=None):
     """扇出推送：锁外执行，绝不在持锁期间调用外部通道。"""
     deliveries = []
-    envelope = build_envelope(name, event)
-    push_body = envelope
-    if event.get("body"):
-        push_body = envelope + "\n" + event["body"]
     for member in targets:
         key = member.get("key")
         if no_push or not member.get("push", True):
@@ -528,6 +527,9 @@ def fan_out(name, event, targets, no_push=False, resume=False, pusher=None):
         result = None
         if pusher is not None:
             try:
+                push_body = build_envelope(name, event, key)
+                if event.get("body"):
+                    push_body += "\n" + event["body"]
                 result = pusher(member, {"body": push_body, "event": event,
                                          "room": name, "resume": resume})
             except Exception as exc:

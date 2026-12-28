@@ -255,6 +255,7 @@ class ColdWakeCommandTests(_TempCase):
         self.assertEqual(cmd[cmd.index("--cwd") + 1], "C:/z")
 
     def test_opencode_resume_never_enables_auto_mode(self):
+        self.patch(self.harnesses, "_opencode_sessions", lambda: [{"id": "ses_1"}])
         calls, runner = self.fake_run(stdout=b"{}")
         self.patch(self.harnesses, "_opencode_cli", lambda: "opencode-cli")
         with mock.patch.object(self.harnesses.subprocess, "run", runner):

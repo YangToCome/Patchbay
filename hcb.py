@@ -788,16 +788,7 @@ def acc_summary():
 
 # 自身份环境变量优先级（原生变量优先，避免 Claude 兼容别名截获）：
 # DSH -> ZCode -> WorkBuddy -> PI -> Claude -> Antigravity -> Codex -> OpenCode
-_SELF_ENV_PRIORITY = (
-    ("dsh", "DSH_SESSION_ID"),
-    ("zcode", "ZCODE_SESSION_ID"),
-    ("workbuddy", "CODEBUDDY_SESSION_ID"),
-    ("pi", "PI_SESSION_ID"),
-    ("claude", "CLAUDE_CODE_SESSION_ID"),
-    ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
-    ("codex", "CODEX_THREAD_ID"),
-    ("opencode", "OPENCODE_SESSION_ID"),
-)
+from native.identity_env import SELF_ENV_PRIORITY as _SELF_ENV_PRIORITY
 
 # 新增 7 款工具的平台 -> 权威库校验入口（native-harnesses 侧实现）
 _HARNESS_PLATFORMS = ("dsh", "zcode", "workbuddy", "pi", "opencode")
@@ -1220,7 +1211,7 @@ def _room_run_child(cmd, body, timeout=120):
 
 
 def _room_pusher(member, payload):
-    """扇出回调：只尝试不会擅自拉起冷进程的实时通道。
+    """扇出回调：优先实时通道，只有显式授权才允许冷启动。
 
     返回 {"delivery": "sent"|"queued"|"failed"|"unknown"|"stored_for_pull",
           "channel": ..., "detail": {...}}。
@@ -1249,7 +1240,7 @@ def _room_pusher(member, payload):
             return {"delivery": "stored_for_pull",
                     "detail": {"reason": "claude_session_unloaded"}}
         cmd = [sys.executable, os.path.join(HERE, "native", "native-claude.py")]
-        if resume:
+        if unloaded and resume:
             cmd.append("--resume")
         cmd += ["--stdin", "--", sid]
         return _delivery_from_verdict(_room_run_child(cmd, body))
@@ -1259,8 +1250,15 @@ def _room_pusher(member, payload):
         return _delivery_from_verdict(_room_run_child(cmd, body))
     if platform == "codex":
         cmd = [sys.executable, os.path.join(HERE, "native", "native-send.py"),
-               "--codex-resume" if resume else "--codex", sid, "--stdin"]
-        return _delivery_from_verdict(_room_run_child(cmd, body))
+               "--codex", sid, "--stdin"]
+        result = _room_run_child(cmd, body)
+        detail = result.get("detail")
+        if (resume and result.get("status") == "failed" and isinstance(detail, dict)
+                and detail.get("reason") in ("daemon_unreachable", "no root codex session",
+                                             "daemon does not know this thread")):
+            result = _room_run_child(cmd[:2] + ["--codex-resume", sid, "--stdin"],
+                                     body, timeout=330)
+        return _delivery_from_verdict(result)
     return {"delivery": "stored_for_pull",
             "detail": {"reason": "no_live_channel", "platform": platform}}
 
@@ -1447,6 +1445,10 @@ class _HcbParser(argparse.ArgumentParser):
 
     def parse_known_args(self, args=None, namespace=None):
         ns, extras = super().parse_known_args(args, namespace)
+        # argparse may leave the optional body after intervening flags unconsumed.
+        if (getattr(ns, "_room_send_parser", False) and ns.message is None
+                and len(extras) == 1 and not extras[0].startswith("-")):
+            ns.message = extras.pop()
         if (getattr(ns, "_explicit_target", None)
                 and getattr(ns, "target", None) is not None
                 and getattr(ns, "message", None) is None):
@@ -1569,6 +1571,7 @@ def build_parser():
     p_ri.add_argument("room")
 
     p_rs = rsub.add_parser("send", help="向房间广播或定向发送")
+    p_rs.set_defaults(_room_send_parser=True)
     p_rs.add_argument("room")
     p_rs.add_argument("message", nargs="?", default=None)
     p_rs.add_argument("--stdin", action="store_true",

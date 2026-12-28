@@ -198,7 +198,7 @@ python hcb.py room history demo --limit 20          # 回看历史
 - **游标**：`inbox` 默认只读；`--ack` 才推进 `lastAckSeq`。定向消息只有收件人可见，
   广播与 `@自己` 的消息全员可见。
 - **回信**：房间消息的信封形如
-  `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --reply-to evt_xxxx \"...\""]`，
+  `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --from codex:<id> --reply-to evt_xxxx \"...\""]`，
   按它回即可保持链路。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）

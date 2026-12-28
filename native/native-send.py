@@ -27,6 +27,12 @@ native-send.py -- 向一个原生会话发送消息（在原生界面可见、�
 """
 import argparse, glob, json, os, re, shutil, socket, subprocess, sys
 
+import runpy
+
+# Also loaded by path from native-sessions.py; do not depend on the caller's sys.path.
+child_env = runpy.run_path(os.path.join(os.path.dirname(__file__), "identity_env.py"))["child_env"]
+
+
 HOME = os.path.expanduser("~")
 AGY_DAEMON = os.path.join(HOME, ".gemini", "antigravity", "daemon")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
@@ -304,12 +310,13 @@ def _find_rollout(tid):
 def _classify_send_error(text):
     """把 codex-sendmessage 的 CLI 错误分类为 reason（仅错误分类，非成功判定）。"""
     low = text.lower()
+    if "timed out" in low or "etimedout" in low or "timeout" in low:
+        return "daemon_timeout"
     if ("could not connect" in low or "connection refused" in low
-            or "actively refused" in low or "10061" in low
-            or "connection timed out" in low or "etimedout" in low):
+            or "actively refused" in low or "10061" in low):
         return "daemon_unreachable"
-    if "no root codex session" in low:
-        return "daemon does not know this thread; use --codex-resume to run a turn explicitly"
+    if "no root codex session" in low or "daemon does not know this thread" in low:
+        return "daemon does not know this thread"
     if "active writer" in low or "cannot be resumed" in low:
         return "thread locked by another codex runtime (open in desktop app); close it there first"
     if "is active" in low and "start" in low:
@@ -400,6 +407,7 @@ def resume_codex(tid, text, model=None, bypass=False):
     cmd += ["resume", tid, text]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=300,
+                           env=child_env({"CODEX_THREAD_ID": tid}),
                            stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
         timed_out = False
     except subprocess.TimeoutExpired:

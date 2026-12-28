@@ -118,7 +118,7 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 5,337 lines of standard-library Python across `hcb.py` and
+  packages. The working tree contains 5,395 lines of standard-library Python across `hcb.py` and
   `native/*.py` (counted 2026-12-28 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -293,6 +293,11 @@ setting took effect immediately in a running `bypassPermissions` session without
 
 ### Rooms: multi-agent broadcasts
 
+Room `--resume` permits cold starts per recipient. Live Claude sessions still use the pipe;
+only unloaded sessions use resume. Codex tries the daemon first and falls back only if it is
+unreachable or does not know the thread. Timeouts never trigger a second attempt. Cold starts
+strip inherited session IDs. Use the recipient-specific `--from` in the reply envelope.
+
 A room is a directory under `~/.hcb/rooms/<room>/` with an append-only `events.jsonl`. Every message
 is stored first, then fanned out: members with a live channel get it pushed, members without one
 (a PI-Desktop or MiniMax session, an unmounted cold session) are recorded as `stored_for_pull` and
@@ -433,6 +438,7 @@ required for normal use.
 ├── native/
 │   ├── native-claude.py
 │   ├── native-harnesses.py
+│   ├── identity_env.py
 │   ├── native-send.py
 │   ├── native-sessions.py
 │   └── room.py
@@ -473,7 +479,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 309 cases (counted 2026-12-28 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 319 cases (counted 2026-12-28 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v

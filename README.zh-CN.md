@@ -104,7 +104,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 5,337 行标准库 Python（2026-12-28 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 5,395 行标准库 Python（2026-12-28 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -274,6 +274,10 @@ hcb reply <messageId> --stdin < reply.txt
 
 ### 房间：多智能体广播
 
+房间 `--resume` 按成员授权冷启动。在线 Claude 仍走管道，只有未挂载会话才冷启动。Codex 优先走
+守护进程，仅在不可达或不认识该线程时回退；超时不重发。冷启动会清除继承的会话身份。回复时
+请使用推送信封中为收件人生成的 `--from`。
+
 一个房间就是 `~/.hcb/rooms/<room>/` 下的目录，里面有一条追加写的 `events.jsonl`。消息先落盘、再扇出：
 有实时通道的成员被直接推送；没有通道的成员（PI-Desktop、MiniMax 会话、未挂载的冷会话）记为
 `stored_for_pull`，用 `hcb room inbox <room> --wait 60 --ack` 拉取。
@@ -403,6 +407,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 ├── native/
 │   ├── native-claude.py
 │   ├── native-harnesses.py
+│   ├── identity_env.py
 │   ├── native-send.py
 │   ├── native-sessions.py
 │   └── room.py
@@ -441,7 +446,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：309 项（2026-12-28 以 `python -m unittest discover -s tests -v` 统计）。
+- **工作树单测规模**：319 项（2026-12-28 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
