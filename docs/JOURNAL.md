@@ -38,8 +38,22 @@
 - 增加双语 README 和三份技能卡的防回退断言后，`python -m unittest discover -s tests -v`：
   309 项通过。`wc -l hcb.py native/*.py`：5,337 行。开发期版本保持 `0.2.0`；发布聚合提交定版 `0.2.1`，旧发布标签不移动。
 
-**边界**：上述列表与测试没有向真实接收端写入消息，未实测等待 5 分钟。HCB 无法观察托管设置、
-接收端 `--settings`、终端能否进入绕过权限模式或策略实时变化；`inbound` 是预判，不是回执。
+**发布后真机复测**（2026-12-28，HCB `v0.2.1` / `5dd6f20`）：开发期探针只验证了默认暂挂时不读密钥、
+不开管道。本次在 Claude Desktop `20.3155.1.0` + Claude Code `2.1.358` 上，将用户级
+`~/.claude/settings.json` 的 `crossSessionInbound` 设为 `"accept"` 后，已打开的 `bypassPermissions`
+会话立即收到了新消息，无需重开标签页。`hcb list --json` 复核该接收端为 `inbound=accept`、
+`supportsHoldDialog=false`。
+
+主控报告三路入站直投均返回 `sent`。HCB 通过 `claude-pipe` 投递时不声明发送方权限类。各路回信证据如下：
+
+- **Claude → Claude**：接收端收到测试消息并回信。发送方当时正忙，回信返回
+  `queued`（`queued_on_busy_session`），不能据此认定对方已读。
+- **Antigravity → Claude**：接收端收到 PING，向原发送方回复 `AGY_BYPASS_PONG_OK`。
+  `agentapi` 返回 `sent`，收件人 ID 与来信信封一致。
+- **Codex → Claude**：主控报告已完成双向通信；本会话未独立复核这一路的收发记录。
+
+**边界**：热生效是上述版本组合的实测结果，不代表所有宿主或版本。未实测等待 5 分钟。HCB 无法观察
+托管设置、接收端 `--settings`、终端能否进入绕过权限模式或策略实时变化；`inbound` 是预判，不是回执。
 
 ## 第十二轮：十工具全接入与 `hcb room` 多智能体房间总线（2026-12-21）
 
