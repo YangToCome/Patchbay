@@ -25,6 +25,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import runpy
+
+# Also loaded by path from native-sessions.py; do not depend on the caller's sys.path.
+child_env = runpy.run_path(os.path.join(os.path.dirname(__file__), "identity_env.py"))["child_env"]
+
+
 HOME = os.path.expanduser("~")
 LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or os.path.join(
     HOME, "AppData", "Local")
@@ -1073,10 +1079,7 @@ def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
         kwargs["stdin"] = subprocess.DEVNULL
     else:
         kwargs["input"] = (body or "").encode("utf-8")
-    if env is not None:
-        merged = dict(os.environ)
-        merged.update(env)
-        kwargs["env"] = merged
+    kwargs["env"] = child_env(env)
     if cwd:
         kwargs["cwd"] = cwd
     try:
@@ -1160,10 +1163,14 @@ def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
                         runner=script, node=node,
                         hint="workbuddy cold wake needs node and "
                              "codebuddy-lite-wb.mjs")
+    resolved = canonical_id("workbuddy", sid)
+    sid = resolved or sid
     cmd = [node, script, "-p", "--resume", sid, "--output-format", "json"]
     workdir = cwd or (find_session("workbuddy", sid) or {}).get("cwd")
     config_dir = _workbuddy_config_dir(sid)
-    env = {"CODEBUDDY_CONFIG_DIR": config_dir} if config_dir else None
+    env = {"CODEBUDDY_SESSION_ID": sid} if resolved else {}
+    if config_dir:
+        env["CODEBUDDY_CONFIG_DIR"] = config_dir
     return _run_cli(cmd, body, timeout, channel, env=env, cwd=workdir)
 
 
@@ -1177,12 +1184,15 @@ def send_dsh(sid, body, resume=False, bypass_sandbox=False,
     if not launcher:
         return _verdict("failed", channel, reason="dsh_cli_unavailable",
                         hint="install the dsh CLI to cold wake a session")
+    resolved = canonical_id("dsh", sid)
+    sid = resolved or sid
     session_id = str(sid)
     if not session_id.startswith("session-"):
         session_id = "session-%s" % session_id
     args = ["--profile", "headless", "--session-id", session_id, "--json", "-"]
     cmd = _batch_command(launcher, args)
-    verdict = _run_cli(cmd, body, timeout, channel)
+    verdict = _run_cli(cmd, body, timeout, channel,
+                    env={"DSH_SESSION_ID": session_id} if resolved else None)
     detail = verdict.get("detail") or {}
     if verdict.get("status") == "failed" and \
             "agent preset" in (detail.get("stderr") or "").lower():
@@ -1204,6 +1214,8 @@ def send_zcode(sid, body, resume=False, bypass_sandbox=False,
         return _verdict("failed", channel, reason="zcode_cli_unavailable",
                         runner=script, node=node,
                         hint="zcode cold wake needs node and zcode.cjs")
+    resolved = canonical_id("zcode", sid)
+    sid = resolved or sid
     mode = "yolo" if bypass_sandbox else "guarded"
     # 实测：-p 在 zcode.cjs 里是 --prompt 的歧义缩写，必须用 --prompt <正文>
     cmd = [node, script, "--prompt", body or "", "--resume", sid,
@@ -1211,8 +1223,10 @@ def send_zcode(sid, body, resume=False, bypass_sandbox=False,
     workdir = cwd or (find_session("zcode", sid) or {}).get("cwd")
     if workdir:
         cmd += ["--cwd", workdir]
-    return _run_cli(cmd, None, timeout, channel,
-                    env=_zcode_provider_env(), cwd=workdir)
+    env = _zcode_provider_env()
+    if resolved:
+        env["ZCODE_SESSION_ID"] = sid
+    return _run_cli(cmd, None, timeout, channel, env=env, cwd=workdir)
 
 
 def send_opencode(sid, body, resume=False, bypass_sandbox=False,
@@ -1225,8 +1239,11 @@ def send_opencode(sid, body, resume=False, bypass_sandbox=False,
     if not exe:
         return _verdict("failed", channel, reason="opencode_cli_unavailable",
                         hint="opencode-cli is not on PATH")
+    resolved = canonical_id("opencode", sid)
+    sid = resolved or sid
     cmd = [exe, "run", "--session", sid, "--format", "json"]
-    return _run_cli(cmd, body, timeout, channel)
+    return _run_cli(cmd, body, timeout, channel,
+                    env={"OPENCODE_SESSION_ID": sid} if resolved else None)
 
 
 def _stepcode_cookie():

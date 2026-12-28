@@ -35,6 +35,12 @@ failed + reason=claude_session_unloaded，提示显式 --resume；--resume 走
 """
 import argparse, glob, json, os, shutil, subprocess, sys, time
 
+import runpy
+
+# Also loaded by path from native-sessions.py; do not depend on the caller's sys.path.
+child_env = runpy.run_path(os.path.join(os.path.dirname(__file__), "identity_env.py"))["child_env"]
+
+
 HOME = os.path.expanduser("~")
 USER_SETTINGS_PATH = os.path.join(HOME, ".claude", "settings.json")
 SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
@@ -520,7 +526,7 @@ def resume_session(target, message, timeout=300):
     cmd = [_find_claude_exe(), "-p", "--resume", session_id]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout,
-                           input=message.encode("utf-8"),
+                           input=message.encode("utf-8"), env=child_env(),
                            cwd=cwd,
                            creationflags=CREATE_NO_WINDOW)
         timed_out = False
