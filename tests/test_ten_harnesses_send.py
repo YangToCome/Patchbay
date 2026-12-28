@@ -719,6 +719,10 @@ class CliFlagTests(_TempCase):
 
 
 class HcbSendRoutingTests(_TempCase):
+    def setUp(self):
+        super().setUp()
+        self.patch(self.hcb, "_claude_matches", lambda tid: [])
+
     def _workbuddy_store(self, sid="wb-1"):
         _db(os.path.join(self.root, "workbuddy", "workbuddy.db"), [
             "CREATE TABLE sessions (id TEXT, cwd TEXT, title TEXT, "

@@ -7,6 +7,7 @@ Covers branch ``fix/identity-and-acc-bindings``:
 - Codex thread ids (strict rollout filename regex, prefix, ambiguity)
 - cross-platform arbitration and the ``record`` unwrapping bug in acc_bindings()
 """
+import json
 import os
 import sqlite3
 import tempfile
@@ -87,21 +88,20 @@ class ClaudeIdentityTests(_TempCase):
         self.nc = support.load("claude")
         self.sessions = os.path.join(self.root, "sessions")
         self.patch(self.nc, "SESSIONS_DIR", self.sessions)
+        self.patch(self.nc, "USER_SETTINGS_PATH", os.path.join(self.root, "settings.json"))
+        self.patch(self.nc, "HOST_SESSIONS_DIR", os.path.join(self.root, "host"))
+        self.patch(self.nc, "PROJECTS_DIR", os.path.join(self.root, "projects"))
         self.patch(self.hcb, "_load_native_claude", lambda: self.nc)
-        self._session(111, "sid-aaaaaa", "项目分析", "C:/work/a")
-        self._session(222, "sid-bbbbbb", "项目分析", "C:/work/b")
-        self._session(333, "sid-cccccc", "solo", "C:/work/c")
-        self._session(444, "sid-aaaa11", "other", "C:/work/d")
+        self._session(111, "sid-aaaaaa", "项目分析")
+        self._session(222, "sid-bbbbbb", "项目分析")
+        self._session(333, "sid-cccccc", "solo")
+        self._session(444, "sid-aaaa11", "other")
 
-    def _session(self, pid, sid, name, cwd):
-        support.write(
-            os.path.join(self.sessions, "%d.json" % pid),
-            '{"sessionId": "%s", "name": "%s", "cwd": "%s", '
-            '"status": "idle", "updatedAt": %d, '
-            '"messagingSocketPath": "\\\\.\\\\pipe\\\\cc-%d"}\n'
-            % (sid, name, cwd, pid, pid))
-        support.write(os.path.join(self.sessions, "%d.hash.key" % pid),
-                      '{"peerToken": "token-%d"}\n' % pid)
+    def _session(self, pid, sid, name):
+        session = dict(sessionId=sid, name=name, cwd=os.path.join(self.root, sid),
+                       status="idle", updatedAt=pid, messagingSocketPath="fake-pipe")
+        support.write(os.path.join(self.sessions, "%d.json" % pid),
+                      json.dumps(session))
 
     def test_exact_pid(self):
         self.assertEqual(self.nc.find_matches("111")[0]["pid"], 111)

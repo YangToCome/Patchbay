@@ -252,7 +252,7 @@ class AntiLoopTests(_RoomCase):
         payload = json.loads(out)
         self.assertEqual(code, 0)
         code, out = self.cli(["room", "send", "demo", "two",
-                               "--from", "pi:pi-1",
+                               "--from", "pi:pi-1", "--no-push",
                                "--reply-to", payload["eventId"]])
         payload = json.loads(out)
         self.assertEqual(payload["detail"]["hop"], 2)
@@ -408,6 +408,25 @@ class CliRoomTests(_RoomCase):
         self.assertTrue(payload["eventId"].startswith("evt_"))
         self.assertEqual({d["delivery"] for d in payload["deliveries"]},
                          {"stored_pull_only"})
+
+    def test_desktop_hold_keeps_room_event_and_reports_failed_push(self):
+        # Run the actual native child with an isolated registry and no key.
+        env = dict(HOME=self.home, USERPROFILE=self.home, LOCALAPPDATA=self.home)
+        support.write(os.path.join(self.home, ".claude", "sessions", "7.json"),
+                      json.dumps(dict(sessionId="abc", entrypoint="claude-desktop",
+                                      messagingSocketPath="fake-pipe")))
+        support.write(os.path.join(self.home, ".claude", "settings.json"),
+                      '{"crossSessionInbound":"hold"}')
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(self.hcb, "_claude_matches", return_value=[]):
+            self.cli(["room", "create", "demo", "--members", "pi:pi-1,claude:abc"])
+            _, out = self.cli(["room", "send", "demo", "hello", "--from", "pi:pi-1"])
+        delivery, = json.loads(out)["deliveries"]
+        self.assertEqual(delivery["delivery"], "failed")
+        self.assertEqual(self.room.read_events("demo")[0]["body"], "hello")
+        self.assertIsInstance(delivery["detail"], dict)
+        self.assertEqual(delivery["detail"]["reason"],
+                         "claude_desktop_inbound_held_unsupported")
 
     def test_room_send_to_directed_member(self):
         self.cli(["room", "create", "demo", "--members", "pi:pi-1,claude:abc"])

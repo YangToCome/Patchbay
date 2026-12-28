@@ -47,10 +47,13 @@ class SelfIdentityTests(_TempCase):
         self.nc = support.load("claude")
         self.sessions = os.path.join(self.root, "sessions")
         self.patch(self.nc, "SESSIONS_DIR", self.sessions)
+        self.patch(self.nc, "USER_SETTINGS_PATH", os.path.join(self.root, "settings.json"))
+        self.patch(self.nc, "HOST_SESSIONS_DIR", os.path.join(self.root, "host"))
+        self.patch(self.nc, "PROJECTS_DIR", os.path.join(self.root, "projects"))
         self.patch(self.hcb, "_load_native_claude", lambda: self.nc)
         support.write(os.path.join(self.sessions, PID + ".json"),
                       json.dumps({"sessionId": SID, "name": "demo",
-                                  "cwd": "C:/work", "status": "idle",
+                                  "cwd": self.root, "status": "idle",
                                   "updatedAt": 1,
                                   "messagingSocketPath": "x"}) + "\n")
 
@@ -62,7 +65,7 @@ class SelfIdentityTests(_TempCase):
         self.assertEqual(me["platform"], "claude")
         self.assertEqual(me["id"], SID)
         self.assertEqual(me["confidence"], "exact")
-        self.assertEqual(me["cwd"], "C:/work")
+        self.assertEqual(me["cwd"], self.root)
 
     def test_self_ignores_env_id_missing_from_registry(self):
         with mock.patch.dict(os.environ,
