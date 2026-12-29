@@ -118,8 +118,8 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 5,395 lines of standard-library Python across `hcb.py` and
-  `native/*.py` (counted 2026-12-28 with `wc -l hcb.py native/*.py`).
+  packages. The working tree contains 5,589 lines of standard-library Python across `hcb.py` and
+  `native/*.py` (counted 2026-12-29 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
@@ -261,7 +261,7 @@ with a one-line envelope `[hcb from=<platform>:<id> reply="hcb send <id> \"...\"
 | status | Meaning | Exit code |
 |---|---|---|
 | `sent` | Accepted with a structured receipt, exit code `0`, or direct Claude idle acceptance | `0` |
-| `queued` | Queued behind an active turn (agentapi, Codex daemon, or busy direct Claude session) | `0` |
+| `queued` | Queued behind an active turn (agentapi, Codex daemon, Codex desktop queue, or busy direct Claude session) | `0` |
 | `received` | `inbox` returned messages | `0` |
 | `self` | `hcb list --self` proved the calling session's identity | `0` |
 | `failed` | Rejected or unreachable; see `detail` / `detail.reason` (e.g. `claude_session_unloaded`, `cross_session_refused`, `daemon_unreachable`) | `2` |
@@ -294,9 +294,12 @@ setting took effect immediately in a running `bypassPermissions` session without
 ### Rooms: multi-agent broadcasts
 
 Room `--resume` permits cold starts per recipient. Live Claude sessions still use the pipe;
-only unloaded sessions use resume. Codex tries the daemon first and falls back only if it is
-unreachable or does not know the thread. Timeouts never trigger a second attempt. Cold starts
-strip inherited session IDs. Use the recipient-specific `--from` in the reply envelope.
+only unloaded sessions use resume. Codex tries the daemon first, then the official `codex queue`
+channel when the thread is open in Codex Desktop 0.180+; `--resume` falls back only if the daemon is
+unreachable or does not know the thread, and cold-wakes closed threads. Without `--resume`, a cold
+Codex member (no daemon, no desktop lock) is recorded as `stored_for_pull`. Timeouts never trigger a
+second attempt. Cold starts strip inherited session IDs. Use the recipient-specific `--from` in the
+reply envelope.
 
 A room is a directory under `~/.hcb/rooms/<room>/` with an append-only `events.jsonl`. Every message
 is stored first, then fanned out: members with a live channel get it pushed, members without one
@@ -337,7 +340,7 @@ pushing twice.
  native/native-sessions.py                                  native/native-send.py
  "what is running"                                          "put bytes in the right door"
    • Antigravity conversation DB                              • Antigravity → agentapi HTTP
-   • Codex rollout files + thread store                       • Codex       → app-server WS
+   • Codex rollout files + thread store                       • Codex       → app-server WS / desktop queue
    • OS windows (EnumWindows) + ACC identity bindings
    • native/native-harnesses.py: WorkBuddy / DSH / ZCode
      / OpenCode / StepCode / PI-Desktop / MiniMax (read-only)
@@ -385,7 +388,7 @@ harnesses publish under the user profile:
 | Store | Default location |
 |---|---|
 | Antigravity | `~/.gemini/antigravity/` (`conversation_summaries.db`, `daemon/hub_*.json`) |
-| Codex | `~/.codex/sessions/` and the local `app-server` on `ws://127.0.0.1:4599` |
+| Codex | `~/.codex/sessions/`, `~/.codex/thread-writer-locks/`, `~/.codex/queue_1.sqlite`, and the local `app-server` on `ws://127.0.0.1:4599` |
 | Claude Desktop | `~/.claude/sessions/<pid>.json` and `<pid>.<hash>.key` |
 | ACC | `~/AppData/Local/acc/workspaces/` |
 | WorkBuddy | `~/.workbuddy/workbuddy.db`, `~/.workbuddy-ai/workbuddy.db`, `~/.workbuddy/sessions/<pid>.json` |
@@ -411,6 +414,7 @@ harnesses publish under the user profile:
 | Antigravity `agentapi` send timeout | 30 s | |
 | Codex daemon send timeout | 60 s | |
 | Codex `--resume` timeout | 300 s | Timeout returns `unknown`; rollout files are re-checked |
+| Codex desktop queue settle | 2.0 s | Polls `queued_items` (`mode=ro`) and rollout growth every 0.15 s |
 | Claude pipe auth settle | 0.8 s | Then read-only liveness polling every 0.1 s up to 2.5 s |
 | Claude hold observation window | 1.2 s | Interactive terminal default holds only: a transition to busy or an increase in `updatedAt` counts as activity |
 | Claude `--resume` timeout | 300 s | Timeout returns `unknown`; transcript `(mtime, size)` is re-checked |
@@ -455,6 +459,7 @@ required for normal use.
 │   ├── support.py
 │   ├── test_claude_verdict.py
 │   ├── test_cli.py
+│   ├── test_codex_queue.py
 │   ├── test_docs_contract.py
 │   ├── test_envelope_self_stdin.py
 │   ├── test_identity.py
@@ -479,7 +484,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 319 cases (counted 2026-12-28 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 334 cases (counted 2026-12-29 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -496,7 +501,7 @@ Repository rules (stable branch, scopes, merge topology, gates) are in
 |---|---|---|
 | Harness | An AI coding app whose native session Patchbay talks to (Antigravity, Codex, Claude Desktop). | `native/` |
 | Session / conversation / thread | One native conversation: Antigravity `conversationId`, Claude `sessionId`, Codex `threadId`. | `native/native-sessions.py`, `native/native-claude.py` |
-| Channel | The transport used for one delivery: `agentapi`, `codex-daemon`, `codex-exec-resume`, `claude-pipe`. | `native/native-send.py`, `native/native-claude.py` |
+| Channel | The transport used for one delivery: `agentapi`, `codex-daemon`, `codex-queue`, `codex-exec-resume`, `claude-pipe`. | `native/native-send.py`, `native/native-claude.py` |
 | ACC / participant | agents-can-communicate, the shared file-backed message store; a participant is an identity on that bus. | `hcb.py`, `acc` CLI |
 | Reply envelope | Single-line `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]` header added to AI-session sends so the receiver can answer directly. | `hcb.py` (`_with_envelope`) |
 | Self identity | Deterministic `(platform, id)` match of the calling process's environment against local registries; never guessed. | `hcb.py` (`detect_self`) |
@@ -513,7 +518,7 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 | Platform | Use | Channel | Role | Support level | Tested prerequisites |
 |---|---|---|---|---|---|
 | **Antigravity Desktop** | Discover conversations and inject into the live desktop session | Local HTTP `agentapi` on the language server; hub metadata in `~/.gemini/antigravity/daemon/hub_<port>.json` | Native desktop harness | ✅ Messages appear in the native window and the agent handles them there | Desktop app running with a live hub (PID and port checked); same-project rule applies to sends originating inside Antigravity (`cross_project_denied`) |
-| **Codex Desktop / CLI** | Discover threads and deliver a message or run one explicit turn | `app-server` WebSocket daemon on `ws://127.0.0.1:4599` (`codex-daemon`); explicit `--resume` through `codex exec resume` (`codex-exec-resume`) | Native harness, desktop + CLI | ✅ Delivery to threads closed in the desktop app; ❌ delivery to a thread open in the desktop app (`thread-store conflict`, writer lock held by the app) | Daemon running for plain `send`; `codex` CLI and rollout files present for `--resume` |
+| **Codex Desktop / CLI** | Discover threads and deliver a message or run one explicit turn | `app-server` WebSocket daemon on `ws://127.0.0.1:4599` (`codex-daemon`); official `codex queue` for a thread open in Codex Desktop 0.180+ (`codex-queue`); explicit `--resume` through `codex exec resume` (`codex-exec-resume`) | Native harness, desktop + CLI | ✅ Delivery to threads closed in the desktop app; ✅ live delivery to a thread open in Codex Desktop 0.180+ via `codex-queue` (`sent` when consumed, `queued` while the current turn is busy); ❌ cold threads without daemon stay `daemon_unreachable` unless `--resume` | Daemon running for plain `send`; Codex CLI 0.180+ for `codex queue`; `codex` CLI and rollout files present for `--resume` |
 | **Claude Desktop (Code tab)** | Discover Code-tab sessions, deliver over the per-session pipe, or wake an unloaded session | Per-session named pipe `\\.\pipe\LOCAL\cc-msg-*` (`claude-pipe`); explicit `--resume` through `claude -p --resume` | Native desktop harness | ✅ End-to-end verified by the peer's reply; permission-aware verdicts; unloaded tabs fail with `claude_session_unloaded` until `--resume` | Direct send needs a live pipe and `inbound=accept`. `hold(no-dialog)` fails before authentication; there is no Desktop approval button |
 | **ACC bus** | Read an inbox without waking a peer and reply to recorded messages | Shared file-backed ACC store through the local `acc` CLI | Cross-harness message bus | ✅ Inbox and reply verified | `acc` on `PATH`; this host attached as a participant (workspace resolved from local session records and events) |
 | **WorkBuddy** | Discover sessions from `workbuddy.db`; cold-wake one on request | `node <install>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id> --output-format json` (only with `--resume`; body over stdin, session cwd and `CODEBUDDY_CONFIG_DIR` set) | External harness | ✅ Discovery verified; 🟡 cold-wake measured on a live session (2026-12-24): the CLI finds the conversation, then reports `Authentication required. Please use /login` — `hcb` returns `failed` (`workbuddy_resume_cli_reported_error`) with a sign-in hint | `workbuddy.db` for discovery; the install directory comes from the Windows uninstall registry (`DisplayName` → `InstallLocation`); a signed-in lite CLI |

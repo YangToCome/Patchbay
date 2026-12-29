@@ -8,6 +8,28 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十五轮：Codex 0.180+ 桌面实时收件门 `codex queue` 接入（2026-12-29，未发布）
+
+**现场记录**：Windows 商店版 Codex Desktop（`ChatGPT.exe` + 内嵌 `codex.exe app-server --stdio`）不监听
+`ws://127.0.0.1:4599`；用户正打开的线程在 `~/.codex/thread-writer-locks/<tid>.lock` 上持有 Win32 字节
+范围独占锁，旧 `send_codex` 报 `daemon_unreachable`、`resume_codex` 报 `thread locked by desktop app`。
+
+**官方新门**：`codex-cli 0.180.0` 的 `codex queue --thread <threadId> --message <TEXT>` 将消息原子插入
+`~/.codex/queue_1.sqlite` 的 `queued_items`，不争抢 `.lock`；stdout 回执
+`Queued message <msg_uuid> for thread <thread_uuid>.`。真机向正打开并持锁的线程入队后，不到 1 秒记录即被
+桌面端取走并触发窗口回复。
+
+**接入**：`native-send.py` 新增 `_desktop_thread_locked`（非阻塞锁探测区分活跃锁与死锁残留文件）与
+`queue_codex`（`channel=codex-queue`；观察窗内以 `queued_items` 只读 `mode=ro` 出队或 rollout 增长判
+`sent`，仍排队判 `queued`；CLI 失败报 `codex_queue_failed`）。`send_codex` 在 daemon 不可达/未知线程/撞锁时
+且目标正被桌面持有时转走队列；冷线程绝不入队，保持 `daemon_unreachable`。`resume_codex` 撞锁时无缝转队列。
+`hcb room send` 无 `--resume` 时冷 Codex 成员记 `stored_for_pull`，带 `--resume` 时桌面打开的走
+`codex-queue`、后台冷线程走 `codex-exec-resume`。`native-sessions.py` 给桌面持有线程标记
+`status=openInDesktop`，`hcb list` 文本同步显示。
+
+**验证**：`tests/test_codex_queue.py` 以临时目录隔离 `CODEX_SESSIONS`、`CODEX_LOCKS_DIR`、`CODEX_QUEUE_DB`，
+覆盖锁探测、队列消费/排队/失败、冷线程不入队、resume 转队列与房间混合扇出；全套 334 项单测通过。
+
 ## 第十四轮：四工具群聊的混合投递与回信身份（2026-12-28，未发布）
 
 **现场记录**：Antigravity、Claude、Codex、WorkBuddy 联调中，第 2 条消息正文自称 Codex，

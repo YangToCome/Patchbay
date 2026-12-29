@@ -78,8 +78,8 @@ python hcb.py send <id> "消息正文" --raw
 # 兼容的显式旗标（一般无需使用）
 python hcb.py send --agy <conversationId> "消息正文" --title "标题"
 python hcb.py send --claude <sessionId|pid> "消息正文"
-python hcb.py send --codex <threadId> "消息正文"          # 仅 daemon 投递
-python hcb.py send --codex-resume <threadId> "消息正文"   # 显式跑一轮
+python hcb.py send --codex <threadId> "消息正文"          # daemon 投递；桌面打开的线程自动走 codex queue
+python hcb.py send --codex-resume <threadId> "消息正文"   # 显式跑一轮；桌面打开的线程自动转 codex queue
 
 # 新接入七款工具的显式旗标（别名：--pi-desktop / --minmax / --minmaxcode）
 python hcb.py send --workbuddy <sessionId> "消息正文" --resume   # 冷唤醒
@@ -107,14 +107,14 @@ python hcb.py send --minimax <sessionId> "消息正文"              # 仅房间
 
 返回 JSON：`{ok, action, status, channel, target, detail}`
 
-`channel` 取值：`agentapi`（Antigravity）、`codex-daemon`、`codex-exec-resume`、`claude-pipe`
+`channel` 取值：`agentapi`（Antigravity）、`codex-daemon`、`codex-queue`（桌面打开的 Codex 线程）、`codex-exec-resume`、`claude-pipe`
 （Claude Desktop Code 会话）、`workbuddy-resume`、`dsh-headless`、`zcode-resume`、`opencode-run`、
 `stepcode-http`、`pi-pull`、`minimax-pull`。
 
 | status | 含义 | 你该做什么 |
 |---|---|---|
-| `sent` | 有结构化回执（agentapi recipientId / daemon started_turn / resume 退出码 0），或 Claude 直投模式空闲时接受（`detail.delivery=accepted`） | 可以等待对方处理 |
-| `queued` | 已排队（agentapi/Codex 对方正在运行；或 Claude 直投模式目标原为 busy，`detail.delivery=queued_on_busy_session`） | 无需动作，对方下轮会收到 |
+| `sent` | 有结构化回执（agentapi recipientId / daemon started_turn / codex-queue 已被桌面消费 / resume 退出码 0），或 Claude 直投模式空闲时接受（`detail.delivery=accepted`） | 可以等待对方处理 |
+| `queued` | 已排队（agentapi/Codex 对方正在运行；`codex-queue` 仍在 `queued_items` 等当前回合结束；或 Claude 直投模式目标原为 busy，`detail.delivery=queued_on_busy_session`） | 无需动作，对方下轮会收到 |
 | `failed` | 失败。`detail.reason` 给分类原因（`daemon_unreachable`、`cross_session_refused`、`claude_session_unloaded`、`claude_session_already_live`、同项目限制、线程被锁等） | 按原因处理，不要盲目重试 |
 | `unknown` | 没有确认送达。交互式 Claude CLI 的 `detail.reason=claude_inbound_held` 分两类：默认暂挂 `held_for_approval`、设置暂挂 `held_by_policy` | 前者请目标用户查看终端提示；后者检查生效策略。**不要自动重发** |
 
@@ -205,8 +205,7 @@ python hcb.py room history demo --limit 20          # 回看历史
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
-2. **Codex 桌面 App 正打开的线程被锁定**：daemon 投递与外部 resume 都可能报
-   `active writer` / `thread-store conflict`（failed，detail 有原因）。resume 成功 ≠ 实时出现在用户正打开的窗口——对方之后打开该线程才能看到。daemon 未启动时返回 `detail.reason="daemon_unreachable"`，先启动 `codex app-server --listen ws://127.0.0.1:4599`。
+2. **Codex 桌面实时收件门（0.180+）**：正开在 Codex Desktop 的线程持有 `thread-writer-locks/<tid>.lock` 活跃锁，`hcb list` 标记 `status=openInDesktop`。此时普通 `send` 与 `--resume` 都自动走官方 `codex queue`（`channel=codex-queue`），消息秒级送入桌面窗口并触发回复；`detail.delivery=accepted_by_desktop` 判 `sent`，仍在 `queued_items` 中排队判 `queued`，CLI 失败返回 `codex_queue_failed`。后台未打开的冷线程绝不塞离线队列：daemon 不可达时返回 `detail.reason="daemon_unreachable"`（先启动 `codex app-server --listen ws://127.0.0.1:4599`，或显式 `--resume` 冷唤醒；房间无 `--resume` 扇出记为 `stored_for_pull`）。
 3. **Antigravity 非项目（文件夹类）会话**走公开 API 端点，网络代理断开或地区受限时整批 turn 失败（400 User location is not supported）。项目会话走专用端点相对稳定。
 4. **Antigravity 桌面会话不加载 ACC MCP**：它收消息不需要 MCP（ACC hook 自动注入下一轮）；
    让它回信用上文第 3 节的标准话术即可。

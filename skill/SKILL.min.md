@@ -36,7 +36,9 @@ Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非�
 仅交互终端默认挂起才有 `unknown(held_for_approval)`（默认 5 分钟过期）；终端显式挂起为 `unknown(held_by_policy)`，等策略允许，不按该期限过期。
 回信：直投消息按信封里的 `hcb send <senderId>` 回复；ACC inbox 消息按 `hcb reply <messageId>` 回复；
 房间消息按信封里的 `hcb room send <room> --from <member_key> --reply-to <eventId> "..."` 回复。
-限制：agy 投递受同项目限制，跨项目报 `PermissionDenied`；Codex 正在桌面 App 打开的线程被锁定；
+限制：agy 投递受同项目限制，跨项目报 `PermissionDenied`；Codex 正开在 Codex Desktop（0.180+）的线程自动经
+`codex queue` 实时投递（`channel=codex-queue`，`sent`/`queued`，`hcb list` 显示 `status=openInDesktop`），
+后台冷线程仍报 `daemon_unreachable`（房间无 `--resume` 记 `stored_for_pull`）；
 Claude 已卸载标签页普通 send 报 `claude_session_unloaded`，需显式 `--resume` 唤醒；
 WorkBuddy/DSH/ZCode/OpenCode 普通 send 报 `*_requires_resume`，需显式 `--resume`；
 PI-Desktop/MiniMax 无入站门，报 `pi_pull_only`/`minimax_pull_only`，改用 `hcb room`；StepCode 需显式 `HCB_STEPCODE_COOKIE`。
