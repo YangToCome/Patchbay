@@ -22,6 +22,7 @@ AGY_EXE = shutil.which("agy") or os.path.join(
     HOME, "AppData", "Local", "magpie-agy-cli", "agy.exe")
 ACC_DATA = os.path.join(HOME, "AppData", "Local", "acc", "workspaces")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
+CODEX_LOCKS_DIR = os.path.join(HOME, ".codex", "thread-writer-locks")
 CODEX_SEND = shutil.which("codex-sendmessage") or os.path.join(
     HOME, ".local", "bin", "codex-sendmessage.exe")
 CODEX_WS_HOST = "127.0.0.1"
@@ -330,6 +331,49 @@ def _rollout_thread_id(path):
     return _read_session_meta_id(path) or m.group(1).lower()
 
 
+def _desktop_thread_locked(tid):
+    """该 Codex 线程是否正被桌面进程持有活跃 writer 锁（只读探测）。
+
+    未加锁的残留 ``.lock`` 文件加锁会成功并立即释放 -> False；
+    加锁抛 PermissionError/OSError -> 桌面端真实持有 -> True。
+    """
+    path = os.path.join(CODEX_LOCKS_DIR, "%s.lock" % tid)
+    if not os.path.isfile(path):
+        return False
+    try:
+        fh = open(path, "r+b")
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            return False
+        import fcntl
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        fh.close()
+
+
 def codex_threads():
     """Codex 线程清单（与桌面 App 共享 CODEX_HOME）。
     codex-sendmessage sessions 给名称/预览/CWD；rollout 文件给完整 id 与 mtime。"""
@@ -389,7 +433,8 @@ def codex_threads():
             "threadId": tid,
             "title": info.get("title") or first_user[:40],
             "cwd": meta.get("cwd") or info.get("cwd") or "",
-            "status": info.get("status", "notLoaded"),
+            "status": ("openInDesktop" if _desktop_thread_locked(tid)
+                       else info.get("status", "notLoaded")),
             "lastActivity": datetime.fromtimestamp(os.path.getmtime(f), timezone.utc).isoformat(),
             "rollout": f,
             "rollouts": sorted(by_thread[tid],

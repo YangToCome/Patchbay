@@ -104,7 +104,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 5,395 行标准库 Python（2026-12-28 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 5,589 行标准库 Python（2026-12-29 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -244,7 +244,7 @@ hcb reply <messageId> --stdin < reply.txt
 | status | 含义 | 退出码 |
 |---|---|---|
 | `sent` | 有结构化回执、退出码 `0`，或 Claude 直投模式空闲时接受 | `0` |
-| `queued` | 排在正在运行的回合之后（agentapi、Codex daemon 或忙碌的 Claude 直投会话） | `0` |
+| `queued` | 排在正在运行的回合之后（agentapi、Codex daemon、Codex 桌面队列或忙碌的 Claude 直投会话） | `0` |
 | `received` | `inbox` 返回了消息 | `0` |
 | `self` | `hcb list --self` 已证明当前调用会话的身份 | `0` |
 | `failed` | 被拒绝或不可达，原因见 `detail` / `detail.reason`（如 `claude_session_unloaded`、`cross_session_refused`、`daemon_unreachable`） | `2` |
@@ -275,8 +275,10 @@ hcb reply <messageId> --stdin < reply.txt
 ### 房间：多智能体广播
 
 房间 `--resume` 按成员授权冷启动。在线 Claude 仍走管道，只有未挂载会话才冷启动。Codex 优先走
-守护进程，仅在不可达或不认识该线程时回退；超时不重发。冷启动会清除继承的会话身份。回复时
-请使用推送信封中为收件人生成的 `--from`。
+守护进程，随后对正开在 Codex Desktop 0.180+ 的线程走官方 `codex queue`；仅在守护进程不可达或
+不认识该线程时才回退，并冷唤醒已关闭线程。不带 `--resume` 时，后台冷 Codex 成员（无守护进程、
+无桌面锁）记为 `stored_for_pull`。超时不重发。冷启动会清除继承的会话身份。回复时请使用推送信封中
+为收件人生成的 `--from`。
 
 一个房间就是 `~/.hcb/rooms/<room>/` 下的目录，里面有一条追加写的 `events.jsonl`。消息先落盘、再扇出：
 有实时通道的成员被直接推送；没有通道的成员（PI-Desktop、MiniMax 会话、未挂载的冷会话）记为
@@ -315,7 +317,7 @@ hcb room history demo --limit 20
  native/native-sessions.py                                  native/native-send.py
  “谁在跑”                                                   “把字节放进正确的门”
    • Antigravity 会话库                                       • Antigravity → agentapi HTTP
-   • Codex rollout 文件 + 线程存储                            • Codex       → app-server WS
+   • Codex rollout 文件 + 线程存储                            • Codex       → app-server WS / 桌面队列
    • 系统窗口（EnumWindows）+ ACC 身份绑定
    • native/native-harnesses.py：WorkBuddy / DSH / ZCode
      / OpenCode / StepCode / PI-Desktop / MiniMax（只读）
@@ -355,7 +357,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | 存储 | 默认位置 |
 |---|---|
 | Antigravity | `~/.gemini/antigravity/`（`conversation_summaries.db`、`daemon/hub_*.json`） |
-| Codex | `~/.codex/sessions/` 与本机 `ws://127.0.0.1:4599` 上的 `app-server` |
+| Codex | `~/.codex/sessions/`、`~/.codex/thread-writer-locks/`、`~/.codex/queue_1.sqlite` 与本机 `ws://127.0.0.1:4599` 上的 `app-server` |
 | Claude Desktop | `~/.claude/sessions/<pid>.json` 与 `<pid>.<hash>.key` |
 | ACC | `~/AppData/Local/acc/workspaces/` |
 | WorkBuddy | `~/.workbuddy/workbuddy.db`、`~/.workbuddy-ai/workbuddy.db`、`~/.workbuddy/sessions/<pid>.json` |
@@ -381,6 +383,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | Antigravity `agentapi` 投递超时 | 30 秒 | |
 | Codex daemon 投递超时 | 60 秒 | |
 | Codex `--resume` 超时 | 300 秒 | 超时返回 `unknown`，并重新检查 rollout 文件 |
+| Codex 桌面队列观察窗 | 2.0 秒 | 每 0.15 秒以 `mode=ro` 查询 `queued_items` 并检查 rollout 增长 |
 | Claude 管道鉴权等待 | 0.8 秒 | 之后每 0.1 秒只读探活一次，最多 2.5 秒 |
 | Claude 暂挂观察窗 | 1.2 秒 | 仅限交互终端默认暂挂：新进入 busy 或 `updatedAt` 增长才算有活动 |
 | Claude `--resume` 超时 | 300 秒 | 超时返回 `unknown`，并重新检查转录文件 `(mtime, size)` |
@@ -424,6 +427,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── support.py
 │   ├── test_claude_verdict.py
 │   ├── test_cli.py
+│   ├── test_codex_queue.py
 │   ├── test_docs_contract.py
 │   ├── test_envelope_self_stdin.py
 │   ├── test_identity.py
@@ -446,7 +450,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：319 项（2026-12-28 以 `python -m unittest discover -s tests -v` 统计）。
+- **工作树单测规模**：334 项（2026-12-29 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -462,7 +466,7 @@ git diff --check
 |---|---|---|
 | Harness | 与 Patchbay 对话的 AI 编码应用及其原生会话（Antigravity、Codex、Claude Desktop）。 | `native/` |
 | 会话 / conversation / thread | 一个原生会话：Antigravity `conversationId`、Claude `sessionId`、Codex `threadId`。 | `native/native-sessions.py`、`native/native-claude.py` |
-| 通道（Channel） | 单次投递使用的传输方式：`agentapi`、`codex-daemon`、`codex-exec-resume`、`claude-pipe`。 | `native/native-send.py`、`native/native-claude.py` |
+| 通道（Channel） | 单次投递使用的传输方式：`agentapi`、`codex-daemon`、`codex-queue`、`codex-exec-resume`、`claude-pipe`。 | `native/native-send.py`、`native/native-claude.py` |
 | ACC / participant | agents-can-communicate，跨 harness 的共享文件型消息存储；participant 是总线上的消息身份。 | `hcb.py`、`acc` CLI |
 | 回邮信封 | 为 AI 会话发送前置的单行 `[hcb from=<platform>:<id> reply="hcb send <id> \"...\""]` 头，收信方可直接回信。 | `hcb.py`（`_with_envelope`） |
 | 自身身份（Self identity） | 将当前进程环境变量与本地权威注册表交叉校验得到的确定性 `(platform, id)`，不猜测。 | `hcb.py`（`detect_self`） |
@@ -479,7 +483,7 @@ git diff --check
 | 平台 | 用途 | 接入通道 | 角色 | 当前支持级别 | 实测前置条件 |
 |---|---|---|---|---|---|
 | **Antigravity Desktop** | 发现会话并向运行中的桌面会话注入消息 | 语言服务器上的本地 HTTP `agentapi`；hub 元数据在 `~/.gemini/antigravity/daemon/hub_<port>.json` | 原生桌面 harness | ✅ 消息出现在原生窗口，agent 就在窗口里处理 | 桌面版运行中且有存活 hub（校验 PID 与端口）；在 Antigravity 会话内发起的跨项目发送受同项目规则约束（`cross_project_denied`） |
-| **Codex Desktop / CLI** | 发现线程并投递消息，或显式跑一轮 | `ws://127.0.0.1:4599` 上的 `app-server` WebSocket daemon（`codex-daemon`）；显式 `--resume` 走 `codex exec resume`（`codex-exec-resume`） | 原生 harness，桌面 + CLI | ✅ 对在桌面 App 里已关闭的线程；❌ 对正在桌面 App 打开的线程（`thread-store conflict`，App 持有写锁） | 普通 `send` 需 daemon 运行；`--resume` 需 `codex` CLI 与 rollout 文件存在 |
+| **Codex Desktop / CLI** | 发现线程并投递消息，或显式跑一轮 | `ws://127.0.0.1:4599` 上的 `app-server` WebSocket daemon（`codex-daemon`）；正开在 Codex Desktop 0.180+ 的线程走官方 `codex queue`（`codex-queue`）；显式 `--resume` 走 `codex exec resume`（`codex-exec-resume`） | 原生 harness，桌面 + CLI | ✅ 对在桌面 App 里已关闭的线程；✅ 对正开在 Codex Desktop 0.180+ 的线程经 `codex-queue` 实时送达（被消费判 `sent`，当前回合忙判 `queued`）；❌ 无 daemon 且未在桌面打开的冷线程保持 `daemon_unreachable`，除非显式 `--resume` | 普通 `send` 需 daemon 运行；`codex queue` 需 Codex CLI 0.180+；`--resume` 需 `codex` CLI 与 rollout 文件存在 |
 | **Claude Desktop（Code 标签页）** | 发现 Code 标签页会话、经每会话管道投递，或唤醒已卸载会话 | 每会话命名管道 `\\.\pipe\LOCAL\cc-msg-*`（`claude-pipe`）；显式 `--resume` 走 `claude -p --resume` | 原生桌面 harness | ✅ 端到端，以对方回信验证；权限感知判定；已卸载标签页返回 `claude_session_unloaded`，需 `--resume` | 直投需管道存活且 `inbound=accept`。`hold(no-dialog)` 在鉴权前失败，桌面端没有跨会话批准按钮 |
 | **ACC 总线** | 读收件箱（不唤醒对端）并回复已记录消息 | 经本机 `acc` CLI 访问共享文件型 ACC 存储 | 跨 harness 消息总线 | ✅ 收件箱与回复均已实测 | `acc` 在 `PATH` 里；本机已 attach 为 participant（工作区由本地会话记录与事件解析） |
 | **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <安装目录>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id> --output-format json`（仅 `--resume`；正文走 stdin，带上会话 cwd 与 `CODEBUDDY_CONFIG_DIR`） | 外部 harness | ✅ 发现已实测；🟡 冷唤醒已在活会话上实测（2026-12-24）：CLI 能找到会话，但提示 `Authentication required. Please use /login` —— `hcb` 返回 `failed`（`workbuddy_resume_cli_reported_error`）并附登录提示 | 发现需 `workbuddy.db`；安装目录取自 Windows 卸载注册表（`DisplayName` → `InstallLocation`）；需已登录的 lite CLI |

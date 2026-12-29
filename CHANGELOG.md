@@ -6,6 +6,17 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ## Unreleased
 
+### Added
+
+- Codex 0.180+ desktop live queue channel `codex-queue`: threads held open in Codex
+  Desktop (active `thread-writer-locks/<tid>.lock`) are delivered through the official
+  `codex queue` command without a daemon or `--resume`, both for `hcb send` and
+  `hcb room send`. The verdict is `sent` once the desktop consumes the item (or the
+  rollout grows) and `queued` while it still sits in `queued_items`. Cold threads never
+  enter the offline queue: they keep `daemon_unreachable` (room fan-out without
+  `--resume` records `stored_for_pull`), and `--resume` cold-wakes them. `hcb list`
+  marks open threads as `status=openInDesktop`.
+
 ### Fixed
 
 - Room `--resume` keeps live Claude sessions on the pipe and tries the Codex daemon before
