@@ -262,9 +262,10 @@ def do_list(args):
                     bool(s.get("activeInWindow")),
                     (s.get("acc") or {}).get("participant")))
             for t in d["codex"]["sessions"][:15]:
-                lines.append("codex   %s%s  %s  cwd=%s last=%s acc=%s" % (
+                lines.append("codex   %s%s  %s  status=%s cwd=%s last=%s acc=%s" % (
                     t["threadId"], " [self]" if t.get("self") else "",
                     str(t.get("title") or "")[:38],
+                    str(t.get("status") or ""),
                     str(t.get("cwd") or "")[:46],
                     str(t.get("lastActivity") or "")[:19],
                     (t.get("acc") or {}).get("participant")))
@@ -1253,6 +1254,11 @@ def _room_pusher(member, payload):
                "--codex", sid, "--stdin"]
         result = _room_run_child(cmd, body)
         detail = result.get("detail")
+        if (not resume and result.get("status") == "failed"
+                and isinstance(detail, dict)
+                and detail.get("reason") == "daemon_unreachable"):
+            return {"delivery": "stored_for_pull",
+                    "channel": result.get("channel"), "detail": detail}
         if (resume and result.get("status") == "failed" and isinstance(detail, dict)
                 and detail.get("reason") in ("daemon_unreachable", "no root codex session",
                                              "daemon does not know this thread")):

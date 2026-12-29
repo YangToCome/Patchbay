@@ -25,7 +25,7 @@ native-send.py -- 向一个原生会话发送消息（在原生界面可见、�
 
 返回 JSON: {ok, status, channel, target, detail}   ok = status in (sent, queued)
 """
-import argparse, glob, json, os, re, shutil, socket, subprocess, sys
+import argparse, glob, json, os, re, shutil, socket, sqlite3, subprocess, sys, time
 
 import runpy
 
@@ -36,6 +36,9 @@ child_env = runpy.run_path(os.path.join(os.path.dirname(__file__), "identity_env
 HOME = os.path.expanduser("~")
 AGY_DAEMON = os.path.join(HOME, ".gemini", "antigravity", "daemon")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
+CODEX_LOCKS_DIR = os.path.join(HOME, ".codex", "thread-writer-locks")
+CODEX_QUEUE_DB = os.path.join(HOME, ".codex", "queue_1.sqlite")
+CODEX_QUEUE_SETTLE = 2.0
 CODEX_WS_HOST = "127.0.0.1"
 CODEX_WS_PORT = 4599
 CODEX_WS_URL = "ws://%s:%d" % (CODEX_WS_HOST, CODEX_WS_PORT)
@@ -324,11 +327,141 @@ def _classify_send_error(text):
     return None
 
 
+CODEX_QUEUE_RECEIPT = re.compile(
+    r"Queued message ([0-9a-fA-F-]{36}) for thread ([0-9a-fA-F-]{36})")
+
+
+def _desktop_thread_locked(tid):
+    """该 Codex 线程是否正被桌面进程持有活跃 writer 锁（只读探测）。
+
+    ``thread-writer-locks/<tid>.lock`` 存在但未被持有时只是死锁残留文件，
+    必须尝试非阻塞加锁来区分：加锁成功 -> 释放并返回 False；加锁失败
+    （EACCES / PermissionError）-> 证明桌面端真实持有 -> 返回 True。
+    """
+    path = os.path.join(CODEX_LOCKS_DIR, "%s.lock" % tid)
+    if not os.path.isfile(path):
+        return False
+    try:
+        fh = open(path, "r+b")
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            return False
+        import fcntl
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        fh.close()
+
+
+def _queued_item_pending(queued_id):
+    """只读查询 queued_items：True=仍在排队，False=已被桌面端取走，None=未知。"""
+    if not queued_id or not os.path.isfile(CODEX_QUEUE_DB):
+        return None
+    con = None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % CODEX_QUEUE_DB, uri=True)
+        row = con.execute("SELECT 1 FROM queued_items WHERE id = ?",
+                          (queued_id,)).fetchone()
+        return row is not None
+    except Exception:
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def queue_codex(tid, text, settle_window=None):
+    """经官方 ``codex queue`` 向正打开的桌面窗口实时投递，并结构化核验消费。"""
+    if settle_window is None:
+        settle_window = CODEX_QUEUE_SETTLE
+    thread, rollouts, err = _resolve_rollout(tid)
+    if err:
+        return emit("failed", "codex-queue", tid, err)
+    if thread:
+        tid = thread
+    before = _rollout_snapshot(rollouts)
+    cmd = [CODEX_EXE, "queue", "--thread", tid, "--message", text]
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=30,
+                           env=child_env(),
+                           stdin=subprocess.DEVNULL,
+                           creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return emit("failed", "codex-queue", tid,
+                    {"reason": "codex_queue_timeout"})
+    except Exception as exc:
+        return emit("failed", "codex-queue", tid, f"spawn failed: {exc}")
+    out = p.stdout.decode("utf-8", errors="replace")
+    errtext = p.stderr.decode("utf-8", errors="replace")
+    if p.returncode != 0:
+        return emit("failed", "codex-queue", tid,
+                    {"reason": "codex_queue_failed",
+                     "exitCode": p.returncode,
+                     "response": (out + errtext).strip()[:500]})
+    m = CODEX_QUEUE_RECEIPT.search(out)
+    queued_id = m.group(1) if m else None
+    deadline = time.time() + max(0.0, settle_window)
+    while True:
+        if _queued_item_pending(queued_id) is False:
+            return emit("sent", "codex-queue", tid,
+                        {"delivery": "accepted_by_desktop",
+                         "queuedMessageId": queued_id})
+        _thread, after_files, _err = _resolve_rollout(tid)
+        if _rollout_changed(before, _rollout_snapshot(after_files or rollouts)):
+            return emit("sent", "codex-queue", tid,
+                        {"delivery": "accepted_by_desktop",
+                         "queuedMessageId": queued_id})
+        if time.time() >= deadline:
+            break
+        time.sleep(0.15)
+    return emit("queued", "codex-queue", tid,
+                {"delivery": "queued_in_sqlite",
+                 "queuedMessageId": queued_id,
+                 "note": "queued for active desktop session; will run when "
+                         "current turn finishes"})
+
+
+def _desktop_queue_if_open(tid, text):
+    """目标线程正被桌面端打开时走 codex queue；否则返回 None。"""
+    thread, _rollouts, err = _resolve_rollout(tid)
+    if err:
+        return None
+    target = thread or tid
+    if not _desktop_thread_locked(target):
+        return None
+    return queue_codex(target, text)
+
+
 def send_codex(tid, text):
-    """投递模式：仅走 daemon（codex-sendmessage send --json）。
-    判定只认结构化 delivery 字段（queued_on_active_turn / started_turn）。
-    daemon 未知线程 -> failed（提示显式 --codex-resume），不自动改道。"""
+    """投递模式：优先 daemon（codex-sendmessage send --json）；daemon 不可达或
+    不认识该线程时，若该线程正被桌面端打开（活跃 writer 锁）则自动走官方
+    ``codex queue`` 实时送入桌面窗口；冷线程绝不塞离线队列。"""
     if not daemon_reachable():
+        res = _desktop_queue_if_open(tid, text)
+        if res is not None:
+            return res
         return emit("failed", "codex-daemon", tid,
                     {"reason": "daemon_unreachable",
                      "note": "start the Codex app-server first: "
@@ -361,6 +494,12 @@ def send_codex(tid, text):
     reason = _classify_send_error(combined)
     if reason:
         detail["reason"] = reason
+    if (reason == "daemon_unreachable"
+            or reason == "daemon does not know this thread"
+            or reason.startswith("thread locked")):
+        res = _desktop_queue_if_open(tid, text)
+        if res is not None:
+            return res
     return emit("failed", "codex-daemon", tid, detail)
 
 
@@ -397,6 +536,8 @@ def resume_codex(tid, text, model=None, bypass=False):
         return emit("failed", "codex-exec-resume", tid,
                     "thread not found in CODEX_HOME sessions")
     tid = thread
+    if _desktop_thread_locked(tid):
+        return queue_codex(tid, text)
     rollout = rollouts[0]
     before = _rollout_snapshot(rollouts)
     cmd = [CODEX_EXE, "exec", "--skip-git-repo-check"]  # 仅跳过目录信任检查, 不涉及审批/沙箱
@@ -429,6 +570,8 @@ def resume_codex(tid, text, model=None, bypass=False):
                     {"note": "message appended to rollout; turn finished",
                      "tail": out.strip()[-400:] or None})
     if "thread-store conflict" in combined or "active writer" in combined:
+        if _desktop_thread_locked(tid):
+            return queue_codex(tid, text)
         return emit("failed", "codex-exec-resume", tid,
                     {"reason": "thread locked by desktop app (open thread); "
                                "close it in Codex app or message a different thread"})
