@@ -559,15 +559,25 @@ def resume_codex(tid, text, model=None, bypass=False):
     _thread, after_files, _err = _resolve_rollout(tid)
     delivered = _rollout_changed(before, _rollout_snapshot(after_files or rollouts))
     if timed_out:
-        note = ("timeout; message appended to rollout (turn may still be running)"
-                if delivered else "timeout; no rollout change observed")
-        return emit("unknown", "codex-exec-resume", tid, {"note": note, "rollout": rollout})
+        if delivered:
+            detail = {
+                "visibleInDesktop": False,
+                "reason": "codex_not_loaded_reopen_to_view",
+                "note": "该会话未在桌面端打开；消息已写入 rollout，执行超时、结果尚未确认。重新打开该会话查看已写入内容。",
+                "rollout": rollout,
+            }
+        else:
+            detail = {"note": "timeout; no rollout change observed",
+                      "rollout": rollout}
+        return emit("unknown", "codex-exec-resume", tid, detail)
     out = p.stdout.decode("utf-8", errors="replace")
     err = p.stderr.decode("utf-8", errors="replace")
     combined = out + err
     if p.returncode == 0:
         return emit("sent", "codex-exec-resume", tid,
-                    {"note": "message appended to rollout; turn finished",
+                    {"visibleInDesktop": False,
+                     "reason": "codex_not_loaded_reopen_to_view",
+                     "note": "该会话未在桌面端打开，需重新打开才能看到消息",
                      "tail": out.strip()[-400:] or None})
     if "thread-store conflict" in combined or "active writer" in combined:
         if _desktop_thread_locked(tid):

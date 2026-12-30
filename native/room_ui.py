@@ -916,6 +916,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .k-system{color:var(--dim)}
 .receipt-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:4px 0;border-bottom:1px dashed var(--line);font-size:12px}
 .receipt-row:last-child{border-bottom:0}
+.receipt-hint{flex-basis:100%;color:var(--warn);font-size:11px}
 .d-sent{color:var(--ok)}.d-queued{color:var(--warn)}.d-failed{color:var(--err)}.d-stored_for_pull,.d-stored_pull_only{color:var(--muted)}.d-unknown{color:var(--warn)}
 .right{width:420px;flex:0 0 420px;background:var(--bg2);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .right.collapsed{display:none}
@@ -1316,15 +1317,26 @@ function eventHtml(e){
     '</article>';
   return html;
 }
+function receiptHint(detail){
+  if(!detail||typeof detail!=="object")return "";
+  if(detail.visibleInDesktop===false||
+     detail.reason==="codex_not_loaded_reopen_to_view"){
+    return "该会话未在桌面端打开，需重新打开才能看到消息";
+  }
+  return "";
+}
 function receiptsHtml(list){
   if(!list||!list.length)return '<div class="trace-count" style="color:var(--muted)">该消息暂无持久化投递回执（可能为历史消息或旧版本写入）。</div>';
   var out="";
   list.forEach(function(d){
     var st=d.delivery||"unknown";
+    var hint=receiptHint(d.detail);
+    var detailHtml=hint?'<span class="receipt-hint">'+esc(hint)+'</span>':
+      (d.detail?'<span class="trace-count" style="color:var(--muted)">'+esc(JSON.stringify(d.detail))+'</span>':"");
     out+='<div class="receipt-row"><span>'+badge(platOf(d.member))+'</span><span class="member-id">'+esc(d.member)+'</span>'+
       '<span class="d-'+esc(st)+'"><b>'+esc(st)+'</b></span>'+
       (d.channel?'<span class="msg-tag">'+esc(d.channel)+'</span>':"")+
-      (d.detail?'<span class="trace-count" style="color:var(--muted)">'+esc(JSON.stringify(d.detail))+'</span>':"")+
+      detailHtml+
       '</div>';
   });
   return out;

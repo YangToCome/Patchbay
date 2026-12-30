@@ -736,7 +736,9 @@ const html = ui.eventHtml({seq: 9, from: "codex:cold", body: "hello",
       reason: "codex_not_loaded_reopen_to_view",
       note: "该会话未在桌面端打开，需重新打开才能看到消息"
     }}]});
-const receipt = (html.match(/<details class="fold msg-receipts">([\s\S]*?)<\\/details>/) || [])[1] || "";
+const receiptStart = html.indexOf('<details class="fold msg-receipts">');
+const receiptEnd = html.indexOf("</details>", receiptStart);
+const receipt = receiptStart >= 0 && receiptEnd >= 0 ? html.slice(receiptStart, receiptEnd) : "";
 if(!receipt) throw new Error("missing delivery receipt fold");
 if(receipt.indexOf("receipt-hint") < 0 ||
    receipt.indexOf("该会话未在桌面端打开，需重新打开才能看到消息") < 0){
@@ -745,7 +747,10 @@ if(receipt.indexOf("receipt-hint") < 0 ||
 if(receipt.indexOf("visibleInDesktop") >= 0){
   throw new Error("raw JSON should be replaced by the localized hint");
 }
-if(/<details[^>]*\\bopen\\b/.test(html)) throw new Error("receipt must stay collapsed");
+if(receiptStart >= 0 && html.slice(receiptStart, receiptStart + 80).indexOf(" open") >= 0){
+  throw new Error("receipt must stay collapsed");
+}
+console.log("OK");
 """
         self.run_ui_probe(probe)
 
