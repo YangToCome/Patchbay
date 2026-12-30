@@ -517,6 +517,25 @@ class RoomRoleTests(_RoomCase):
         with self.assertRaises(self.room.RoomError):
             self.room.set_member_role("missing", "claude:id2", "主控")
 
+    def test_set_member_role_accepts_reset_aliases(self):
+        self.room.create_room("roles", members=[
+            {"key": "claude:id2", "platform": "claude", "id": "id2"},
+        ])
+        aliases = ("member", "auto", "default", "Member")
+        for alias in aliases:
+            code, _ = self.cli(["room", "role", "roles", "claude:id2", "首相"])
+            self.assertEqual(code, 0)
+            code, out = self.cli(["room", "role", "roles", "claude:id2", alias])
+            payload = json.loads(out)
+            self.assertEqual(code, 0, alias)
+            self.assertEqual(payload["role"], "member", alias)
+            meta = self.room.read_meta("roles")
+            self.assertEqual(meta["members"][0]["role"], "member", alias)
+        # Blank roles must still be rejected to prevent accidental submits.
+        for blank in ("", "   "):
+            with self.assertRaises(self.room.RoomError):
+                self.room.set_member_role("roles", "claude:id2", blank)
+
     def test_send_role_is_recorded_and_syncs_member_role(self):
         self.room.create_room("roles", members=[
             {"key": "agy:id1", "platform": "agy", "id": "id1"},

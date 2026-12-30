@@ -159,8 +159,12 @@ class _UICase(unittest.TestCase):
             "applyNarrowLayout:applyNarrowLayout,"
             "traceEmptyHtml:traceEmptyHtml,"
             "refreshMessageRoles:refreshMessageRoles,"
+            "renderRoleFilters:renderRoleFilters,"
+            "applyRoleFilter:applyRoleFilter,"
+            "resolveMemberRole:resolveMemberRole,"
             "resolveEventRole:resolveEventRole,"
             "roleBadgeHtml:roleBadgeHtml,"
+            "memberCardHtml:memberCardHtml,"
             "eventHtml:eventHtml};"
         )
         script = script.replace(marker, export)
@@ -608,6 +612,16 @@ class RoleIdentityTests(_UICase):
         self.assertEqual(status, 200)
         self.assertEqual(data["members"][0]["displayRole"], "首相")
         self.assertEqual(data["events"][0]["displayRole"], "首相")
+        for alias in ("member", "auto", "default"):
+            status, data = self.post_json(
+                "/api/rooms/roleedit/member-role",
+                {"member": "claude:cid", "role": alias},
+                {"Origin": origin})
+            self.assertEqual(status, 200, alias)
+            self.assertEqual(data["role"], "member", alias)
+            self.assertEqual(data["displayRole"], "发起人 / 主控", alias)
+            meta = self.room.read_meta("roleedit")
+            self.assertEqual(meta["members"][0]["role"], "member", alias)
 
     def test_post_member_role_rejects_bad_requests(self):
         self.room.create_room("rolebad", topic="bad", members=[
@@ -666,17 +680,31 @@ if(h.indexOf("role-badge") < 0) throw new Error("missing role badge: " + h);
 if(h.indexOf("主控") < 0) throw new Error("missing role text: " + h);
 if(h.indexOf("Claude Code") < 0) throw new Error("missing full platform");
 if(/<details[^>]*\bopen\b/.test(h)) throw new Error("details must stay closed");
-const badges = [];
-globalThis.__els["timeline"] = {
-  querySelectorAll: function(sel){ return badges; }
-};
 const b1 = {textContent:"", className:""};
 const b2 = {textContent:"", className:""};
-badges.push(b1, b2);
+function stubMsg(badge){
+  return {
+    attrs:{"data-from":"claude:s1","data-role":"协作成员","data-explicit-role":""},
+    getAttribute: function(n){return this.attrs[n]||null;},
+    setAttribute: function(n,v){this.attrs[n]=String(v);},
+    querySelector: function(sel){return sel===".role-badge"?badge:null;}
+  };
+}
+const msg1 = stubMsg(b1), msg2 = stubMsg(b2);
+globalThis.__els["timeline"] = {
+  querySelectorAll: function(sel){
+    if(sel.indexOf("data-from") >= 0) return [msg1, msg2];
+    return [];
+  }
+};
 ui.refreshMessageRoles([{key:"claude:s1",role:"首相",displayRole:"首相",
   platformLabel:"Claude Code",push:true}]);
 if(b1.textContent.indexOf("首相") < 0 || b2.textContent.indexOf("首相") < 0){
   throw new Error("role badge did not refresh: " + b1.textContent);
+}
+if(msg1.getAttribute("data-role") !== "首相" ||
+   msg2.getAttribute("data-role") !== "首相"){
+  throw new Error("data-role did not refresh: " + msg1.getAttribute("data-role"));
 }
 console.log("OK");
 """
@@ -686,6 +714,262 @@ console.log("OK");
         self.assertIsNotNone(body)
         self.assertNotIn("innerHTML", body.group(1))
         self.assertNotRegex(body.group(1), r"\.open\s*=")
+
+    def test_ui_default_role_button_and_custom_prefill(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn('class="btn small role-default-btn"', html)
+        self.assertIn("恢复默认", html)
+        self.assertIn('(em&&em.role&&em.role!=="member")?em.role:""', html)
+        self.assertNotIn('em.role!=="member")?(em.displayRole||em.role)', html)
+
+    def test_ui_role_sync_unknown_sender_filters_and_card_identity(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in ("data-plat", "msg-avatar", "未署名发送方", "r-unknown",
+                      "会话: "):
+            self.assertIn(token, html)
+        # Editor prefills only persisted custom role, never inferred displayRole.
+        self.assertIn('(em&&em.role&&em.role!=="member")?em.role:""', html)
+        self.assertNotIn('em.role!=="member")?(em.displayRole||em.role)', html)
+        probe = r"""
+const ui = globalThis.__ui;
+const ts = 1798514188000;
+function mkMsg(attrs, badgeText, badgeClass){
+  const attrsCopy = Object.assign({}, attrs);
+  const badge = {textContent: badgeText || "", className: badgeClass || "role-badge"};
+  const classSet = new Set();
+  const details = [{open: true}];
+  return {
+    _attrs: attrsCopy,
+    _badge: badge,
+    _details: details,
+    classList: {
+      toggle: function(c, force){
+        if(force === undefined){ if(classSet.has(c)) classSet.delete(c); else classSet.add(c); }
+        else if(force) classSet.add(c); else classSet.delete(c);
+      },
+      contains: function(c){ return classSet.has(c); }
+    },
+    getAttribute: function(n){ return attrsCopy[n] === undefined ? null : attrsCopy[n]; },
+    setAttribute: function(n, v){ attrsCopy[n] = String(v); },
+    querySelector: function(sel){ return sel === ".role-badge" ? badge : null; }
+  };
+}
+const msgs = [];
+function timelineFor(list){
+  return {
+    querySelectorAll: function(sel){
+      if(sel === ".msg") return list;
+      if(sel === ".msg[data-role]") {
+        return list.filter(function(m){ return !!m.getAttribute("data-role"); });
+      }
+      const m = sel.match(/^\.msg\[data-from="(.*)"\]$/);
+      if(m){
+        const key = m[1].replace(/\\(["\\])/g, "$1");
+        return list.filter(function(el){ return el.getAttribute("data-from") === key; });
+      }
+      return [];
+    }
+  };
+}
+globalThis.__els["timeline"] = timelineFor(msgs);
+const bar = {innerHTML: ""};
+globalThis.__els["roleFilterBar"] = bar;
+
+// 1) eventHtml identity layout + unknown sender role.
+const unknownRole = ui.resolveEventRole({from: "unknown", body: "who?"});
+if(unknownRole !== "未署名发送方") throw new Error("unknown role: " + unknownRole);
+const ghostRole = ui.resolveEventRole({from: "ghost", body: "who?"});
+if(ghostRole !== "未署名发送方") throw new Error("ghost role: " + ghostRole);
+const resetCard = ui.memberCardHtml({key:"claude:s1",platform:"claude",id:"s1",
+  title:"群聊测试",role:"member",displayRole:"发起人 / 主控",
+  platformLabel:"Claude Code",push:true,state:"idle",ack:0});
+if(resetCard.indexOf('class="btn small role-default-btn"') < 0 ||
+   resetCard.indexOf('data-member="claude:s1"') < 0){
+  throw new Error("missing member default role control");
+}
+ui.state.members = [{key: "claude:s1", platform: "claude", id: "s1",
+  title: "群聊测试", role: "member", displayRole: "协作成员",
+  platformLabel: "Claude Code", push: true, state: "idle", ack: 0}];
+const h = ui.eventHtml({seq: 1, from: "claude:s1", tsMs: ts, body: "hello",
+  displayRole: "协作成员", explicitRole: "", platformLabel: "Claude Code",
+  deliveries: []});
+const head = (h.match(/<div class="msg-head">([\s\S]*?)<\/div>/) || [])[1] || "";
+const meta = (h.match(/<div class="msg-meta">([\s\S]*?)<\/div>/) || [])[1] || "";
+if(h.indexOf('data-plat="claude"') < 0) throw new Error("missing data-plat: " + h);
+if(h.indexOf('class="msg-avatar"') < 0) throw new Error("missing avatar: " + h);
+if(head.indexOf("msg-avatar") < 0 || head.indexOf("role-badge") < 0 ||
+   head.indexOf("Claude Code") < 0 || head.indexOf("msg-time") >= 0){
+  throw new Error("bad primary identity row: " + head);
+}
+if(meta.indexOf("会话: 群聊测试") < 0 || meta.indexOf("msg-time") < 0){
+  throw new Error("missing secondary metadata: " + meta);
+}
+if(meta.indexOf("Claude Code") >= 0) throw new Error("platform repeated in meta: " + meta);
+const hu = ui.eventHtml({seq: 8, from: "unknown", tsMs: ts, body: "who?",
+  displayRole: "未署名发送方", explicitRole: "", deliveries: []});
+if(hu.indexOf('data-plat="unknown"') < 0) throw new Error("unknown plat: " + hu);
+if(hu.indexOf("未署名发送方") < 0 || hu.indexOf("r-unknown") < 0 ||
+   hu.indexOf("msg-avatar") < 0){
+  throw new Error("unknown sender card: " + hu);
+}
+
+// 2) Live role change syncs data-role, eventsRef, filters, and preserves open details.
+const m1 = mkMsg({"data-from": "claude:s1", "data-role": "协作成员",
+  "data-explicit-role": ""}, "🤝 协作成员", "role-badge r-collab");
+const m2 = mkMsg({"data-from": "claude:s1", "data-role": "观察员",
+  "data-explicit-role": "观察员"}, "🤖 观察员", "role-badge r-member");
+const m3 = mkMsg({"data-from": "claude:s1", "data-role": "协作成员",
+  "data-explicit-role": ""}, "🤝 协作成员", "role-badge r-collab");
+const m4 = mkMsg({"data-from": "unknown", "data-role": "未署名发送方",
+  "data-explicit-role": ""}, "❓ 未署名发送方", "role-badge r-unknown");
+msgs.push(m1, m2, m3, m4);
+ui.state.members = [
+  {key: "claude:s1", platform: "claude", id: "s1", title: "群聊测试",
+   role: "开发执行", displayRole: "开发执行",
+   platformLabel: "Claude Code", push: true, state: "idle", ack: 0},
+  {key: "codex:x1", platform: "codex", id: "x1", title: "其他",
+   role: "member", displayRole: "协作成员",
+   platformLabel: "Codex", push: true, state: "idle", ack: 0}
+];
+ui.state.eventsRef = [
+  {seq: 1, from: "claude:s1", displayRole: "协作成员", explicitRole: ""},
+  {seq: 2, from: "claude:s1", displayRole: "观察员", explicitRole: "观察员"},
+  {seq: 3, from: "claude:s1", displayRole: "协作成员", explicitRole: ""},
+  {seq: 8, from: "unknown", displayRole: "未署名发送方", explicitRole: ""}
+];
+ui.refreshMessageRoles(ui.state.members);
+if(m1.getAttribute("data-role") !== "开发执行") throw new Error("m1 data-role: " + m1.getAttribute("data-role"));
+if(m3.getAttribute("data-role") !== "开发执行") throw new Error("m3 data-role: " + m3.getAttribute("data-role"));
+if(m1._badge.textContent.indexOf("开发执行") < 0 || m1._badge.className.indexOf("r-exec") < 0){
+  throw new Error("m1 badge not refreshed: " + m1._badge.textContent + " / " + m1._badge.className);
+}
+if(m2.getAttribute("data-role") !== "观察员" || m2._badge.textContent.indexOf("观察员") < 0){
+  throw new Error("explicit snapshot role was overwritten: " + m2.getAttribute("data-role"));
+}
+if(m1._details[0].open !== true) throw new Error("open details was closed");
+if(ui.state.eventsRef[0].displayRole !== "开发执行" ||
+   ui.state.eventsRef[2].displayRole !== "开发执行"){
+  throw new Error("eventsRef displayRole not synced");
+}
+if(ui.state.eventsRef[1].displayRole !== "观察员"){
+  throw new Error("eventsRef explicit displayRole changed");
+}
+ui.renderRoleFilters();
+if(bar.innerHTML.indexOf('data-role="开发执行"') < 0) throw new Error("missing new role pill: " + bar.innerHTML);
+if(bar.innerHTML.indexOf('data-role="观察员"') < 0) throw new Error("missing timeline-only pill: " + bar.innerHTML);
+if(bar.innerHTML.indexOf('data-role="未署名发送方"') < 0) throw new Error("missing unknown pill: " + bar.innerHTML);
+if(bar.innerHTML.indexOf('data-role="协作成员"') < 0) throw new Error("missing member pill: " + bar.innerHTML);
+ui.state.roleFilter = "开发执行";
+ui.applyRoleFilter();
+if(m1.classList.contains("filtered-out") || m3.classList.contains("filtered-out")){
+  throw new Error("new role filter did not match synced messages");
+}
+if(!m2.classList.contains("filtered-out") || !m4.classList.contains("filtered-out")){
+  throw new Error("new role filter matched wrong messages");
+}
+ui.state.roleFilter = "未署名发送方";
+ui.applyRoleFilter();
+if(m4.classList.contains("filtered-out") || !m1.classList.contains("filtered-out")){
+  throw new Error("unknown role filter did not match");
+}
+
+// 3) Resetting to default member role refreshes to inferred role.
+msgs.length = 0;
+const r1 = mkMsg({"data-from": "claude:s1", "data-role": "开发执行",
+  "data-explicit-role": ""}, "🛠️ 开发执行", "role-badge r-exec");
+msgs.push(r1);
+ui.state.roleFilter = "";
+ui.state.eventsRef = [{seq: 1, from: "claude:s1", displayRole: "开发执行",
+  explicitRole: ""}];
+ui.state.members = [{key: "claude:s1", platform: "claude", id: "s1",
+  title: "群聊测试", role: "member", displayRole: "发起人 / 主控",
+  platformLabel: "Claude Code", push: true, state: "idle", ack: 0}];
+ui.refreshMessageRoles(ui.state.members);
+if(r1.getAttribute("data-role") !== "发起人 / 主控"){
+  throw new Error("reset did not refresh data-role: " + r1.getAttribute("data-role"));
+}
+if(r1._badge.textContent.indexOf("发起人 / 主控") < 0 ||
+   r1._badge.className.indexOf("r-lead") < 0){
+  throw new Error("reset did not refresh badge: " + r1._badge.textContent);
+}
+if(ui.state.eventsRef[0].displayRole !== "发起人 / 主控"){
+  throw new Error("reset did not refresh eventsRef: " + ui.state.eventsRef[0].displayRole);
+}
+ui.renderRoleFilters();
+if(bar.innerHTML.indexOf('data-role="发起人 / 主控"') < 0){
+  throw new Error("reset role missing from filter bar: " + bar.innerHTML);
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_post_member_role_member_resets_to_inferred_role(self):
+        self.room.create_room("rolereset", topic="reset", members=[
+            {"key": "agy:a1", "platform": "agy", "id": "a1"},
+            {"key": "claude:c1", "platform": "claude", "id": "c1"},
+        ])
+        self.room.send_event("rolereset", "kickoff", sender="agy:a1",
+                             no_push=True)
+        self.room.send_event("rolereset", "reply", sender="claude:c1",
+                             no_push=True)
+        origin = "http://127.0.0.1:%d" % self.port
+        status, data = self.post_json(
+            "/api/rooms/rolereset/member-role",
+            {"member": "agy:a1", "role": "首相"}, {"Origin": origin})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["role"], "首相")
+        self.assertEqual(data["displayRole"], "首相")
+        status, data = self.post_json(
+            "/api/rooms/rolereset/member-role",
+            {"member": "agy:a1", "role": "member"}, {"Origin": origin})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["role"], "member")
+        self.assertEqual(data["displayRole"], "发起人 / 主控")
+        status, data = self.post_json(
+            "/api/rooms/rolereset/member-role",
+            {"member": "claude:c1", "role": "首相"}, {"Origin": origin})
+        self.assertEqual(status, 200)
+        status, data = self.post_json(
+            "/api/rooms/rolereset/member-role",
+            {"member": "claude:c1", "role": "auto"}, {"Origin": origin})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["role"], "member")
+        self.assertEqual(data["displayRole"], "协作成员")
+        meta = self.room.read_meta("rolereset")
+        self.assertEqual([m["role"] for m in meta["members"]],
+                         ["member", "member"])
+        status, data = self.get_json("/api/rooms/rolereset")
+        self.assertEqual(status, 200)
+        self.assertEqual([e["displayRole"] for e in data["events"]],
+                         ["发起人 / 主控", "协作成员"])
+        self.assertEqual([e["explicitRole"] for e in data["events"]],
+                         ["", ""])
+
+    def test_unknown_sender_and_explicit_role_metadata(self):
+        self.room.create_room("anon", topic="anon", members=[
+            {"key": "claude:c1", "platform": "claude", "id": "c1"},
+            {"key": "codex:x1", "platform": "codex", "id": "x1"},
+        ])
+        self.room.send_event("anon", "from nobody", sender=None, no_push=True)
+        self.room.send_event("anon", "plain", sender="claude:c1", no_push=True)
+        self.room.send_event("anon", "ghosted", sender="ghost", no_push=True)
+        self.room.send_event("anon", "explicit", sender="codex:x1",
+                             role="临时观察员", no_push=True)
+        status, data = self.get_json("/api/rooms/anon")
+        self.assertEqual(status, 200)
+        ev1, ev2, ev3, ev4 = data["events"]
+        self.assertEqual(ev1["from"], "unknown")
+        self.assertEqual(ev1["displayRole"], "未署名发送方")
+        self.assertEqual(ev1["explicitRole"], "")
+        self.assertEqual(ev2["displayRole"], "协作成员")
+        self.assertEqual(ev2["explicitRole"], "")
+        self.assertEqual(ev3["from"], "ghost")
+        self.assertEqual(ev3["displayRole"], "未署名发送方")
+        self.assertEqual(ev3["explicitRole"], "")
+        self.assertEqual(ev4["displayRole"], "临时观察员")
+        self.assertEqual(ev4["explicitRole"], "临时观察员")
 
 
 class LauncherTests(unittest.TestCase):
