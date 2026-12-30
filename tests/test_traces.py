@@ -273,6 +273,7 @@ class PlatformParserTests(_TraceCase):
         proc = mock.Mock(returncode=0,
                          stdout=json.dumps(payload).encode("utf-8"),
                          stderr=b"")
+        self.traces.OPENCODE_CLI = "C:/mock/opencode-cli.exe"
         with mock.patch.object(self.traces.subprocess, "run",
                                return_value=proc) as run:
             res = self.traces.read_member_trace("opencode", "ses_1")
@@ -280,8 +281,46 @@ class PlatformParserTests(_TraceCase):
                          ["user", "thinking", "tool_call", "tool_result",
                           "assistant"])
         args, = run.call_args[0]
-        self.assertEqual(args[:3], ["opencode-cli", "session", "export"])
+        self.assertEqual(args[:3], ["C:/mock/opencode-cli.exe",
+                                    "session", "export"])
         self.assertEqual(args[3], "ses_1")
+
+    def test_opencode_cli_registry_fallback_when_default(self):
+        self.traces.OPENCODE_CLI = "opencode-cli"
+        payload = {"messages": [
+            {"type": "user", "timestamp": "2026-12-29T03:00:00Z",
+             "text": "hello"}]}
+        proc = mock.Mock(returncode=0,
+                         stdout=json.dumps(payload).encode("utf-8"),
+                         stderr=b"")
+        fake = "C:\\Program Files\\OpenCode\\opencode-cli.exe"
+        with mock.patch.object(self.traces.shutil, "which",
+                               return_value=None), \
+                mock.patch.object(self.traces, "_opencode_registry_cli",
+                                  return_value=fake), \
+                mock.patch.object(self.traces.subprocess, "run",
+                                  return_value=proc) as run:
+            res = self.traces.read_member_trace("opencode", "ses_2")
+        self.assertEqual(self.kinds(res), ["user"])
+        args, = run.call_args[0]
+        self.assertEqual(args[:3], [fake, "session", "export"])
+        self.assertEqual(args[3], "ses_2")
+
+    def test_opencode_cli_prefers_which_hit(self):
+        self.traces.OPENCODE_CLI = "opencode-cli"
+        fake = "C:/found/opencode-cli.exe"
+        with mock.patch.object(self.traces.shutil, "which",
+                               return_value=fake):
+            self.assertEqual(self.traces._find_opencode_cli(), fake)
+
+    def test_opencode_registry_wrapper_uses_native_harnesses(self):
+        fake = "C:/registry/opencode-cli.exe"
+        mod = mock.Mock()
+        mod._opencode_cli.return_value = fake
+        with mock.patch.object(self.traces, "_load_native_harnesses",
+                               return_value=mod):
+            self.assertEqual(self.traces._opencode_registry_cli(), fake)
+        mod._opencode_cli.assert_called_once_with()
 
     def test_stepcode_jsonl(self):
         sid = "sc-1"
