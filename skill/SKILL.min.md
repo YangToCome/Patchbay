@@ -41,7 +41,8 @@ Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非�
 房间消息按信封里的 `hcb room send <room> --from <member_key> --reply-to <eventId> "..."` 回复。
 限制：agy 投递受同项目限制，跨项目报 `PermissionDenied`；Codex 正开在 Codex Desktop（0.180+）的线程自动经
 `codex queue` 实时投递（`channel=codex-queue`，`sent`/`queued`，`hcb list` 显示 `status=openInDesktop`），
-后台冷线程仍报 `daemon_unreachable`（房间无 `--resume` 记 `stored_for_pull`）；
+后台冷线程仍报 `daemon_unreachable`（房间无 `--resume` 记 `stored_for_pull`）；冷 `codex-exec-resume` 回执带
+`visibleInDesktop=false`（rollout 写入不代表桌面已显示，需重新打开线程）；`room ui` 会显示中文提示，实时 `codex-queue` 不带该标记；
 Claude 已卸载标签页普通 send 报 `claude_session_unloaded`，需显式 `--resume` 唤醒；
 WorkBuddy/DSH/ZCode/OpenCode 普通 send 报 `*_requires_resume`，需显式 `--resume`；
 PI-Desktop/MiniMax 无入站门，报 `pi_pull_only`/`minimax_pull_only`，改用 `hcb room`；StepCode 需显式 `HCB_STEPCODE_COOKIE`。

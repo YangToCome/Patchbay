@@ -55,6 +55,9 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `--app` window launches at 1360×860.
 - Room `--resume` keeps live Claude sessions on the pipe and tries the Codex daemon before
   cold-starting an unreachable or unrecognized thread. Ambiguous outcomes are not retried.
+- Cold Codex `exec resume` receipts now set `visibleInDesktop: false` and
+  `reason=codex_not_loaded_reopen_to_view`; `hcb send`, `room send`, and the room UI expose a
+  readable reopen hint. Live `codex-queue` receipts remain unchanged.
 - Cold starts strip parent session IDs. Room reply commands identify the recipient with
   `--from`, and `room send` accepts flags between the room name and the message.
 

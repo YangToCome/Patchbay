@@ -200,11 +200,12 @@ git pull
 | `ok` | `send`、`inbox`、`reply`、`list` | 布尔成功标记；`sent`、`queued`、`received` 与 `--self` 列表结果为 `true`。 |
 | `action` | 所有 JSON 动作结果 | `send`、`receive`（对应 `inbox`）、`reply` 或 `list`。 |
 | `status` | 所有 JSON 动作结果 | 判定：`sent`、`queued`、`received`、`failed`、`unknown`，或 `hcb list --self` 的 `self`；见下方状态表。 |
-| `channel` | `send` | 投递通道：`agentapi`、`codex-daemon`、`codex-exec-resume` 或 `claude-pipe`。 |
+| `channel` | `send` | 投递通道：`agentapi`、`codex-daemon`、`codex-exec-resume`、`codex-queue` 或 `claude-pipe`。 |
 | `target` | `send`、失败的 `list --self` | 解析后的会话、线程、会话 ID 或消息 ID。 |
 | `detail` | `send`、`inbox`、`reply`、失败的 `list` | 人类可读字符串或结构化对象；机器可读字段见下方各行。 |
-| `detail.reason` | 失败或暂挂原因 | 例如 `daemon_unreachable`、`claude_session_unloaded`、`cross_session_refused`、`claude_desktop_inbound_held_unsupported`、`cross_project_denied`、`language_server_unreachable`、`claude_inbound_held`。 |
+| `detail.reason` | 失败或暂挂原因 | 例如 `daemon_unreachable`、`codex_not_loaded_reopen_to_view`、`claude_session_unloaded`、`cross_session_refused`、`claude_desktop_inbound_held_unsupported`、`cross_project_denied`、`language_server_unreachable`、`claude_inbound_held`。 |
 | `detail.delivery` | `send` 判定细节 | 通道级证据：`accepted`、`queued_on_busy_session`、`dropped_or_unapprovable`、`held_for_approval`、`held_by_policy`、`resumed_turn` 或 `resume_timeout`。 |
+| `detail.visibleInDesktop` | 冷 `codex-exec-resume` 发送 | `false` 表示未确认桌面端已显示；重新打开线程检查消息。实时 `codex-queue` 回执不带此冷线程字段。 |
 | `claude.sessions[]` | `hcb list --json` | `crossSessionInbound` 为可见配置合成的策略或 `null`；`inbound` 包含模式默认值（`accept`、`hold`、`refuse`）；`entrypoint`、`kind`、`supportsHoldDialog` 描述宿主。 |
 | `self` | `hcb list --self`；`list --json` 中匹配的会话 | `--self` 下为身份对象（`platform`、`id`、`confidence`、`source`；Claude 记录另含 `pid`、`cwd`、`name`、`permissionMode`、`hostSessionId`）。发现记录中匹配条目带 `self: true`。 |
 | `acc.openSessions` | `hcb list --json` | 处于 open 状态的 ACC 身份（`participant`、`workspaceId`、`harness`、`checkoutRoot`）。 |
@@ -276,9 +277,11 @@ hcb reply <messageId> --stdin < reply.txt
 
 房间 `--resume` 按成员授权冷启动。在线 Claude 仍走管道，只有未挂载会话才冷启动。Codex 优先走
 守护进程，随后对正开在 Codex Desktop 0.180+ 的线程走官方 `codex queue`；仅在守护进程不可达或
-不认识该线程时才回退，并冷唤醒已关闭线程。不带 `--resume` 时，后台冷 Codex 成员（无守护进程、
-无桌面锁）记为 `stored_for_pull`。超时不重发。冷启动会清除继承的会话身份。回复时请使用推送信封中
-为收件人生成的 `--from`。
+不认识该线程时才回退，并冷唤醒已关闭线程。冷 `codex-exec-resume` 回执标记
+`detail.visibleInDesktop=false` 与 `detail.reason="codex_not_loaded_reopen_to_view"`；本地 CLI/rollout
+成功不代表桌面端已显示，需重新打开线程检查消息。实时 `codex-queue` 回执不带该标记。不带 `--resume` 时，
+后台冷 Codex 成员（无守护进程、无桌面锁）记为 `stored_for_pull`。超时不重发。冷启动会清除继承的会话身份。
+回复时请使用推送信封中为收件人生成的 `--from`。
 
 一个房间就是 `~/.hcb/rooms/<room>/` 下的目录，里面有一条追加写的 `events.jsonl`。消息先落盘、再扇出：
 有实时通道的成员被直接推送；没有通道的成员（PI-Desktop、MiniMax 会话、未挂载的冷会话）记为
@@ -485,7 +488,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：370 项（2026-12-30 以 `python -m unittest discover -s tests -v` 统计）。
+- **工作树单测规模**：389 项（2026-12-30 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
