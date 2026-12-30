@@ -44,6 +44,8 @@ _MODULES = {
     "harnesses": ("native_harnesses_under_test",
                   "native/native-harnesses.py"),
     "room": ("native_room_under_test", "native/room.py"),
+    "traces": ("native_traces_under_test", "native/traces.py"),
+    "room_ui": ("native_room_ui_under_test", "native/room_ui.py"),
 }
 
 

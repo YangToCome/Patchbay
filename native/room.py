@@ -199,6 +199,67 @@ def events_path(name):
     return os.path.join(room_dir(name), "events.jsonl")
 
 
+def receipts_path(name):
+    return os.path.join(room_dir(name), "receipts.jsonl")
+
+
+def append_receipt(name, seq, event_id, deliveries, ts=None):
+    """把一次扇出的投递回执持久化到 receipts.jsonl（不改动 events.jsonl）。"""
+    record = {"seq": seq, "eventId": event_id, "ts": ts or now_iso(),
+              "deliveries": deliveries or []}
+    path = receipts_path(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with _WRITE_LOCK:
+        with room_lock(name):
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+    return record
+
+
+def read_receipts(name):
+    """按 eventId 索引 receipts.jsonl；同一事件后写覆盖先写。"""
+    path = receipts_path(name)
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(rec, dict) and rec.get("eventId"):
+                    out[rec["eventId"]] = rec
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return out
+    return out
+
+
+def history_with_receipts(name, since=0, limit=None):
+    """事件历史 + 按 eventId 关联合并的 deliveries 投递回执。"""
+    validate_room_name(name)
+    events = [e for e in read_events(name)
+              if int(e.get("seq") or 0) > int(since)]
+    receipts = read_receipts(name)
+    merged = []
+    for event in events:
+        item = dict(event)
+        rec = receipts.get(event.get("eventId"))
+        item["deliveries"] = list(rec.get("deliveries") or []) if rec else []
+        if rec:
+            item["receiptTs"] = rec.get("ts")
+        merged.append(item)
+    if limit and limit > 0:
+        merged = merged[-int(limit):]
+    return merged
+
+
 def read_events(name):
     path = events_path(name)
     events = []
@@ -505,6 +566,11 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
     fan_targets = select_targets(meta, sender, to)
     deliveries = fan_out(name, event, fan_targets, no_push=no_push,
                          resume=resume, pusher=pusher)
+    try:
+        append_receipt(name, event["seq"], event["eventId"], deliveries,
+                       ts=event.get("ts"))
+    except OSError:
+        pass  # 回执落盘是审计增强，不能反过来破坏已完成的投递
     realtime = [d for d in deliveries if d.get("delivery") == "sent"]
     status = "sent" if realtime else "queued"
     return {"ok": True, "action": "room", "status": status, "room": name,
