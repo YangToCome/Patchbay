@@ -336,11 +336,15 @@ to the default browser when neither exists). The window replays the full history
 polls incrementally without resetting open folds, and merges the persisted fan-out deliveries
 from `~/.hcb/rooms/<room>/receipts.jsonl`. Each message has collapsed execution details for the
 sender's native trace (thinking, tool calls, outputs) and collapsed delivery receipts; the
-right-hand member drawer expands complete traces for all ten platforms. Every detail and step is
+right-hand member drawer expands complete traces for all ten platforms. On windows narrower than
+1080px the drawer starts collapsed as an overlay with an explicit `✕ 收起` button, and the
+`--app` window opens at a comfortable 1360×860 size. Every detail and step is
 collapsed by default and opens only on click. Only room-scoped member traces are served (there is
 no global ad-hoc trace endpoint), unloaded Claude members are enriched read-only from
 `~/.claude/projects/**/<sid>.jsonl`, and per-message trace windows are capped at a 10-minute
-lookback with turn focus for large windows. `--no-open` serves without launching a window and
+lookback with turn focus for large windows; time bounds are validated before being sent and an
+empty window offers a one-click fallback to the member's latest 30 steps. `--no-open` serves
+without launching a window and
 prints one JSON line with `status: "serving"`; `--port` and `--once` support automation.
 
 ```bash
@@ -508,7 +512,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 368 cases (counted 2026-12-30 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 370 cases (counted 2026-12-30 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v

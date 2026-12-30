@@ -8,6 +8,23 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十八轮：真实浏览器复审的轨迹时间窗 NaN 与窄屏抽屉回归（2026-12-30，未发布）
+
+**现场记录**：主控在真实浏览器点击 `hcb room ui` 后抓到两处纯后端单测未覆盖的回归：同成员第一条
+消息的 `prevSameMemberTs` 把缺失记录返回成 `undefined`，`Math.max(undefined, ts-600000)` 得到
+`NaN`，导致 `data-start` 与 `member-trace` 请求带上 `since_ts=NaN`，后端返回 400；窄窗口下固定
+420px 右侧成员透视栏覆盖主时间线，且没有一键收起入口。
+
+**修复**：`prevSameMemberTs` 仅返回有限数字或 `null`；新增 `finiteInt`/`msgTimeWindow`/`intAttr`
+统一校验时间戳，`buildMsgTraceUrl` 仅拼接通过 `/^-?\d+$/` 的 `since_ts`/`until_ts`，窗口内零步骤时
+显示友好说明与“加载该成员最近 30 步执行记录”按钮（不带时间参数）。`boot()` 与首次跨入 1080px
+窄屏时默认给 `#rightPanel` 加 `collapsed`，`.right-head` 增加 `✕ 收起` 按钮，宽屏保持三栏并排；
+Edge/Chrome `--app` 启动参数增加 `--window-size=1360,860`。
+
+**验证**：新增 Node 探针测试直接执行嵌入脚本，断言同成员首条与次条消息的 `start`/`end` 均为合法
+十进制整数且绝不含 `NaN`，并覆盖窄屏初始化与窗口尺寸变化；`tests/test_room_ui.py` 18 项通过，
+全套 370 项单测通过；嵌入脚本 `node --check` 通过。
+
 ## 第十七轮：主控审查反馈的独立群聊窗口加固（2026-12-30，未发布）
 
 **现场记录**：主控在真实机器上复核 `hcb room ui` 后指出五处问题：OpenCode 轨迹命令硬编码

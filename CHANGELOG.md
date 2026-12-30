@@ -37,6 +37,11 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `~/.claude/projects/**/<sid>.jsonl` and marked `unloaded`; member card updates refresh message
   sender names, remove departed members without rebuilding other cards, and legacy `unknown`
   senders show a no-trace note instead of requesting an invalid member.
+- Fixed real-browser room UI regressions: the first message from a member no longer turns its
+  trace window into `NaN`/`undefined` (all time bounds are integer-validated before building the
+  request, and empty windows offer a one-click "latest 30 steps" fallback); at viewports up to
+  1080px the member drawer now starts collapsed as an overlay with a `✕ 收起` button, and the
+  `--app` window launches at 1360×860.
 - Room `--resume` keeps live Claude sessions on the pipe and tries the Codex daemon before
   cold-starting an unreachable or unrecognized thread. Ambiguous outcomes are not retried.
 - Cold starts strip parent session IDs. Room reply commands identify the recipient with
