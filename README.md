@@ -337,7 +337,10 @@ polls incrementally without resetting open folds, and merges the persisted fan-o
 from `~/.hcb/rooms/<room>/receipts.jsonl`. Each message has collapsed execution details for the
 sender's native trace (thinking, tool calls, outputs) and collapsed delivery receipts; the
 right-hand member drawer expands complete traces for all ten platforms. Every detail and step is
-collapsed by default and opens only on click. `--no-open` serves without launching a window and
+collapsed by default and opens only on click. Only room-scoped member traces are served (there is
+no global ad-hoc trace endpoint), unloaded Claude members are enriched read-only from
+`~/.claude/projects/**/<sid>.jsonl`, and per-message trace windows are capped at a 10-minute
+lookback with turn focus for large windows. `--no-open` serves without launching a window and
 prints one JSON line with `status: "serving"`; `--port` and `--once` support automation.
 
 ```bash
@@ -505,7 +508,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 362 cases (counted 2026-12-30 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 368 cases (counted 2026-12-30 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v

@@ -8,6 +8,28 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十七轮：主控审查反馈的独立群聊窗口加固（2026-12-30，未发布）
+
+**现场记录**：主控在真实机器上复核 `hcb room ui` 后指出五处问题：OpenCode 轨迹命令硬编码
+`opencode-cli` 不查安装路径；`/api/trace` 暴露了房间之外的任意会话轨迹；前端每条消息默认回溯
+30 万毫秒且长窗口不聚焦，展开会吞入数小时步骤；不在活会话 catalog 的 Claude 成员标题与工作目录
+为空；`updateMemberCards` 未刷新消息卡片发件人显示名、未移除已离开成员的旧卡片，且
+`from="unknown"` 的历史消息点开会请求必然 400 的 `member-trace`。
+
+**修复**：`traces.py` 新增 `_find_opencode_cli`：显式非默认 `OPENCODE_CLI` mock 覆盖、存在文件或
+`shutil.which` 命中优先，否则延迟加载同目录 `native-harnesses.py` 复用其卸载注册表
+`_opencode_cli()` 发现，最后回落默认名。`room_ui.py` 删除 `/api/trace` 路由，只保留房间成员范围的
+`/api/rooms/<room>/member-trace`；`enrich_members` 对缺失 catalog 的 Claude 成员只读扫描
+`~/.claude/projects/**/<sid>.jsonl` 提取 `customTitle`/`agentName` 与 `cwd` 并标记
+`state: unloaded`；单条消息时间窗上限 10 分钟、超过 40 步从最近一次用户输入/`[hcb room=` 聚焦到
+`ts+10000ms`，并在折叠区保留“查看该成员完整会话记录”按钮；成员的 `title/cwd/state/ack` 增量更新
+时同步刷新消息发件人显示名、移除旧成员卡片且不重建其余卡片，`unknown` 发件人显示无关联轨迹说明而
+不再发无效请求。
+
+**验证**：`tests/test_traces.py` 18 项 + `tests/test_room_ui.py` 16 项，全套 368 项单测通过；
+真实 `opencode-cli session export` 提取 18 步执行轨迹耗时 341ms，真实 `live-chat` 中未挂载的
+Claude 会话 `b3e274d7…` 解析为 `state=unloaded`、`title=群聊测试`；嵌入脚本 `node --check` 通过。
+
 ## 第十六轮：`hcb room ui` 独立群聊窗口与十工具折叠式执行轨迹（2026-12-30，未发布）
 
 **需求**：四工具真实群聊分散在各自桌面客户端，需要一个独立桌面窗口回放房间完整历史，并直接看到

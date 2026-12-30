@@ -29,6 +29,14 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ### Fixed
 
+- Hardened `hcb room ui` after live review: OpenCode trace export resolves the CLI through the
+  Windows uninstall registry (with explicit overrides and `PATH` first) instead of hardcoding
+  `opencode-cli`; the global `/api/trace` route is removed so only room members' traces can be
+  read; per-message trace windows are capped at a 10-minute lookback and focus the latest turn
+  when more than 40 steps match; unloaded Claude members are enriched read-only from
+  `~/.claude/projects/**/<sid>.jsonl` and marked `unloaded`; member card updates refresh message
+  sender names, remove departed members without rebuilding other cards, and legacy `unknown`
+  senders show a no-trace note instead of requesting an invalid member.
 - Room `--resume` keeps live Claude sessions on the pipe and tries the Codex daemon before
   cold-starting an unreachable or unrecognized thread. Ambiguous outcomes are not retried.
 - Cold starts strip parent session IDs. Room reply commands identify the recipient with
