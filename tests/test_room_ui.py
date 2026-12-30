@@ -507,6 +507,17 @@ class RoleIdentityTests(_UICase):
             data = raw
         return resp.status, data
 
+    def test_event_explicit_role_preserves_raw_snapshot(self):
+        events = self.ui.enrich_events([
+            {"eventId": "evt_1", "seq": 1, "from": "claude:cid",
+             "role": " 观察员 ", "body": "hello"},
+            {"eventId": "evt_2", "seq": 2, "from": "unknown", "body": "hi"},
+        ], [{"key": "claude:cid", "platform": "claude", "id": "cid",
+             "role": "member"}])
+        self.assertEqual(events[0]["explicitRole"], " 观察员 ")
+        self.assertEqual(events[0]["displayRole"], "观察员")
+        self.assertEqual(events[1]["explicitRole"], "")
+
     def test_api_exposes_roles_and_full_platform_labels(self):
         self.room.create_room("rolelab", topic="roles", members=[
             {"key": "agy:agy-1", "platform": "agy", "id": "agy-1",
