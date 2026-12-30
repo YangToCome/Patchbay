@@ -1166,12 +1166,13 @@ _PARSERS = {
 SUPPORTED_PLATFORMS = tuple(sorted(name for name in _PARSERS))
 
 
-def read_member_trace(platform, sid, limit=DEFAULT_LIMIT, around_ts=None):
+def read_member_trace(platform, sid, limit=DEFAULT_LIMIT, around_ts=None,
+                      since_ts=None, until_ts=None):
     """只读提取某成员（platform, sid）最近 limit 步执行轨迹。
 
     返回 dict：{ok, platform, id, steps, totalSteps, returnedSteps,
-    truncated, source, elapsedMs, error?}。around_ts 仅作为透传提示，
-    不裁剪步骤，前端可据此做消息时间窗关联。
+    truncated, source, elapsedMs, error?}。since_ts / until_ts / around_ts
+    为可选毫秒时间窗：提供时只保留时间窗内的步骤，再取最近 limit 步。
     """
     started = time.time()
     platform = (platform or "").strip().lower()
@@ -1202,6 +1203,20 @@ def read_member_trace(platform, sid, limit=DEFAULT_LIMIT, around_ts=None):
                 "source": None, "elapsedMs": int(
                     (time.time() - started) * 1000),
                 "error": "%s trace failed: %s" % (platform, exc)}
+    if since_ts is not None or until_ts is not None:
+        low = int(since_ts) if since_ts is not None else None
+        high = int(until_ts) if until_ts is not None else None
+        filtered = []
+        for step in steps:
+            ts_ms = step.get("tsMs")
+            if ts_ms is None:
+                continue
+            if low is not None and ts_ms < low:
+                continue
+            if high is not None and ts_ms > high:
+                continue
+            filtered.append(step)
+        steps = filtered
     total = len(steps)
     truncated = total > limit
     if truncated:
