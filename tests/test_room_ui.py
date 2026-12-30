@@ -158,6 +158,9 @@ class _UICase(unittest.TestCase):
             "buildMsgTraceUrl:buildMsgTraceUrl,"
             "applyNarrowLayout:applyNarrowLayout,"
             "traceEmptyHtml:traceEmptyHtml,"
+            "refreshMessageRoles:refreshMessageRoles,"
+            "resolveEventRole:resolveEventRole,"
+            "roleBadgeHtml:roleBadgeHtml,"
             "eventHtml:eventHtml};"
         )
         script = script.replace(marker, export)

@@ -1132,22 +1132,42 @@ def _room_ok(status, **extra):
 
 
 def _room_resolve_member(value):
-    """'<platform>:<id>' 或裸 '<id>' -> {key, platform, id}。"""
+    """'<platform>:<id>[ @<role> ]' 或裸 '<id>' -> {key, platform, id[, role]}。"""
     raw = (value or "").strip()
     if not raw:
         raise ValueError("empty member id")
+    role = None
+    if "@" in raw:
+        base, _, role_part = raw.rpartition("@")
+        base = base.strip()
+        role_part = role_part.strip()
+        if not base:
+            raise ValueError("member %r has no id" % (value,))
+        if not role_part:
+            raise ValueError("member %r has an empty role" % (value,))
+        if len(role_part) > 40:
+            raise ValueError("role too long (max 40 chars)")
+        raw = base
+        role = role_part
     if ":" in raw:
         platform, _, sid = raw.partition(":")
         platform, sid = platform.strip(), sid.strip()
         if not sid:
             raise ValueError("member %r has no id" % (value,))
-        return {"key": "%s:%s" % (platform, sid), "platform": platform,
+        spec = {"key": "%s:%s" % (platform, sid), "platform": platform,
                 "id": sid}
+        if role:
+            spec["role"] = role
+        return spec
     res = resolve_target(raw)
     if res.get("ok"):
-        return {"key": "%s:%s" % (res["platform"], res["id"]),
+        spec = {"key": "%s:%s" % (res["platform"], res["id"]),
                 "platform": res["platform"], "id": res["id"]}
-    return {"key": raw, "platform": None, "id": raw}
+    else:
+        spec = {"key": raw, "platform": None, "id": raw}
+    if role:
+        spec["role"] = role
+    return spec
 
 
 def _room_members(values):
@@ -1297,6 +1317,8 @@ def do_room(args):
             return _room_create(room_mod, args)
         if cmd == "join":
             return _room_join(room_mod, args)
+        if cmd == "role":
+            return _room_role(room_mod, args)
         if cmd == "leave":
             return _room_leave(room_mod, args)
         if cmd == "list":
@@ -1337,11 +1359,27 @@ def _room_join(room_mod, args):
                               hint="pass an explicit member id, e.g. "
                                    "'hcb room join demo claude:<id>'")
         members = [me]
+    role = getattr(args, "role", None)
+    if role is not None:
+        role = room_mod.validate_role(role)
+        for member in members:
+            member["role"] = role
     meta = room_mod.join_room(args.room, members, push=not args.no_push)
     return _room_ok("joined", room=meta["room"],
                     members=[m.get("key") for m in meta.get("members") or []],
                     detail={"joined": [m.get("key") for m in members],
                             "push": not args.no_push})
+
+
+def _room_role(room_mod, args):
+    spec = _room_resolve_member(args.member)
+    member = room_mod.set_member_role(args.room, spec["key"], args.role)
+    meta = room_mod.read_meta(args.room) or {}
+    return _room_ok("updated", room=args.room, member=spec["key"],
+                    role=member.get("role"),
+                    members=[m.get("key") for m in meta.get("members") or []],
+                    detail={"role": member.get("role"),
+                            "member": spec["key"]})
 
 
 def _room_leave(room_mod, args):
@@ -1414,7 +1452,8 @@ def _room_send(room_mod, args):
                                   reply_to=args.reply_to,
                                   idempotency_key=args.idempotency_key,
                                   no_push=args.no_push, resume=args.resume,
-                                  pusher=_room_pusher)
+                                  pusher=_room_pusher,
+                                  role=getattr(args, "role", None))
     print(json.dumps(verdict, ensure_ascii=False))
     return {"sent": 0, "queued": 0, "failed": 2, "unknown": 3}.get(
         verdict.get("status"), 2)
@@ -1593,14 +1632,21 @@ def build_parser():
     p_rc.add_argument("room")
     p_rc.add_argument("--topic", default=None)
     p_rc.add_argument("--members", default=None,
-                      help="成员：<platform>:<id> 或裸 <id>，逗号分隔")
+                      help="成员：<platform>:<id>[@角色] 或裸 <id>，逗号分隔")
     p_rc.add_argument("--max-hops", type=int, default=4, dest="max_hops")
 
     p_rj = rsub.add_parser("join", help="加入房间（省略成员则用自身身份）")
     p_rj.add_argument("room")
     p_rj.add_argument("member", nargs="*")
+    p_rj.add_argument("--role", default=None,
+                      help="为本次加入的成员设置角色名（如 主控/审查员）")
     p_rj.add_argument("--no-push", action="store_true", dest="no_push",
                       help="纯拉取成员：不接受实时推送")
+
+    p_rr = rsub.add_parser("role", help="设定/修改房间成员的角色名")
+    p_rr.add_argument("room")
+    p_rr.add_argument("member")
+    p_rr.add_argument("role")
 
     p_rl = rsub.add_parser("leave", help="退出房间")
     p_rl.add_argument("room")
@@ -1623,6 +1669,8 @@ def build_parser():
     p_rs.add_argument("--from", dest="from_", default=None,
                       help="发件人 <platform:id> 或 <id>")
     p_rs.add_argument("--to", default=None, help="定向收件人，逗号分隔")
+    p_rs.add_argument("--role", default=None,
+                      help="本次发言的角色名（写入事件并同步默认角色成员）")
     p_rs.add_argument("--reply-to", dest="reply_to", default=None,
                       help="回复的事件 id（自动递增 hop 并追加 callerChain）")
     p_rs.add_argument("--idempotency-key", dest="idempotency_key",
