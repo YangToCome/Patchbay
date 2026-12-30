@@ -29,6 +29,7 @@ DEFAULT_MAX_HOPS = 4
 DEFAULT_LIMIT = 50
 HISTORY_LIMIT = 20
 POLL_INTERVAL = 0.5
+ROLE_MAX_LEN = 40
 
 # 进程内串行化（跨进程由 .lock 文件锁兜底）：保证 seq 严格连续
 _WRITE_LOCK = threading.RLock()
@@ -89,6 +90,26 @@ def safe_member_key(key):
 
 def member_key(platform, sid):
     return "%s:%s" % (platform, sid) if platform else str(sid)
+
+
+def validate_role(role):
+    """角色名：非空字符串，去首尾空白，最长 40 字符。"""
+    text = str(role if role is not None else "").strip()
+    if not text:
+        raise RoomError("role must be a non-empty string")
+    if len(text) > ROLE_MAX_LEN:
+        raise RoomError("role too long (max %d chars)" % ROLE_MAX_LEN)
+    return text
+
+
+def clean_role(role):
+    """可选角色：None/空白 -> None；非空时按 validate_role 校验。"""
+    if role is None:
+        return None
+    text = str(role).strip()
+    if not text:
+        return None
+    return validate_role(text)
 
 
 # ------------------------------------------------------------------ 文件锁
@@ -170,20 +191,53 @@ def write_meta(name, meta):
     os.replace(tmp, path)
 
 
-def add_member(meta, platform, sid, push=True, role="member"):
-    """幂等加入成员（按 key 去重）。"""
+def add_member(meta, platform, sid, push=True, role=None):
+    """幂等加入成员（按 key 去重）。
+
+    role 为 None/空白时：新成员落默认 "member"，已存在成员保留既有自定义
+    角色，绝不被重入冲掉。
+    """
     key = member_key(platform, sid)
     members = meta.setdefault("members", [])
+    cleaned = clean_role(role)
     for m in members:
         if m.get("key") == key:
             m["push"] = bool(push)
             m["platform"] = platform
             m["id"] = sid
+            if cleaned:
+                m["role"] = cleaned
+            elif not m.get("role"):
+                m["role"] = "member"
             return m
-    entry = {"key": key, "platform": platform, "id": sid, "role": role,
+    entry = {"key": key, "platform": platform, "id": sid,
+             "role": cleaned or "member",
              "push": bool(push), "joinedAt": now_iso()}
     members.append(entry)
     return entry
+
+
+def set_member_role(name, key, role):
+    """原子更新 room meta.json 中指定成员的 role 字段，返回更新后的成员。"""
+    validate_room_name(name)
+    cleaned = validate_role(role)
+    with _WRITE_LOCK:
+        with room_lock(name):
+            meta = read_meta(name)
+            if meta is None:
+                raise RoomError("room %r does not exist" % (name,))
+            target = None
+            for m in meta.get("members") or []:
+                if m.get("key") == key:
+                    target = m
+                    break
+            if target is None:
+                raise RoomError("member %r is not in room %r"
+                                % (key, name))
+            target["role"] = cleaned
+            meta["updatedAt"] = now_iso()
+            write_meta(name, meta)
+            return target
 
 
 def remove_member(meta, key):
@@ -368,7 +422,8 @@ def create_room(name, topic=None, members=None, max_hops=None):
             for member in (members or []):
                 add_member(meta, member.get("platform"),
                            member.get("id"),
-                           push=member.get("push", True))
+                           push=member.get("push", True),
+                           role=member.get("role"))
             meta["updatedAt"] = now_iso()
             write_meta(name, meta)
     meta["created"] = created
@@ -382,7 +437,8 @@ def join_room(name, members, push=True):
             meta = read_meta(name) or default_meta(name)
             for member in members or []:
                 add_member(meta, member.get("platform"), member.get("id"),
-                           push=member.get("push", push))
+                           push=member.get("push", push),
+                           role=member.get("role"))
             meta["updatedAt"] = now_iso()
             write_meta(name, meta)
             return meta
@@ -489,7 +545,7 @@ def select_targets(meta, sender_key, to=None):
 
 def send_event(name, body, sender=None, to=None, reply_to=None,
                idempotency_key=None, no_push=False, resume=False,
-               pusher=None):
+               pusher=None, role=None):
     """房间发消息：落盘 + 扇出。
 
     -> verdict dict：{"ok", "action": "room", "status", "room", "seq",
@@ -523,7 +579,24 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
             raise HopLimitExceeded(hop, max_hops)
         chain = list(parent.get("callerChain") or []) if parent else []
         chain = chain + [sender]
-        return {
+        requested_role = clean_role(role)
+        event_role = None
+        sender_member = None
+        for m in meta.get("members") or []:
+            if m.get("key") == sender:
+                sender_member = m
+                break
+        if requested_role:
+            event_role = requested_role
+            if sender_member is not None:
+                current = str(sender_member.get("role") or "").strip()
+                if current in ("", "member"):
+                    sender_member["role"] = requested_role
+        elif sender_member is not None:
+            current = str(sender_member.get("role") or "").strip()
+            if current and current != "member":
+                event_role = current
+        event = {
             "seq": seq,
             "eventId": "evt_%s" % os.urandom(8).hex(),
             "room": name,
@@ -538,6 +611,9 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
             "ts": now_iso(),
             "body": body or "",
         }
+        if event_role:
+            event["role"] = event_role
+        return event
 
     try:
         event = append_event(name, _builder)

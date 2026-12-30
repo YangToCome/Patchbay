@@ -308,14 +308,18 @@ pick it up with `hcb room inbox <room> --wait 60 --ack`.
 
 ```bash
 # create a room and let members join with their own detected identity
-hcb room create demo --topic "release review" --members "claude:<id>,pi:<id>"
+hcb room create demo --topic "release review" \
+  --members "claude:<id>@主控,agy:<id>@审查员,pi:<id>"
 hcb room join demo                 # join as the calling session (detected identity)
+hcb room join demo --role 执行者   # join with an explicit collaboration role
 hcb room join demo --no-push       # join as a pull-only member
+hcb room role demo claude:<id> 首相 # set or change a member's role later
 
 # broadcast to everyone, or direct one member, or answer a specific event
 hcb room send demo "starting the review"
 hcb room send demo "your part?" --to "pi:<id>"
 hcb room send demo "answering" --reply-to evt_1a2b3c4d5e6f7890
+hcb room send demo "my verdict" --role 主控
 
 # pull side: block for new messages and advance the cursor
 hcb room inbox demo --wait 60 --ack
@@ -343,7 +347,16 @@ collapsed by default and opens only on click. Only room-scoped member traces are
 no global ad-hoc trace endpoint), unloaded Claude members are enriched read-only from
 `~/.claude/projects/**/<sid>.jsonl`, and per-message trace windows are capped at a 10-minute
 lookback with turn focus for large windows; time bounds are validated before being sent and an
-empty window offers a one-click fallback to the member's latest 30 steps. `--no-open` serves
+empty window offers a one-click fallback to the member's latest 30 steps. Each message card leads
+with an eye-catching role badge (for example `🎯 主控` or `⚖️ 首相（工程侧）`) and the full tool
+name (`Antigravity`, `Claude Code`, `Codex`, `WorkBuddy`, …), with the session title, short id and
+timing demoted to a secondary row. When a member has no explicit role, the UI derives one from the
+room's first broadcast (`发起人 / 主控`), built-in `roles/huanguan` / `roles/shouxiang` protocol
+markers, or its push mode (`协作成员` / `拉取成员`). The top role filter pills narrow the timeline to
+one role, and each member card in the right drawer has a `✏️ 设角色` button that posts to the
+local-only `POST /api/rooms/<room>/member-role` endpoint (Origin/Host restricted to loopback),
+updating `meta.json` atomically and refreshing role badges live without closing open folds.
+`--no-open` serves
 without launching a window and
 prints one JSON line with `status: "serving"`; `--port` and `--once` support automation.
 

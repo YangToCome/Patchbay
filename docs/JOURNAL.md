@@ -8,6 +8,23 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十九轮：房间成员角色体系与监控台角色高辨识度展示（2026-12-30，未发布）
+
+**现场记录**：用户反馈监控台虽然能看消息与折叠轨迹，但多工具会话标题相同时只能靠正文猜发送者；
+`meta.json` 的成员 `role` 未被 CLI 使用，消息气泡只有 10px 英文缩写，角色与工具全称不可见。
+
+**实现**：`native/room.py` 新增 `validate_role`（非空、≤40 字符）、`set_member_role` 原子更新，
+`add_member` 重入时保留既有自定义角色，`send_event(..., role=...)` 记录事件角色并同步默认角色成员；
+`hcb.py` 支持 `--members "platform:id@角色"`、`join --role`、`send --role` 与 `room role <room>
+<member> <role>`。`native/room_ui.py` 为成员与事件富化 `role` / `displayRole` / `platformLabel`
+（十工具全称），按“事件角色 > 成员角色 > 内置协议标记 > 房间拓扑（发起人/主控、协作成员、拉取成员）”
+解析展示角色；消息卡片以醒目角色徽章加工具全称为主身份，新增顶部角色筛选胶囊、成员卡内
+`✏️ 设角色` 编辑（`POST /api/rooms/<room>/member-role`，仅回环 Origin/Host，原子写 `meta.json`）、
+步骤类型中文标签，并保证轮询/改角色只局部刷新 `.role-badge`、不关闭任何已展开折叠框。
+
+**验证**：`tests/test_room.py` 40 项、`tests/test_room_ui.py` 24 项通过，全套 381 项单测通过；
+嵌入脚本 `node --check` 通过，`py_compile` 与 `git diff --check` 通过。
+
 ## 第十八轮：真实浏览器复审的轨迹时间窗 NaN 与窄屏抽屉回归（2026-12-30，未发布）
 
 **现场记录**：主控在真实浏览器点击 `hcb room ui` 后抓到两处纯后端单测未覆盖的回归：同成员第一条

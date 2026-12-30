@@ -8,6 +8,17 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ### Added
 
+- Room member roles and high-legibility UI identity: `hcb room create --members
+  "agy:<id>@主控,..."` sugar, `hcb room join --role`, `hcb room send --role` (records the event
+  role and syncs default-role members without overwriting custom roles), and `hcb room role <room>
+  <member> <role>` (atomic `meta.json` update). The room UI API now enriches every member and
+  event with `role`, `displayRole` and the full `platformLabel` (`Antigravity`, `Claude Code`,
+  `Codex`, `WorkBuddy`, `DeepSeek Harness (DSH)`, …), inferring roles from explicit values, the
+  built-in `roles/huanguan` / `roles/shouxiang` protocol markers, or room topology (`发起人 /
+  主控`, `协作成员`, `拉取成员`). Message cards lead with a prominent role badge and full tool
+  name, add top role filter pills, translate trace step kinds into Chinese labels, and let each
+  member card edit its role through the loopback-only `POST /api/rooms/<room>/member-role`
+  endpoint with live badge refresh that never closes open folds.
 - Standalone room monitor window `hcb room ui [room]` (aliases `view`, `window`): starts a local
   read-only HTTP server bound to `127.0.0.1` on a random free port and opens an Edge/Chrome
   `--app` window (falling back to the default browser). The embedded single-file UI has no

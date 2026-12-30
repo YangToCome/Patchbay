@@ -456,5 +456,85 @@ class CliRoomTests(_RoomCase):
         self.assertEqual(payload["members"], ["claude:me-1"])
 
 
+class RoomRoleTests(_RoomCase):
+    def test_create_members_accepts_at_role_sugar(self):
+        code, out = self.cli([
+            "room", "create", "roles", "--members",
+            "agy:id1@主控,claude:id2@审查员",
+        ])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "created")
+        meta = self.room.read_meta("roles")
+        roles = {m["key"]: m.get("role") for m in meta["members"]}
+        self.assertEqual(roles, {"agy:id1": "主控",
+                                 "claude:id2": "审查员"})
+
+    def test_join_role_and_existing_custom_role_is_preserved(self):
+        self.cli(["room", "create", "roles"])
+        code, out = self.cli([
+            "room", "join", "roles", "codex:id3", "--role", "执行者",
+        ])
+        self.assertEqual(code, 0)
+        meta = self.room.read_meta("roles")
+        self.assertEqual(meta["members"][0]["role"], "执行者")
+        code, out = self.cli(["room", "role", "roles", "codex:id3", "首相"])
+        self.assertEqual(code, 0)
+        code, out = self.cli(["room", "join", "roles", "codex:id3"])
+        self.assertEqual(code, 0)
+        meta = self.room.read_meta("roles")
+        self.assertEqual(meta["members"][0]["role"], "首相")
+
+    def test_room_role_command_updates_meta_and_persists(self):
+        self.room.create_room("roles", members=[
+            {"key": "claude:id2", "platform": "claude", "id": "id2"},
+        ])
+        code, out = self.cli(["room", "role", "roles", "claude:id2", "首相"])
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["action"], "room")
+        self.assertEqual(payload["status"], "updated")
+        self.assertEqual(payload["role"], "首相")
+        self.assertEqual(payload["member"], "claude:id2")
+        meta = self.room.read_meta("roles")
+        self.assertEqual(meta["members"][0]["role"], "首相")
+        code, out = self.cli(["room", "role", "roles", "claude:nope", "主控"])
+        payload = json.loads(out)
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["status"], "failed")
+
+    def test_set_member_role_rejects_empty_overlong_and_missing(self):
+        self.room.create_room("roles", members=[
+            {"key": "claude:id2", "platform": "claude", "id": "id2"},
+        ])
+        with self.assertRaises(self.room.RoomError):
+            self.room.set_member_role("roles", "claude:id2", "")
+        with self.assertRaises(self.room.RoomError):
+            self.room.set_member_role("roles", "claude:id2", "超" * 41)
+        with self.assertRaises(self.room.RoomError):
+            self.room.set_member_role("roles", "claude:nope", "主控")
+        with self.assertRaises(self.room.RoomError):
+            self.room.set_member_role("missing", "claude:id2", "主控")
+
+    def test_send_role_is_recorded_and_syncs_member_role(self):
+        self.room.create_room("roles", members=[
+            {"key": "agy:id1", "platform": "agy", "id": "id1"},
+        ])
+        code, out = self.cli([
+            "room", "send", "roles", "hello", "--from", "agy:id1",
+            "--role", "主控", "--no-push",
+        ])
+        self.assertEqual(code, 0)
+        events = self.room.read_events("roles")
+        self.assertEqual(events[0]["role"], "主控")
+        meta = self.room.read_meta("roles")
+        self.assertEqual(meta["members"][0]["role"], "主控")
+        # A later send without --role snapshots the member's current role.
+        self.room.send_event("roles", "again", sender="agy:id1", no_push=True)
+        events = self.room.read_events("roles")
+        self.assertEqual(events[1]["role"], "主控")
+
+
 if __name__ == "__main__":
     unittest.main()
