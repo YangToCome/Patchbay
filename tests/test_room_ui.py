@@ -141,6 +141,62 @@ class _UICase(unittest.TestCase):
         status, body = self.get(path)
         return status, json.loads(body)
 
+    def run_ui_probe(self, probe):
+        """Evaluate the embedded UI script in Node with a minimal DOM stub."""
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        match = re.search(r"<script>\s*(.*?)\s*</script>", html, re.S)
+        self.assertIsNotNone(match)
+        script = match.group(1)
+        marker = 'document.addEventListener("DOMContentLoaded",boot);'
+        self.assertIn(marker, script)
+        export = (
+            "globalThis.__ui={state:state,"
+            "prevSameMemberTs:prevSameMemberTs,"
+            "msgTimeWindow:msgTimeWindow,"
+            "queryIntAttr:queryIntAttr,"
+            "buildMsgTraceUrl:buildMsgTraceUrl,"
+            "applyNarrowLayout:applyNarrowLayout,"
+            "traceEmptyHtml:traceEmptyHtml,"
+            "eventHtml:eventHtml};"
+        )
+        script = script.replace(marker, export)
+        prelude = r"""
+const __classes = new Set();
+const __els = {};
+globalThis.__classes = __classes;
+globalThis.__els = __els;
+const __classList = {
+  add: function(c){__classes.add(c);},
+  remove: function(c){__classes.delete(c);},
+  toggle: function(c, force){
+    if(force===undefined){ if(__classes.has(c))__classes.delete(c); else __classes.add(c); }
+    else if(force)__classes.add(c); else __classes.delete(c);
+  },
+  contains: function(c){return __classes.has(c);}
+};
+globalThis.document = {
+  addEventListener: function(){},
+  getElementById: function(id){
+    if(id === "rightPanel") return {classList: __classList};
+    return __els[id] || null;
+  }
+};
+globalThis.window = {innerWidth: 1360, addEventListener: function(){}};
+globalThis.location = {search: ""};
+globalThis.history = {replaceState: function(){}};
+if(!globalThis.navigator) globalThis.navigator = {};
+"""
+        full = prelude + "\n" + script + "\n" + probe + "\n"
+        path = os.path.join(self.tmp.name, "probe.js")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(full)
+        proc = subprocess.run(["node", path], capture_output=True,
+                              text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(proc.returncode, 0,
+                         proc.stderr + "\n" + proc.stdout)
+        self.assertIn("OK", proc.stdout)
+
 
 class HttpApiTests(_UICase):
     def test_index_html_is_self_contained_and_collapsed(self):
@@ -177,6 +233,109 @@ class HttpApiTests(_UICase):
         self.assertIn("card.remove()", html)
         # The per-message open-member button stays available for valid senders.
         self.assertIn("open-member-btn", html)
+
+    def test_embedded_message_time_window_never_emits_nan(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn("Number.isFinite", html)
+        self.assertIn("/^-?\\d+$/", html)
+        probe = r"""
+const ui = globalThis.__ui;
+const ts1 = 1798514188000;
+const ts2 = ts1 + 50000;
+const p1 = ui.prevSameMemberTs("agy:s1", ts1);
+if(p1 !== null) throw new Error("first prev must be null, got " + p1);
+const w1 = ui.msgTimeWindow(p1, ts1);
+const p2 = ui.prevSameMemberTs("agy:s1", ts2);
+if(p2 !== ts1) throw new Error("second prev must be ts1, got " + p2);
+const w2 = ui.msgTimeWindow(p2, ts2);
+for (const pair of [["first", w1], ["second", w2]]) {
+  for (const key of ["start", "end"]) {
+    const v = pair[1][key];
+    if(typeof v !== "number" || !Number.isFinite(v) || !Number.isInteger(v)){
+      throw new Error(pair[0] + "." + key + " is not an integer: " + v);
+    }
+    if(!/^-?\d+$/.test(String(v))){
+      throw new Error(pair[0] + "." + key + " is not decimal: " + v);
+    }
+  }
+}
+if(w1.start !== ts1 - 300000 || w1.end !== ts1 + 5000){
+  throw new Error("first window wrong: " + JSON.stringify(w1));
+}
+if(w2.start !== Math.max(ts1, ts2 - 600000) || w2.end !== ts2 + 5000){
+  throw new Error("second window wrong: " + JSON.stringify(w2));
+}
+const w3 = ui.msgTimeWindow(undefined, ts1);
+if(w3.start !== ts1 - 300000 || w3.end !== ts1 + 5000){
+  throw new Error("undefined prev leaked: " + JSON.stringify(w3));
+}
+if(ui.queryIntAttr("NaN") !== null) throw new Error("NaN accepted");
+if(ui.queryIntAttr("undefined") !== null) throw new Error("undefined accepted");
+if(ui.queryIntAttr("") !== null) throw new Error("empty accepted");
+if(ui.queryIntAttr("-12") !== "-12") throw new Error("negative int rejected");
+const badUrl = ui.buildMsgTraceUrl("agy:s1", "NaN", "undefined", 300, true);
+if(/since_ts|until_ts/.test(badUrl)) throw new Error("bad url: " + badUrl);
+const recentUrl = ui.buildMsgTraceUrl("agy:s1", String(ts1), String(ts2), 30, false);
+if(/since_ts|until_ts/.test(recentUrl)) throw new Error("recent url: " + recentUrl);
+if(recentUrl.indexOf("limit=30") < 0) throw new Error("limit missing: " + recentUrl);
+const empty = ui.traceEmptyHtml("agy:s1");
+if(empty.indexOf("加载该成员最近 30 步执行记录") < 0 ||
+   empty.indexOf("load-recent-btn") < 0){
+  throw new Error("empty trace fallback missing: " + empty);
+}
+ui.state.members = [];
+ui.state.eventsRef = [];
+ui.state.lastTsByMember = {};
+const h1 = ui.eventHtml({seq: 1, from: "claude:s1", tsMs: ts1,
+                         body: "one", deliveries: []});
+if(h1.indexOf('data-start="' + (ts1 - 300000) + '"') < 0 ||
+   h1.indexOf('data-end="' + (ts1 + 5000) + '"') < 0 ||
+   h1.indexOf("NaN") >= 0){
+  throw new Error("first eventHtml wrong: " + h1);
+}
+const h2 = ui.eventHtml({seq: 2, from: "claude:s1", tsMs: ts2,
+                         body: "two", deliveries: []});
+if(h2.indexOf('data-start="' + Math.max(ts1, ts2 - 600000) + '"') < 0 ||
+   h2.indexOf('data-end="' + (ts2 + 5000) + '"') < 0 ||
+   h2.indexOf("NaN") >= 0){
+  throw new Error("second eventHtml wrong: " + h2);
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_narrow_window_collapses_right_drawer_by_default(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn("✕ 收起", html)
+        self.assertIn('id="closeRight"', html)
+        self.assertIn("@media (max-width: 1080px)", html)
+        probe = r"""
+const ui = globalThis.__ui;
+globalThis.window.innerWidth = 862;
+ui.applyNarrowLayout(true);
+if(!globalThis.__classes.has("collapsed")){
+  throw new Error("narrow boot did not collapse right panel");
+}
+globalThis.window.innerWidth = 1360;
+ui.applyNarrowLayout(false);
+if(globalThis.__classes.has("collapsed")){
+  throw new Error("wide resize kept right panel collapsed");
+}
+globalThis.window.innerWidth = 862;
+ui.applyNarrowLayout(false);
+if(!globalThis.__classes.has("collapsed")){
+  throw new Error("narrow resize did not collapse drawer");
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+        boot = re.search(r"async function boot\(\)\{(.*?)\n\}", html, re.S)
+        self.assertIsNotNone(boot)
+        self.assertIn("applyNarrowLayout(true)", boot.group(1))
+        self.assertIn("bindEvents()", boot.group(1))
+        self.assertIn('addEventListener("resize"', html)
 
     def test_rooms_list_and_full_room_detail(self):
         status, payload = self.get_json("/api/rooms")
@@ -343,6 +502,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(args[0], fake_exe)
         self.assertIn("--app=" + self.url, args)
         self.assertIn("--new-window", args)
+        self.assertIn("--window-size=1360,860", args)
 
     def test_falls_back_to_webbrowser_when_no_browser(self):
         opened = mock.Mock(return_value=True)
