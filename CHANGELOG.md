@@ -4,7 +4,12 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased
+## v0.3.0 — 2026-12-30
+
+The room and harness expansion release: ten-harness routing and identity isolation, the Codex
+Desktop live `codex queue` channel, the standalone `hcb room ui` monitor with ten-tool folded
+traces, room roles and live role editing, honest cold Codex desktop visibility receipts, and the
+monitor composer, keyword search, Markdown export and static template split.
 
 ### Added
 

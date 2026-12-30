@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.2.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.1)
+[![Version](https://img.shields.io/badge/version-v0.3.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **把任意两个 AI 编码会话接起来。**
@@ -104,15 +104,16 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 5,589 行标准库 Python（2026-12-29 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 8,053 行标准库 Python（2026-12-30 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
-**v0.2.1** —— 2026-12-28 —— [Release v0.2.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.1)
+**v0.3.0** —— 2026-12-30 —— [Release v0.3.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
 
-`python hcb.py --version` 输出 `hcb 0.2.1`。本补丁修复 Claude 跨会话入站门禁——开管道前预检、
-`crossSessionInbound` 优先级与无审批框 `hold` 的裁决。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。
-项目未配置 CI。
+`python hcb.py --version` 输出 `hcb 0.3.0`。本版本新增独立群聊监控台（`hcb room ui`，含角色徽章、
+关键词搜索、Markdown 导出与回环人类发言框）、Codex Desktop 实时 `codex queue` 通道、房间角色体系与
+在线设角色、Codex 冷唤醒桌面可见性提示，并包含十工具路由与身份隔离修复。完整版本历史见
+[CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -166,7 +167,7 @@ Patchbay 是源码安装，升级就是一次 Git 操作。固定到最新已发
 
 ```bash
 git fetch --tags
-git checkout v0.2.1
+git checkout v0.3.0
 ```
 
 或者跟踪 `main` 获取发布后的提交：
@@ -545,8 +546,8 @@ git diff --check
 
 Patchbay 遵循 [Semantic Versioning](https://semver.org/)。运行时版本单一来源是 `hcb.py:__version__`；
 `hcb --version` 输出该值，版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目处于 `0.x` 阶段：私有
-harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.2.1`）并
-查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.2.0`）；
+harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.3.0`）并
+查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.2.1`）；
 没有迁移步骤或需要转换的状态。同一 minor 系列内 `hcb list --json` 只增字段、不删除既有键。
 `1.0` 之前不承诺支持周期；修复只落在最新发布版本上。
 
