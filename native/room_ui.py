@@ -9,6 +9,7 @@
 - 轮询只增量追加新消息、局部更新状态文本，绝不重绘已展开的折叠框；
 - 只读安全边界：不读取任何凭据/密钥文件，轨迹读取全部委托 traces.py。
 """
+import glob
 import importlib.util
 import json
 import os
@@ -202,6 +203,50 @@ def prewarm_catalog():
     threading.Thread(target=_catalog_worker, daemon=True).start()
 
 
+def _claude_transcript_meta(sid):
+    """只读扫描 ~/.claude/projects/**/<sid>.jsonl 提取冷会话标题与 cwd。"""
+    sid = str(sid or "").strip()
+    if (not sid or "/" in sid or "\\" in sid or ".." in sid
+            or len(sid) > 128):
+        return None
+    try:
+        root = getattr(traces_module(), "CLAUDE_ROOT", "") or ""
+    except Exception:
+        root = ""
+    if not root or not os.path.isdir(root):
+        return None
+    matches = sorted(glob.glob(
+        os.path.join(root, "**", sid + ".jsonl"), recursive=True))
+    if not matches:
+        return None
+    title = ""
+    agent = ""
+    cwd = ""
+    for path in matches:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    otype = obj.get("type")
+                    if otype == "custom-title" and obj.get("customTitle"):
+                        title = str(obj.get("customTitle"))
+                    elif otype == "agent-name" and obj.get("agentName"):
+                        agent = str(obj.get("agentName"))
+                    if not cwd and obj.get("cwd"):
+                        cwd = str(obj.get("cwd"))
+        except OSError:
+            continue
+    return {"title": title or agent, "cwd": cwd}
+
+
 def enrich_members(room_mod, meta, cursors, catalog=None):
     catalog = catalog or {}
     out = []
@@ -212,8 +257,15 @@ def enrich_members(room_mod, meta, cursors, catalog=None):
         info = dict(catalog.get(key) or {})
         push = bool(member.get("push", True))
         if not info:
-            info = {"title": "", "cwd": "", "status": "",
-                    "state": "idle" if push else "pull"}
+            cold = _claude_transcript_meta(sid) if platform == "claude" \
+                else None
+            if cold is not None:
+                info = {"title": cold.get("title") or "",
+                        "cwd": cold.get("cwd") or "",
+                        "status": "", "state": "unloaded"}
+            else:
+                info = {"title": "", "cwd": "", "status": "",
+                        "state": "idle" if push else "pull"}
         out.append({
             "key": key,
             "platform": platform,
@@ -368,21 +420,6 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             return self._send_json(200, {
                 "ok": True, "action": "room", "status": "received",
                 "rooms": room_mod.list_rooms()})
-        if path == "/api/trace":
-            platform = (query.get("platform") or [""])[0]
-            sid = (query.get("id") or [""])[0]
-            if not platform or not sid:
-                return self._send_json(400, {
-                    "ok": False, "error": "platform_and_id_required"})
-            limit = _int_param(query, "limit", TRACE_DEFAULT_LIMIT)
-            around = _int_param(query, "around_ts", None)
-            since_ts = _int_param(query, "since_ts", None)
-            until_ts = _int_param(query, "until_ts", None)
-            result = traces.read_member_trace(
-                platform, sid, limit=limit, around_ts=around,
-                since_ts=since_ts, until_ts=until_ts)
-            code = 200 if result.get("ok") else 400
-            return self._send_json(code, result)
         if path.startswith("/api/rooms/"):
             rest = path[len("/api/rooms/"):]
             parts = rest.split("/")
@@ -638,6 +675,8 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .st-busy{color:var(--warn);border-color:var(--warn)}
 .st-pull{color:var(--purple);border-color:var(--purple)}
 .st-error{color:var(--err);border-color:var(--err)}
+.st-unloaded{color:var(--dim);border-color:var(--dim)}
+.trace-unavailable{margin-top:6px;padding:5px 9px;border:1px dashed var(--line);border-radius:7px;font-size:11px;color:var(--dim)}
 .member-sub{color:var(--muted);font-size:11px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .member-meta{display:flex;justify-content:space-between;gap:8px;color:var(--dim);font-size:10px;margin-top:2px}
 .filter-bar{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}
@@ -808,9 +847,12 @@ function applyFilter(scope,filter){
 function eventHtml(e){
   var key=e.from||"unknown";
   var platform=platOf(key);
+  var memberSid=sidOf(key);
+  var hasMember=platform!=="unknown"&&key.indexOf(":")>0&&memberSid&&memberSid!=="unknown";
   var ts=eventTsMs(e);
   var prev=prevSameMemberTs(key,ts);
-  var start=prev!==null?prev:(ts!==null?ts-300000:null);
+  var floor=ts!==null?ts-600000:null;
+  var start=prev!==null?(floor!==null?Math.max(prev,floor):prev):(ts!==null?ts-300000:null);
   var end=ts!==null?ts+5000:null;
   var tags="";
   if(e.hop)tags+='<span class="msg-tag">hop '+esc(e.hop)+'/'+esc(e.maxHops)+'</span>';
@@ -821,19 +863,22 @@ function eventHtml(e){
     for(var i=0;i<state.eventsRef.length;i++){if(state.eventsRef[i].eventId===e.replyTo){parentSeq=state.eventsRef[i].seq;break;}}
     replyHtml='<a class="reply-link" data-reply-seq="'+esc(parentSeq||"")+'">↩ 回复 '+(parentSeq?("#"+parentSeq):"事件")+'</a>';
   }
-  var html='<article class="msg" id="msg-'+esc(e.seq)+'" data-seq="'+esc(e.seq)+'">'+
+  var traceHtml=hasMember?
+    '<details class="fold msg-trace" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'"><summary>▶ 执行详情：查看 '+esc(platLabel(platform))+' 发送本条消息前后的内部执行过程</summary>'+
+    '<div class="fold-body"><div class="trace-bar"><span class="trace-count">点击展开后加载…</span><span class="spacer"></span>'+
+    '<button class="btn small expand-sub-btn">全部展开子步骤</button>'+
+    '<button class="btn small collapse-sub-btn">全部折叠子步骤</button>'+
+    '<button class="btn small open-member-btn" data-member="'+esc(key)+'">在右侧打开该成员完整会话记录</button></div>'+
+    '<div class="trace-slot" data-member="'+esc(key)+'" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'" data-start="'+esc(start==null?"":start)+'" data-end="'+esc(end==null?"":end)+'"></div></div></details>'
+    :'<div class="trace-unavailable">该消息未记录具体平台会话 ID，无关联执行轨迹</div>';
+  var html='<article class="msg" id="msg-'+esc(e.seq)+'" data-seq="'+esc(e.seq)+'" data-from="'+esc(key)+'">'+
     '<div class="msg-head"><span class="seq">#'+esc(e.seq)+'</span>'+badge(platform)+
     '<span class="member-name">'+esc(memberName(key))+'</span>'+
     '<span class="member-id">'+esc(shortId(sidOf(key)))+'</span>'+tags+replyHtml+
     '<span class="msg-time">'+esc(fmtTime(e.ts))+'</span></div>'+
     '<div class="msg-body">'+esc(e.body||"").replace(/```([\s\S]*?)```/g,'<span style="font-family:Consolas,monospace">```$1```</span>')+'</div>'+
     '<div class="msg-tools"><button class="btn small copy-btn" data-seq="'+esc(e.seq)+'">复制正文</button></div>'+
-    '<details class="fold msg-trace" data-seq="'+esc(e.seq)+'"><summary>▶ 执行详情：查看 '+esc(platLabel(platform))+' 发送本条消息前后的内部执行过程</summary>'+
-    '<div class="fold-body"><div class="trace-bar"><span class="trace-count">点击展开后加载…</span><span class="spacer"></span>'+
-    '<button class="btn small expand-sub-btn">全部展开子步骤</button>'+
-    '<button class="btn small collapse-sub-btn">全部折叠子步骤</button>'+
-    '<button class="btn small open-member-btn" data-member="'+esc(key)+'">在右侧打开该成员完整会话记录</button></div>'+
-    '<div class="trace-slot" data-member="'+esc(key)+'" data-seq="'+esc(e.seq)+'" data-start="'+esc(start==null?"":start)+'" data-end="'+esc(end==null?"":end)+'"></div></div></details>'+
+    traceHtml+
     '<details class="fold msg-receipts"><summary>▶ 投递回执：查看本条消息向各成员扇出状态</summary>'+
     '<div class="fold-body">'+receiptsHtml(e.deliveries||[])+'</div></details>'+
     '</article>';
@@ -888,23 +933,50 @@ function renderMemberCards(){
   $("memberList").innerHTML=html||'<div class="empty">该房间暂无成员</div>';
   $("memberCount").textContent=state.members.length+" 人";
 }
+function refreshMessageMemberNames(members){
+  var tl=$("timeline");
+  if(!tl)return;
+  members.forEach(function(m){
+    var key=m["key"]||"";
+    if(!key)return;
+    var label=memberName(key);
+    tl.querySelectorAll('.msg[data-from="'+cssEsc(key)+'"] .member-name').forEach(function(el){
+      el.textContent=label;
+    });
+  });
+}
 function updateMemberCards(members,cursors){
   if(!members)return;
   state.members=members;
   state.cursors=cursors||{};
   var list=$("memberList");
-  if(!list.querySelector(".member-card")){renderMemberCards();updateMemberStrip();return;}
+  if(!list.querySelector(".member-card")){
+    renderMemberCards();
+    updateMemberStrip();
+    refreshMessageMemberNames(members);
+    return;
+  }
+  var seen={};
   members.forEach(function(m){
-    var card=list.querySelector('.member-card[data-member="'+cssEsc(m["key"])+'"]');
+    var key=m["key"];
+    seen[key]=true;
+    var card=list.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
     if(!card){
       list.insertAdjacentHTML("beforeend",memberCardHtml(m));
     }else{
       var t=card.querySelector(".m-title");if(t)t.textContent=m.title||shortId(m.id);
       var st=card.querySelector(".m-state");if(st){st.textContent=m.state||"idle";st.className="m-state st-"+(m.state||"idle");}
       var cwd=card.querySelector(".m-cwd");if(cwd)cwd.textContent=m.cwd||"（未发现工作目录）";
-      var ack=card.querySelector(".m-ack");if(ack)ack.textContent="ack "+((cursors||{})[m["key"]]||m.ack||0);
+      var ack=card.querySelector(".m-ack");if(ack)ack.textContent="ack "+((cursors||{})[key]||m.ack||0);
     }
   });
+  list.querySelectorAll(".member-card").forEach(function(card){
+    var key=card.getAttribute("data-member");
+    if(!seen[key])card.remove();
+  });
+  if(!list.querySelector(".member-card"))list.innerHTML='<div class="empty">该房间暂无成员</div>';
+  $("memberCount").textContent=members.length+" 人";
+  refreshMessageMemberNames(members);
   updateMemberStrip();
 }
 function cssEsc(v){if(window.CSS&&CSS.escape)return CSS.escape(v);return String(v).replace(/["\\]/g,"\\$&");}
@@ -981,7 +1053,32 @@ async function ensureMsgTrace(details){
   try{
     var data=await fetchJSON(url);
     var steps=data.steps||[];
-    if(count)count.textContent="匹配 "+steps.length+" 步 · 总计 "+data.totalSteps+" 步 · "+data.elapsedMs+"ms";
+    var focusNote="";
+    if(steps.length>40){
+      var msgTs=Number(slot.getAttribute("data-ts"));
+      if(!isNaN(msgTs)){
+        var anchor=null;
+        for(var i=steps.length-1;i>=0;i--){
+          var step=steps[i];
+          var content=String(step.content||"");
+          var isUser=(step.kind==="user")||content.indexOf("[hcb room=")>=0;
+          if(!isUser)continue;
+          var stepTs=Number(step.tsMs);
+          if(!isNaN(stepTs)&&stepTs<=msgTs){anchor=stepTs;break;}
+        }
+        if(anchor!==null){
+          var focused=steps.filter(function(step){
+            var t=Number(step.tsMs);
+            return !isNaN(t)&&t>=anchor&&t<=msgTs+10000;
+          });
+          if(focused.length&&focused.length<steps.length){
+            steps=focused;
+            focusNote="（已聚焦本轮回合）";
+          }
+        }
+      }
+    }
+    if(count)count.textContent="匹配 "+steps.length+" 步"+focusNote+" · 总计 "+data.totalSteps+" 步 · "+data.elapsedMs+"ms";
     slot.innerHTML=stepsHtml(steps);
     var d=document.getElementById("msg-"+seq);
     if(d)d.setAttribute("data-trace-loaded","1");

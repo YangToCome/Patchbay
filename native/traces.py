@@ -893,14 +893,61 @@ def _parse_minimax(sid):
 
 # ------------------------------------------------------------------ opencode
 
+_NATIVE_HARNESSES = None
+
+
+def _load_native_harnesses():
+    """延迟加载同目录 native-harnesses.py（复用其注册表发现逻辑）。"""
+    global _NATIVE_HARNESSES
+    if _NATIVE_HARNESSES is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "native-harnesses.py")
+        spec = importlib.util.spec_from_file_location(
+            "native_harnesses_for_traces", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _NATIVE_HARNESSES = mod
+    return _NATIVE_HARNESSES
+
+
+def _opencode_registry_cli():
+    try:
+        harnesses = _load_native_harnesses()
+        exe = harnesses._opencode_cli()
+    except Exception:
+        return None
+    return exe if isinstance(exe, str) and exe else None
+
+
+def _find_opencode_cli():
+    """解析 OpenCode CLI：显式 mock 覆盖 / which 命中优先，其次问注册表。"""
+    cli = OPENCODE_CLI
+    if cli and cli != "opencode-cli":
+        return cli
+    if cli and os.path.isfile(cli):
+        return cli
+    try:
+        found = shutil.which(cli or "opencode-cli")
+    except Exception:
+        found = None
+    if found:
+        return found
+    registry = _opencode_registry_cli()
+    if registry:
+        return registry
+    return cli or "opencode-cli"
+
+
 def _opencode_export(sid):
     now = time.time()
     cached = _OPENCODE_CACHE.get(sid)
     if cached and now - cached[0] < OPENCODE_CACHE_TTL:
         return cached[1], cached[2]
+    exe = _find_opencode_cli()
     try:
         proc = subprocess.run(
-            [OPENCODE_CLI, "session", "export", sid],
+            [exe, "session", "export", sid],
             capture_output=True, timeout=20)
     except FileNotFoundError:
         return None, "OpenCode CLI (opencode-cli) 不可用"

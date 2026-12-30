@@ -311,8 +311,11 @@ hcb room history demo --limit 20
 并弹出 Edge/Chrome `--app` 独立窗口（两者都不存在时回退默认浏览器）。窗口从 `seq=1` 完整回放历史，
 增量轮询且不重置已展开的折叠框，并按 `~/.hcb/rooms/<room>/receipts.jsonl` 合并持久化的投递回执。
 每条消息自带默认折叠的发件成员执行详情（思考、工具调用、输出结果）与投递回执；右侧成员抽屉可展开
-十款平台的完整执行轨迹。所有详情与子步骤默认折叠，仅手动点击展开。`--no-open` 只启动服务并输出一行
-`status: "serving"` 的 JSON；`--port` 与 `--once` 便于自动化。
+十款平台的完整执行轨迹。所有详情与子步骤默认折叠，仅手动点击展开。轨迹接口只暴露房间成员范围
+（没有全局任意会话轨迹端点）；不在活会话列表里的 Claude 成员会只读扫描
+`~/.claude/projects/**/<sid>.jsonl` 补全标题与工作目录；单条消息的轨迹窗口最多回溯 10 分钟，
+窗口过大时自动聚焦本轮对话。`--no-open` 只启动服务并输出一行 `status: "serving"` 的 JSON；
+`--port` 与 `--once` 便于自动化。
 
 ```bash
 hcb room ui live-chat              # 独立桌面窗口
@@ -468,7 +471,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：362 项（2026-12-30 以 `python -m unittest discover -s tests -v` 统计）。
+- **工作树单测规模**：368 项（2026-12-30 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v

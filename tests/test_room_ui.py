@@ -160,6 +160,24 @@ class HttpApiTests(_UICase):
         self.assertIn("since=", html)
         self.assertIn("insertAdjacentHTML", html)
 
+    def test_embedded_ui_hardening_guards(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        # Time window is capped at 10 minutes and oversize windows focus a turn.
+        self.assertIn("600000", html)
+        self.assertIn("Math.max", html)
+        self.assertIn("[hcb room=", html)
+        self.assertIn("10000", html)
+        self.assertIn("data-ts", html)
+        # Unknown/legacy senders never request member-trace and get a clear note.
+        self.assertIn("data-from", html)
+        self.assertIn("无关联执行轨迹", html)
+        # Existing cards refresh member names and stale cards are removed.
+        self.assertIn(".member-name", html)
+        self.assertIn("card.remove()", html)
+        # The per-message open-member button stays available for valid senders.
+        self.assertIn("open-member-btn", html)
+
     def test_rooms_list_and_full_room_detail(self):
         status, payload = self.get_json("/api/rooms")
         self.assertEqual(status, 200)
@@ -214,16 +232,77 @@ class HttpApiTests(_UICase):
         self.assertEqual(data["room"], "demo")
         self.assertEqual(data["member"], member)
 
-    def test_global_trace_endpoint_and_time_window(self):
+    def test_member_trace_time_window_and_no_global_trace_route(self):
+        member = "agy:" + self.agy_sid
         status, data = self.get_json(
-            "/api/trace?platform=agy&id=" + self.agy_sid)
+            "/api/rooms/demo/member-trace?member=" + member)
         self.assertEqual(status, 200)
         self.assertEqual(len(data["steps"]), 5)
         status, data = self.get_json(
-            "/api/trace?platform=agy&id=" + self.agy_sid +
+            "/api/rooms/demo/member-trace?member=" + member +
             "&since_ts=0&until_ts=1")
         self.assertEqual(status, 200)
         self.assertEqual(data["steps"], [])
+        status, payload = self.get_json(
+            "/api/trace?platform=agy&id=" + self.agy_sid)
+        self.assertEqual(status, 404)
+        self.assertEqual(payload["error"], "not_found")
+
+    def test_unknown_sender_and_invalid_member_trace(self):
+        self.room.send_event("demo", "legacy unauthenticated message")
+        status, data = self.get_json("/api/rooms/demo")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["events"][-1]["from"], "unknown")
+        status, payload = self.get_json(
+            "/api/rooms/demo/member-trace?member=unknown")
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"], "invalid_member")
+
+    def test_unloaded_claude_member_metadata_is_read_only(self):
+        root = os.path.join(self.traces.CLAUDE_ROOT, "coldproj")
+        os.makedirs(root, exist_ok=True)
+        sid = "claude-cold-1"
+        with open(os.path.join(root, sid + ".jsonl"), "w",
+                  encoding="utf-8", newline="\n") as fh:
+            for row in (
+                {"type": "user", "sessionId": sid,
+                 "cwd": "C:/cold/project", "message": {"content": "hi"}},
+                {"type": "custom-title", "sessionId": sid,
+                 "customTitle": "群聊测试"},
+                {"type": "agent-name", "sessionId": sid,
+                 "agentName": "备用名"},
+            ):
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        sid2 = "claude-cold-2"
+        with open(os.path.join(root, sid2 + ".jsonl"), "w",
+                  encoding="utf-8", newline="\n") as fh:
+            for row in (
+                {"type": "user", "sessionId": sid2,
+                 "cwd": "C:/cold/two"},
+                {"type": "agent-name", "sessionId": sid2,
+                 "agentName": "仅代理名"},
+            ):
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.room.create_room("coldroom", topic="cold", members=[
+            {"key": "claude:" + sid, "platform": "claude", "id": sid},
+            {"key": "claude:" + sid2, "platform": "claude", "id": sid2},
+            {"key": "claude:claude-missing", "platform": "claude",
+             "id": "claude-missing"},
+        ])
+        status, data = self.get_json("/api/rooms/coldroom")
+        self.assertEqual(status, 200)
+        members = {m["key"]: m for m in data["members"]}
+        first = members["claude:" + sid]
+        self.assertEqual(first["state"], "unloaded")
+        self.assertEqual(first["title"], "群聊测试")
+        self.assertEqual(first["cwd"], "C:/cold/project")
+        second = members["claude:" + sid2]
+        self.assertEqual(second["state"], "unloaded")
+        self.assertEqual(second["title"], "仅代理名")
+        self.assertEqual(second["cwd"], "C:/cold/two")
+        missing = members["claude:claude-missing"]
+        self.assertEqual(missing["state"], "idle")
+        self.assertEqual(missing["title"], "")
 
     def test_path_traversal_and_non_member_queries_are_refused(self):
         status, _ = self.get("/api/rooms/../evil")
@@ -237,7 +316,7 @@ class HttpApiTests(_UICase):
         self.assertEqual(status, 403)
         self.assertEqual(payload["error"], "member_not_in_room")
         status, _ = self.get("/api/trace?platform=claude&id=../secret")
-        self.assertEqual(status, 400)
+        self.assertEqual(status, 404)
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.request("POST", "/api/rooms/demo")
         resp = conn.getresponse()
