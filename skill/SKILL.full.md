@@ -187,7 +187,7 @@ python hcb.py room send demo "消息正文" --idempotency-key k1    # 幂等键
 python hcb.py room inbox demo --member "claude:<id>" --wait 60 --ack  # 拉取增量并推进游标
 python hcb.py room history demo --limit 20          # 回看历史
 python hcb.py room ui demo                          # 独立群聊监控台窗口（别名 view / window）
-python hcb.py room ui demo --no-open                # 只起本地只读服务并输出 serving JSON
+python hcb.py room ui demo --no-open                # 只起本机回环服务并输出 serving JSON
 ```
 
 要点：
@@ -207,8 +207,10 @@ python hcb.py room ui demo --no-open                # 只起本地只读服务�
   按它回即可保持链路。
 - **角色**：`room create --members "<platform>:<id>@<角色>"`、`join --role`、`send --role` 与
   `room role` 写入 `meta.json` 成员角色；重入成员未传角色时保留既有角色。`room ui` 以角色徽章加
-  工具全称展示每条消息，顶部可按角色筛选；右侧成员卡 `✏️ 设角色` 通过仅限本机的
-  `POST /api/rooms/<room>/member-role` 原子更新角色并实时刷新徽章。
+  工具全称展示每条消息，顶部可按角色筛选并与关键词搜索叠加；底部发言框以 `user:ui` 发送（显示
+  “👤 人类指挥官 / Web 监控台”），默认仅落盘不推送，取消勾选也只推在线成员且后端强制
+  `resume=False`，发送成功增量追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。右侧成员卡
+  `✏️ 设角色` 通过仅限本机的 `POST /api/rooms/<room>/member-role` 原子更新角色并实时刷新徽章。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 

@@ -338,9 +338,11 @@ pushing twice.
 
 ### Standalone room window: `hcb room ui`
 
-`hcb room ui [room]` (aliases `view` and `window`) starts a local read-only HTTP server bound to
+`hcb room ui [room]` (aliases `view` and `window`) starts a local loopback HTTP server bound to
 `127.0.0.1` on a random free port and opens a standalone Edge/Chrome `--app` window (falling back
-to the default browser when neither exists). The window replays the full history from `seq=1`,
+to the default browser when neither exists). The offline page template lives in
+`native/room_ui_page.html` and is loaded into `room_ui.PAGE_HTML`; it has no external assets.
+The window replays the full history from `seq=1`,
 polls incrementally without resetting open folds, and merges the persisted fan-out deliveries
 from `~/.hcb/rooms/<room>/receipts.jsonl`. Each message has collapsed execution details for the
 sender's native trace (thinking, tool calls, outputs) and collapsed delivery receipts; the
@@ -360,6 +362,15 @@ markers, or its push mode (`协作成员` / `拉取成员`). The top role filter
 one role, and each member card in the right drawer has a `✏️ 设角色` button that posts to the
 local-only `POST /api/rooms/<room>/member-role` endpoint (Origin/Host restricted to loopback),
 updating `meta.json` atomically and refreshing role badges live without closing open folds.
+The bottom composer posts human messages as `user:ui` (shown as `👤 人类指挥官` / `Web 监控台`)
+through the loopback-only `POST /api/rooms/<room>/send` endpoint. It validates the room, a non-empty
+body capped at 32 KiB, member-only targets, role and JSON types; `仅落盘不推送（安全）` is checked
+by default, and even when pushing to online members is explicitly enabled the server always passes
+`resume=False`, so the web UI never cold-wakes a session. Successful sends append incrementally
+without closing open folds. A keyword search box beside the role pills combines with the active
+role filter and matches message body, sender name or role. `导出 MD` downloads the current room
+(room name, topic, every message with `#seq`, role, full tool name, time and body) as Markdown
+using a browser `Blob` and `URL.createObjectURL`, with no backend write.
 `--no-open` serves
 without launching a window and
 prints one JSON line with `status: "serving"`; `--port` and `--once` support automation.
@@ -488,6 +499,7 @@ required for normal use.
 │   ├── native-sessions.py
 │   ├── room.py
 │   ├── room_ui.py
+│   ├── room_ui_page.html
 │   └── traces.py
 ├── roles/
 │   ├── huanguan/SKILL.md
@@ -529,7 +541,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 389 cases (counted 2026-12-30 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 398 cases (counted 2026-12-30 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v

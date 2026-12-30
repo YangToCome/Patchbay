@@ -20,15 +20,21 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   member card edit its role through the loopback-only `POST /api/rooms/<room>/member-role`
   endpoint with live badge refresh that never closes open folds.
 - Standalone room monitor window `hcb room ui [room]` (aliases `view`, `window`): starts a local
-  read-only HTTP server bound to `127.0.0.1` on a random free port and opens an Edge/Chrome
-  `--app` window (falling back to the default browser). The embedded single-file UI has no
-  external assets, replays the full room history from `seq=1`, polls incrementally without
-  resetting open folds, and merges persisted fan-out deliveries from
-  `~/.hcb/rooms/<room>/receipts.jsonl` (`room send` now appends receipts there). Every message
-  carries collapsed execution details and delivery receipts; the right-hand member drawer shows
-  collapsed full traces extracted read-only from all ten platform stores (`native/traces.py`,
-  SQLite `mode=ro`, OpenCode through `opencode-cli session export`). Use `--no-open` to serve
-  only and print a `status: "serving"` JSON line; `--port` and `--once` support automation.
+  loopback HTTP server bound to `127.0.0.1` on a random free port and opens an Edge/Chrome
+  `--app` window (falling back to the default browser). The offline page template lives in
+  `native/room_ui_page.html` and is loaded into `room_ui.PAGE_HTML`; it has no external assets,
+  replays the full room history from `seq=1`, polls incrementally without resetting open folds,
+  and merges persisted fan-out deliveries from `~/.hcb/rooms/<room>/receipts.jsonl` (`room send`
+  now appends receipts there). Every message carries collapsed execution details and delivery
+  receipts; the right-hand member drawer shows collapsed full traces extracted read-only from all
+  ten platform stores (`native/traces.py`, SQLite `mode=ro`, OpenCode through
+  `opencode-cli session export`). The bottom composer posts human messages as `user:ui`
+  (`👤 人类指挥官` / `Web 监控台`) through loopback-only `POST /api/rooms/<room>/send`
+  (non-empty body up to 32 KiB, member-only targets, default `noPush=true`, always
+  `resume=False`), appends incrementally without closing open folds, combines keyword search with
+  role filters, and exports the current room to Markdown via browser `Blob` and
+  `URL.createObjectURL` with no backend write. Use `--no-open` to serve only and print a
+  `status: "serving"` JSON line; `--port` and `--once` support automation.
 - Codex 0.180+ desktop live queue channel `codex-queue`: threads held open in Codex
   Desktop (active `thread-writer-locks/<tid>.lock`) are delivered through the official
   `codex queue` command without a daemon or `--resume`, both for `hcb send` and

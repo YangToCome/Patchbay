@@ -141,6 +141,21 @@ class _UICase(unittest.TestCase):
         status, body = self.get(path)
         return status, json.loads(body)
 
+    def post_json(self, path, payload, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update(headers or {})
+        conn.request("POST", path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = raw
+        return resp.status, data
+
     def run_ui_probe(self, probe):
         """Evaluate the embedded UI script in Node with a minimal DOM stub."""
         status, html = self.get("/")
@@ -165,7 +180,10 @@ class _UICase(unittest.TestCase):
             "resolveEventRole:resolveEventRole,"
             "roleBadgeHtml:roleBadgeHtml,"
             "memberCardHtml:memberCardHtml,"
-            "eventHtml:eventHtml};"
+            "eventHtml:eventHtml,"
+            "fmtTime:fmtTime,"
+            "buildMarkdown:buildMarkdown,"
+            "sendComposerMessage:sendComposerMessage};"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -491,22 +509,105 @@ console.log("OK");
         self.assertEqual(resp.status, 405)
 
 
-class RoleIdentityTests(_UICase):
-    def post_json(self, path, payload, headers=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        hdrs = {"Content-Type": "application/json"}
-        hdrs.update(headers or {})
-        conn.request("POST", path, body=body, headers=hdrs)
-        resp = conn.getresponse()
-        raw = resp.read().decode("utf-8", errors="replace")
-        conn.close()
-        try:
-            data = json.loads(raw)
-        except Exception:
-            data = raw
-        return resp.status, data
+class ComposerSendTests(_UICase):
+    def _origin(self):
+        return "http://127.0.0.1:%d" % self.port
 
+    def test_post_send_records_user_ui_without_push_by_default(self):
+        calls = []
+
+        def pusher(member, payload):
+            calls.append((member["key"], payload.get("resume")))
+            return {"delivery": "sent", "channel": "fake"}
+
+        self.httpd.pusher = pusher
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "人类指令", "to": None, "noPush": True, "role": None},
+            {"Origin": self._origin()})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["action"], "room")
+        self.assertEqual(data["status"], "queued")
+        evt = data["event"]
+        self.assertEqual(evt["from"], "user:ui")
+        self.assertEqual(evt["body"], "人类指令")
+        self.assertEqual(evt["displayRole"], "人类指挥官")
+        self.assertEqual(evt["platformLabel"], "Web 监控台")
+        self.assertEqual(evt["seq"], 3)
+        self.assertEqual(calls, [])
+        self.assertTrue(all(
+            d["delivery"] in ("stored_pull_only", "stored_for_pull")
+            for d in evt["deliveries"]))
+        self.assertEqual(self.room.read_events("demo")[-1]["from"], "user:ui")
+
+    def test_post_send_no_push_false_never_resumes_and_targets_member(self):
+        calls = []
+
+        def pusher(member, payload):
+            calls.append({"key": member["key"],
+                          "resume": payload.get("resume"),
+                          "body": payload.get("body")})
+            return {"delivery": "sent", "channel": "fake-channel"}
+
+        self.httpd.pusher = pusher
+        target = "claude:" + self.claude_sid
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "定向指令", "to": [target], "noPush": False,
+             "role": "主控", "resume": True, "from": "user:ui"},
+            {"Origin": self._origin()})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["status"], "sent")
+        evt = data["event"]
+        self.assertEqual(evt["to"], [target])
+        self.assertEqual(evt["displayRole"], "主控")
+        self.assertEqual(evt["explicitRole"], "主控")
+        self.assertEqual([c["key"] for c in calls], [target])
+        self.assertIs(calls[0]["resume"], False)
+        self.assertIn("定向指令", calls[0]["body"])
+
+    def test_post_send_rejects_unsafe_or_invalid_requests(self):
+        origin = self._origin()
+        before = len(self.room.read_events("demo"))
+        status, data = self.post_json(
+            "/api/rooms/demo/send", {"body": "x"},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        self.assertEqual(data["error"], "forbidden_origin")
+        status, data = self.post_json(
+            "/api/rooms/demo/send", {"body": "x"},
+            {"Origin": origin, "Host": "evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.post_json(
+            "/api/rooms/..%2fevil/send", {"body": "x"}, {"Origin": origin})
+        self.assertEqual(status, 400)
+        status, data = self.post_json(
+            "/api/rooms/missing/send", {"body": "x"}, {"Origin": origin})
+        self.assertEqual(status, 404)
+        for payload, err in (
+                ({"body": "   "}, "invalid_body"),
+                ({"body": 123}, "invalid_body"),
+                ({"body": "x", "to": ["claude:nope"]}, "invalid_to"),
+                ({"body": "x", "to": "claude:" + self.claude_sid},
+                 "invalid_to"),
+                ({"body": "x", "role": 123}, "invalid_role"),
+                ({"body": "x", "role": "超" * 41}, "invalid_role"),
+                ({"body": "x", "from": "claude:spoof"}, "invalid_from"),
+                ({"body": "x", "noPush": "false"}, "invalid_no_push")):
+            status, data = self.post_json(
+                "/api/rooms/demo/send", payload, {"Origin": origin})
+            self.assertEqual(status, 400, (payload, data))
+            self.assertEqual(data["error"], err, (payload, data))
+        status, data = self.post_json(
+            "/api/rooms/demo/send", {"body": "x" * 32769},
+            {"Origin": origin})
+        self.assertEqual(status, 413, data)
+        self.assertEqual(data["error"], "body_too_large")
+        self.assertEqual(len(self.room.read_events("demo")), before)
+
+
+class RoleIdentityTests(_UICase):
     def test_event_explicit_role_preserves_raw_snapshot(self):
         events = self.ui.enrich_events([
             {"eventId": "evt_1", "seq": 1, "from": "claude:cid",
@@ -1011,6 +1112,186 @@ console.log("OK");
         self.assertEqual(ev4["explicitRole"], "临时观察员")
 
 
+class ComposerUiTests(_UICase):
+    def test_page_html_lives_in_sibling_template_file(self):
+        page_path = os.path.join(ROOT, "native", "room_ui_page.html")
+        self.assertTrue(os.path.isfile(page_path))
+        with open(page_path, encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertEqual(self.ui.PAGE_HTML, page)
+        self.assertIn("Patchbay 群聊监控台", page)
+        self.assertNotIn("<script src", page)
+        self.assertNotIn("<link ", page)
+        self.assertNotIn("http://", page)
+        self.assertNotIn("https://", page)
+
+    def test_ui_exposes_composer_search_and_export_controls(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in ('id="composerBody"', 'id="composerNoPush" checked',
+                      "仅落盘不推送（安全）", 'id="msgSearch"',
+                      "搜索消息正文…", 'id="exportMdBtn"', "导出 MD",
+                      "/send", "new Blob", "URL.createObjectURL",
+                      "user:ui", "人类指挥官", "Web 监控台"):
+            self.assertIn(token, html)
+
+    def test_ui_keyword_search_combines_with_role_filter(self):
+        probe = r"""
+const ui = globalThis.__ui;
+function mkMsg(attrs){
+  const classes = new Set();
+  return {
+    attrs: Object.assign({}, attrs),
+    getAttribute: function(n){ return this.attrs[n] === undefined ? null : this.attrs[n]; },
+    setAttribute: function(n,v){ this.attrs[n]=String(v); },
+    classList: {
+      toggle: function(c, force){
+        if(force === undefined){ if(classes.has(c)) classes.delete(c); else classes.add(c); }
+        else if(force) classes.add(c); else classes.delete(c);
+      },
+      contains: function(c){ return classes.has(c); }
+    }
+  };
+}
+const msgs = [
+  mkMsg({"data-role":"主控","data-from":"claude:s1","data-search":"hello alpha"}),
+  mkMsg({"data-role":"主控","data-from":"codex:x1","data-search":"beta"}),
+  mkMsg({"data-role":"开发执行","data-from":"claude:s1","data-search":"alpha"})
+];
+globalThis.__els["timeline"] = {
+  querySelectorAll: function(sel){ return sel === ".msg" ? msgs : []; }
+};
+ui.state.members = [
+  {key:"claude:s1", title:"群聊测试", role:"member", displayRole:"协作成员", push:true},
+  {key:"codex:x1", title:"其他会话", role:"member", displayRole:"协作成员", push:true}
+];
+ui.state.roleFilter = "主控";
+ui.state.msgQuery = "alpha";
+ui.applyRoleFilter();
+if(msgs[0].classList.contains("filtered-out")) throw new Error("matching body should stay visible");
+if(!msgs[1].classList.contains("filtered-out")) throw new Error("role match without keyword should hide");
+if(!msgs[2].classList.contains("filtered-out")) throw new Error("keyword match without role should hide");
+ui.state.msgQuery = "群聊测试";
+ui.applyRoleFilter();
+if(msgs[0].classList.contains("filtered-out")) throw new Error("sender name should match");
+if(!msgs[1].classList.contains("filtered-out")) throw new Error("wrong sender should hide");
+ui.state.roleFilter = "";
+ui.state.msgQuery = "其他会话";
+ui.applyRoleFilter();
+if(msgs[1].classList.contains("filtered-out")) throw new Error("member title should match");
+if(!msgs[0].classList.contains("filtered-out")) throw new Error("non-matching should hide");
+ui.state.msgQuery = "";
+ui.state.roleFilter = "";
+ui.applyRoleFilter();
+for(const m of msgs){
+  if(m.classList.contains("filtered-out")) throw new Error("clearing search should restore all");
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_markdown_export_contains_room_and_all_messages(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const ts = 1798514188000;
+ui.state.room = "demo";
+ui.state.meta = {topic:"协作主题", maxHops:4};
+ui.state.members = [{key:"claude:s1", title:"群聊测试", role:"主控",
+  displayRole:"主控", platformLabel:"Claude Code", push:true}];
+ui.state.eventsRef = [
+  {seq:1, from:"claude:s1", tsMs:ts, body:"第一行\n```code```",
+   displayRole:"主控", explicitRole:"主控", platformLabel:"Claude Code", deliveries:[]},
+  {seq:2, from:"user:ui", tsMs:ts+1000, body:"人类指令",
+   displayRole:"人类指挥官", explicitRole:"", platformLabel:"Web 监控台", deliveries:[]}
+];
+const md = ui.buildMarkdown();
+if(md.indexOf("# demo") < 0) throw new Error("missing room title: " + md);
+if(md.indexOf("协作主题") < 0) throw new Error("missing topic: " + md);
+if(md.indexOf("#1") < 0 || md.indexOf("#2") < 0) throw new Error("missing seq: " + md);
+if(md.indexOf("主控") < 0 || md.indexOf("人类指挥官") < 0) throw new Error("missing roles: " + md);
+if(md.indexOf("Claude Code") < 0 || md.indexOf("Web 监控台") < 0) throw new Error("missing full tools: " + md);
+if(md.indexOf(ui.fmtTime(ts)) < 0) throw new Error("missing time: " + md);
+if(md.indexOf("第一行") < 0 || md.indexOf("人类指令") < 0) throw new Error("missing bodies: " + md);
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_composer_posts_no_push_by_default_and_appends_incrementally(self):
+        probe = r"""
+(async function(){
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+function el(extra){
+  return Object.assign({value:"", checked:false, textContent:"", innerHTML:"",
+    disabled:false, classList:{add:function(){},remove:function(){},toggle:function(){}}},
+    extra||{});
+}
+els["composerBody"] = el({value:"网页消息"});
+els["composerTo"] = el({value:""});
+els["composerNoPush"] = el({checked:true});
+els["composerRole"] = el({value:""});
+els["composerStatus"] = el({textContent:""});
+els["sendBtn"] = el({disabled:false});
+["topRoom","topTopic","roomName","roomMeta","memberStrip","memberCount",
+ "memberList","roomList","liveText"].forEach(function(id){ els[id] = el({}); });
+const existingDetails = {open:true};
+const inserted = [];
+let resets = 0;
+const timeline = {
+  scrollTop:0, scrollHeight:100, clientHeight:100,
+  querySelector: function(sel){ return null; },
+  querySelectorAll: function(sel){ return []; },
+  insertAdjacentHTML: function(pos, html){ inserted.push({pos:pos, html:html}); }
+};
+Object.defineProperty(timeline, "innerHTML", {
+  get: function(){ return ""; },
+  set: function(v){ if(v === "") resets++; }
+});
+els["timeline"] = timeline;
+ui.state.room = "demo";
+ui.state.roomToken = 1;
+ui.state.lastSeq = 1;
+ui.state.meta = {topic:"t", maxHops:4};
+ui.state.members = [{key:"claude:s1", platform:"claude", id:"s1",
+  title:"群聊测试", role:"主控", displayRole:"主控",
+  platformLabel:"Claude Code", push:true, state:"live", ack:0}];
+ui.state.rooms = [{room:"demo", topic:"t", members:1, lastSeq:1}];
+ui.state.eventsRef = [{seq:1, from:"claude:s1", tsMs:1798514188000,
+  body:"old", displayRole:"主控", explicitRole:"主控",
+  platformLabel:"Claude Code", deliveries:[]}];
+let captured = null;
+globalThis.fetch = async function(url, opts){
+  captured = {url:url, opts:opts};
+  return {ok:true, status:200, json:async function(){
+    return {ok:true, action:"room", status:"queued", room:"demo", seq:2,
+      event:{seq:2, from:"user:ui", tsMs:1798514189000, body:"网页消息",
+        displayRole:"人类指挥官", explicitRole:"",
+        platformLabel:"Web 监控台", deliveries:[], to:null}};
+  }};
+};
+await ui.sendComposerMessage();
+if(!captured || captured.url !== "/api/rooms/demo/send") throw new Error("wrong send url");
+if(captured.opts.method !== "POST") throw new Error("must POST");
+const sentBody = JSON.parse(captured.opts.body);
+if(sentBody.body !== "网页消息") throw new Error("body missing");
+if(sentBody.noPush !== true) throw new Error("default must be no-push");
+if(sentBody.to !== null) throw new Error("default broadcast to must be null");
+if(Object.prototype.hasOwnProperty.call(sentBody, "resume")) throw new Error("frontend must not send resume");
+if(inserted.length !== 1 || inserted[0].pos !== "beforeend") throw new Error("new message not appended incrementally");
+if(inserted[0].html.indexOf("人类指挥官") < 0 ||
+   inserted[0].html.indexOf("Web 监控台") < 0){
+  throw new Error("appended event missing human identity");
+}
+if(existingDetails.open !== true) throw new Error("open details was closed");
+if(resets !== 0) throw new Error("timeline was reset");
+if(ui.state.eventsRef.length !== 2 || ui.state.lastSeq !== 2) throw new Error("state not incremented");
+if(els["composerBody"].value !== "") throw new Error("composer not cleared");
+console.log("OK");
+})().catch(function(e){ console.error(e); process.exit(1); });
+"""
+        self.run_ui_probe(probe)
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.ui = support.load("room_ui")
@@ -1099,6 +1380,21 @@ class CliTests(unittest.TestCase):
                     proc.kill()
                 proc.stdout.close()
                 proc.stderr.close()
+
+    def test_room_ui_cli_passes_live_pusher_to_server(self):
+        hcb = support.load("hcb")
+        args = hcb.build_parser().parse_args(
+            ["room", "ui", "demo", "--no-open"])
+        room_mod = mock.Mock()
+        room_mod.read_meta.return_value = {"room": "demo"}
+        fake_ui = mock.Mock()
+        fake_ui.DEFAULT_HOST = "127.0.0.1"
+        with mock.patch.object(hcb, "_load_native_room_ui",
+                               return_value=fake_ui):
+            code = hcb._room_ui(room_mod, args)
+        self.assertEqual(code, 0)
+        self.assertIs(fake_ui.serve.call_args.kwargs.get("pusher"),
+                      hcb._room_pusher)
 
     def test_source_never_mentions_forbidden_sources(self):
         with open(os.path.join(ROOT, "native", "room_ui.py"),

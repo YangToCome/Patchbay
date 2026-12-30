@@ -314,8 +314,9 @@ hcb room history demo --limit 20
 
 ### 独立群聊窗口：`hcb room ui`
 
-`hcb room ui [room]`（别名 `view`、`window`）在 `127.0.0.1` 随机空闲端口启动本地只读 HTTP 服务，
-并弹出 Edge/Chrome `--app` 独立窗口（两者都不存在时回退默认浏览器）。窗口从 `seq=1` 完整回放历史，
+`hcb room ui [room]`（别名 `view`、`window`）在 `127.0.0.1` 随机空闲端口启动本机回环 HTTP 服务，
+并弹出 Edge/Chrome `--app` 独立窗口（两者都不存在时回退默认浏览器）。离线单页模板拆在
+`native/room_ui_page.html` 并由 `room_ui.PAGE_HTML` 读取，零外部资源；窗口从 `seq=1` 完整回放历史，
 增量轮询且不重置已展开的折叠框，并按 `~/.hcb/rooms/<room>/receipts.jsonl` 合并持久化的投递回执。
 每条消息自带默认折叠的发件成员执行详情（思考、工具调用、输出结果）与投递回执；右侧成员抽屉可展开
 十款平台的完整执行轨迹。窗口宽度不超过 1080px 时抽屉默认收起为浮层，并提供直观的 `✕ 收起` 按钮；
@@ -330,7 +331,13 @@ hcb room history demo --limit 20
 协议标记或推送模式（`协作成员` / `拉取成员`）自动推断。消息流顶部提供按角色筛选的快捷胶囊；
 右侧成员卡片上的 `✏️ 设角色` 按钮调用仅限本机的
 `POST /api/rooms/<room>/member-role`（严格校验回环 Origin/Host），原子更新 `meta.json` 并实时局部
-刷新角色徽章，绝不关闭已展开的折叠框。
+刷新角色徽章，绝不关闭已展开的折叠框。底部发言框以 `user:ui`（显示为 `👤 人类指挥官` / `Web 监控台`）
+调用仅限回环的 `POST /api/rooms/<room>/send`，校验房间、非空且不超过 32 KiB 的正文、房间成员目标、
+角色与 JSON 类型；默认勾选 `仅落盘不推送（安全）`，即使显式取消勾选，后端也始终传 `resume=False`，
+网页按钮绝不冷唤醒会话。发送成功只增量追加新消息，不关闭已展开的折叠框。角色胶囊旁的
+关键词搜索框与角色筛选叠加，匹配正文、发件人名称或角色；顶栏 `导出 MD` 用浏览器 `Blob` 与
+`URL.createObjectURL` 将当前房间（房间名、Topic、所有消息的 `#seq`、角色、工具全称、时间、正文）
+纯前端导出为 Markdown，零后端写盘。
 `--no-open` 只启动服务并输出一行 `status: "serving"` 的 JSON；
 `--port` 与 `--once` 便于自动化。
 
@@ -449,6 +456,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── native-sessions.py
 │   ├── room.py
 │   ├── room_ui.py
+│   ├── room_ui_page.html
 │   └── traces.py
 ├── roles/
 │   ├── huanguan/SKILL.md
@@ -488,7 +496,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：389 项（2026-12-30 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：398 项（2026-12-30 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
