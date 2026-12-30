@@ -1487,7 +1487,7 @@ def _room_history(room_mod, args):
 
 
 def _room_ui(room_mod, args):
-    """启动独立群聊监控台窗口（本地只读 HTTP 服务 + Edge/Chrome app 窗口）。"""
+    """启动独立群聊监控台窗口（本机回环 HTTP 服务 + Edge/Chrome app 窗口）。"""
     try:
         ui_mod = _load_native_room_ui()
     except Exception as exc:
@@ -1502,7 +1502,8 @@ def _room_ui(room_mod, args):
         ui_mod.serve(room=room_name, host=getattr(args, "host", None)
                      or ui_mod.DEFAULT_HOST, port=int(args.port or 0),
                      open_window=not bool(getattr(args, "no_open", False)),
-                     once=bool(getattr(args, "once", False)))
+                     once=bool(getattr(args, "once", False)),
+                     pusher=_room_pusher)
     except OSError as exc:
         return _room_fail("room_ui_serve_failed", error=str(exc))
     except KeyboardInterrupt:
