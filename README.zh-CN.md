@@ -286,14 +286,18 @@ hcb reply <messageId> --stdin < reply.txt
 
 ```bash
 # 建房间，并让成员用自身检测到的身份加入
-hcb room create demo --topic "发布评审" --members "claude:<id>,pi:<id>"
+hcb room create demo --topic "发布评审" \
+  --members "claude:<id>@主控,agy:<id>@审查员,pi:<id>"
 hcb room join demo                 # 以当前调用会话身份加入（检测身份）
+hcb room join demo --role 执行者   # 加入时显式指定协作角色
 hcb room join demo --no-push       # 以纯拉取成员身份加入
+hcb room role demo claude:<id> 首相 # 随时设定/修改成员角色
 
 # 广播给全体，或定向某成员，或回复某条事件
 hcb room send demo "开始评审"
 hcb room send demo "你那块呢？" --to "pi:<id>"
 hcb room send demo "答复" --reply-to evt_1a2b3c4d5e6f7890
+hcb room send demo "我的结论" --role 主控
 
 # 拉取侧：阻塞等待新消息并推进游标
 hcb room inbox demo --wait 60 --ack
@@ -317,7 +321,14 @@ hcb room history demo --limit 20
 （没有全局任意会话轨迹端点）；不在活会话列表里的 Claude 成员会只读扫描
 `~/.claude/projects/**/<sid>.jsonl` 补全标题与工作目录；单条消息的轨迹窗口最多回溯 10 分钟，
 窗口过大时自动聚焦本轮对话；时间参数发送前会做数值校验，时间窗内零步骤时提供“一键加载最近 30 步”
-兜底。`--no-open` 只启动服务并输出一行 `status: "serving"` 的 JSON；
+兜底。每条消息卡片顶部以醒目的角色徽章（如 `🎯 主控`、`⚖️ 首相（工程侧）`）加工具全称
+（`Antigravity`、`Claude Code`、`Codex`、`WorkBuddy` 等）为主身份，会话标题、短 ID 与时间退居次要行；
+成员未显式设角色时，按房间首条广播（`发起人 / 主控`）、内置 `roles/huanguan` / `roles/shouxiang`
+协议标记或推送模式（`协作成员` / `拉取成员`）自动推断。消息流顶部提供按角色筛选的快捷胶囊；
+右侧成员卡片上的 `✏️ 设角色` 按钮调用仅限本机的
+`POST /api/rooms/<room>/member-role`（严格校验回环 Origin/Host），原子更新 `meta.json` 并实时局部
+刷新角色徽章，绝不关闭已展开的折叠框。
+`--no-open` 只启动服务并输出一行 `status: "serving"` 的 JSON；
 `--port` 与 `--once` 便于自动化。
 
 ```bash

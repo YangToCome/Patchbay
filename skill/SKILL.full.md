@@ -172,12 +172,15 @@ python hcb.py reply <participant> <messageId> "回复正文" --cwd "<工程目�
 当对方没有入站门（PI-Desktop、MiniMax、StepCode），或者要一次通知多个会话时，用房间：
 
 ```bash
-python hcb.py room create demo --topic "主题" --members "claude:<id>,pi:<id>"  # 建房间
+python hcb.py room create demo --topic "主题" --members "claude:<id>@主控,pi:<id>"  # 建房间（@角色可省略）
 python hcb.py room join demo                       # 以自身检测身份加入
+python hcb.py room join demo --role 审查员         # 加入并指定协作角色
 python hcb.py room join demo --no-push             # 纯拉取成员（只收不推）
+python hcb.py room role demo claude:<id> 首相      # 设定/修改成员角色（原子写 meta.json）
 python hcb.py room list --json                     # 房间清单
 python hcb.py room info demo                       # 成员 + 游标进度
 python hcb.py room send demo "消息正文"            # 广播给全体（自动排除发送者自己）
+python hcb.py room send demo "消息正文" --role 主控 # 记录本次发言角色并同步默认角色成员
 python hcb.py room send demo "消息正文" --to "pi:<id>"          # 定向发送
 python hcb.py room send demo "回复正文" --reply-to evt_xxxx    # 回复（hop+1）
 python hcb.py room send demo "消息正文" --idempotency-key k1    # 幂等键
@@ -202,6 +205,10 @@ python hcb.py room ui demo --no-open                # 只起本地只读服务�
 - **回信**：房间消息的信封形如
   `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --from codex:<id> --reply-to evt_xxxx \"...\""]`，
   按它回即可保持链路。
+- **角色**：`room create --members "<platform>:<id>@<角色>"`、`join --role`、`send --role` 与
+  `room role` 写入 `meta.json` 成员角色；重入成员未传角色时保留既有角色。`room ui` 以角色徽章加
+  工具全称展示每条消息，顶部可按角色筛选；右侧成员卡 `✏️ 设角色` 通过仅限本机的
+  `POST /api/rooms/<room>/member-role` 原子更新角色并实时刷新徽章。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 
