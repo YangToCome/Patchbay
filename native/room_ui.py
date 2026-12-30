@@ -317,7 +317,11 @@ def resolve_display_role(event, member=None, first_sender=None):
     proto = _protocol_role((event or {}).get("body"))
     if proto:
         return proto
-    sender = (event or {}).get("from") or ""
+    sender = str((event or {}).get("from") or "").strip()
+    if not sender or sender.lower() == "unknown":
+        return "未署名发送方"
+    if ":" not in sender and member is None:
+        return "未署名发送方"
     if first_sender and sender == first_sender:
         return "发起人 / 主控"
     if member is not None and not member.get("push", True):
@@ -334,13 +338,10 @@ def enrich_events(events, members, first_sender=None):
         platform = str(event.get("from") or "").split(":", 1)[0]
         label = (member or {}).get("platformLabel") or platform_label(
             platform, (member or {}).get("entrypoint"))
-        display_role = resolve_display_role(
-            event, {"key": event.get("from"),
-                    "role": (member or {}).get("role") or "member",
-                    "push": (member or {}).get("push", True)},
-            first_sender)
+        display_role = resolve_display_role(event, member, first_sender)
         item["role"] = display_role
         item["displayRole"] = display_role
+        item["explicitRole"] = str(event.get("role") or "")
         item["platformLabel"] = label
         item["platformFullName"] = label
         out.append(item)
@@ -595,10 +596,17 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         except room_mod.RoomError as exc:
             return self._send_json(400, {
                 "ok": False, "error": "invalid_role", "detail": str(exc)})
+        try:
+            first_sender = _first_broadcast_sender(room_mod.read_events(room))
+        except Exception:
+            first_sender = ""
+        display_role = resolve_member_display_role(entry, first_sender)
         return self._send_json(200, {
             "ok": True, "action": "room", "status": "updated",
             "room": room, "member": member, "role": entry.get("role"),
-            "detail": {"member": member, "role": entry.get("role")}})
+            "displayRole": display_role,
+            "detail": {"member": member, "role": entry.get("role"),
+                       "displayRole": display_role}})
 
     def do_GET(self):
         try:
@@ -827,10 +835,22 @@ button{font:inherit;color:inherit;cursor:pointer}
 .chip b{color:var(--text);font-weight:600}
 .timeline{flex:1;overflow-y:auto;padding:14px 16px 40px;min-height:0;scroll-behavior:smooth}
 .empty{color:var(--muted);text-align:center;padding:40px 10px}
-.msg{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.msg{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--plat-color,var(--line));border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.msg[data-plat="agy"]{--plat-color:#2f6feb}
+.msg[data-plat="claude"]{--plat-color:#e8833a}
+.msg[data-plat="codex"]{--plat-color:#2ea043}
+.msg[data-plat="workbuddy"]{--plat-color:#8250df}
+.msg[data-plat="zcode"]{--plat-color:#0f8f9c}
+.msg[data-plat="dsh"]{--plat-color:#b45f06}
+.msg[data-plat="minimax"]{--plat-color:#c93c8f}
+.msg[data-plat="opencode"]{--plat-color:#4c8c4a}
+.msg[data-plat="stepcode"]{--plat-color:#8b5cf6}
+.msg[data-plat="pi"]{--plat-color:#0e7490}
+.msg[data-plat="unknown"]{--plat-color:#57606a}
 .msg.flash{animation:flash 1.2s ease-out}
 @keyframes flash{from{border-color:var(--acc)}to{border-color:var(--line)}}
 .msg-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:6px}
+.msg-avatar{width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;font-weight:800;font-size:13px;line-height:1;color:#fff;background:var(--plat-color,#57606a)}
 .seq{color:var(--dim);font-family:Consolas,monospace;font-size:11px}
 .badge{display:inline-block;border-radius:4px;padding:1px 6px;font-size:10px;font-weight:700;letter-spacing:.4px;color:#fff;background:#555}
 .b-agy{background:#2f6feb}.b-claude{background:#e8833a}.b-codex{background:#2ea043}
@@ -839,7 +859,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .b-stepcode{background:#8b5cf6}.b-pi{background:#0e7490}.b-unknown{background:#57606a}
 .member-name{font-weight:600}
 .member-id{color:var(--dim);font-family:Consolas,monospace;font-size:11px}
-.role-badge{display:inline-flex;align-items:center;gap:3px;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:700;border:1px solid var(--line);background:var(--panel2);color:var(--text);white-space:nowrap}
+.role-badge{display:inline-flex;align-items:center;gap:3px;border-radius:8px;padding:3px 10px;font-size:14px;font-weight:800;border:1px solid var(--line);background:var(--panel2);color:var(--text);max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .role-badge.r-lead{color:#fff;background:#b8451f;border-color:#e8833a}
 .role-badge.r-exec{color:#fff;background:#1c5f8a;border-color:#39c5cf}
 .role-badge.r-review{color:#fff;background:#4d3b8f;border-color:#a371f7}
@@ -849,6 +869,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .role-badge.r-test{color:#1b2433;background:#8fd3a8;border-color:#3fb950}
 .role-badge.r-pull{color:#fff;background:#4b5563;border-color:#8fa1bb}
 .role-badge.r-collab{color:#fff;background:#2f6feb;border-color:#4f8cff}
+.role-badge.r-unknown{color:var(--muted);background:var(--panel2);border:1px dashed #57606a}
 .role-badge.r-member{color:var(--muted);background:var(--panel2)}
 .plat-name{font-weight:700;font-size:13px;color:var(--text)}
 .plat-agy{color:#6ea8fe}.plat-claude{color:#f0a35e}.plat-codex{color:#6fdc8c}
@@ -970,6 +991,9 @@ var PLAT={agy:"Antigravity",claude:"Claude Code",codex:"Codex",zcode:"ZCode",
 var PLAT_SHORT={agy:"AGY",claude:"CLAUDE",codex:"CODEX",zcode:"ZCODE",
   dsh:"DSH",minimax:"MINIMAX",opencode:"OPENCODE",stepcode:"STEPCODE",
   pi:"PI","workbuddy":"WORKBUDDY"};
+var PLAT_AVATAR={agy:"A",claude:"C",codex:"X","workbuddy":"W",zcode:"Z",
+  dsh:"D",minimax:"M",opencode:"O",stepcode:"S",pi:"P",unknown:"?"};
+function platAvatar(p){return PLAT_AVATAR[p]||"?";}
 var ROLE_PRESETS=["主控","开发执行","代码审查","架构师","宦官(需求)",
   "首相(工程)","测试验收"];
 var ROLE_STYLES=[
@@ -981,12 +1005,13 @@ var ROLE_STYLES=[
   {re:/架构/,icon:"🏗️",cls:"r-arch"},
   {re:/测试|验收/,icon:"🧪",cls:"r-test"},
   {re:/拉取/,icon:"📥",cls:"r-pull"},
+  {re:/未署名|未知/,icon:"❓",cls:"r-unknown"},
   {re:/协作/,icon:"🤝",cls:"r-collab"}
 ];
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
-function platOf(key){return String(key||"").split(":")[0]||"unknown";}
+function platOf(key){var p=String(key||"").split(":")[0]||"unknown";return PLAT[p]?p:"unknown";}
 function sidOf(key){var p=String(key||"").split(":");return p.length>1?p.slice(1).join(":"):key;}
 function shortId(id){id=String(id||"");return id.length>12?id.slice(0,8)+"…"+id.slice(-4):id;}
 function platLabel(p){return PLAT[p]||(p?String(p):PLAT.unknown);}
@@ -1019,21 +1044,30 @@ function firstBroadcastSender(){
   }
   return "";
 }
+function inferredMemberRole(m){
+  var key=(m&&m["key"])||"";
+  if(key&&key===firstBroadcastSender())return "发起人 / 主控";
+  if(m&&m.push===false)return "拉取成员";
+  return "协作成员";
+}
 function resolveMemberRole(m){
   if(!m)return "协作成员";
   var r=m.displayRole||m.role;
   if(!isDefaultRole(r))return r;
-  if(m.push===false)return "拉取成员";
-  return "协作成员";
+  return inferredMemberRole(m);
 }
 function resolveEventRole(e){
   if(e&&e.displayRole&&!isDefaultRole(e.displayRole))return e.displayRole;
   if(e&&e.role&&!isDefaultRole(e.role))return e.role;
-  var m=memberInfo(e&&e.from);
+  var from=String((e&&e.from)||"").trim();
+  var isUnknown=!from||from.toLowerCase()==="unknown";
+  var m=isUnknown?null:memberInfo(from);
   if(m&&!isDefaultRole(m.displayRole||m.role))return m.displayRole||m.role;
   var p=protocolRole(e&&e.body);
   if(p)return p;
-  if(e&&e.from&&e.from===firstBroadcastSender())return "发起人 / 主控";
+  if(isUnknown)return "未署名发送方";
+  if(!m&&from.indexOf(":")<0)return "未署名发送方";
+  if(from&&from===firstBroadcastSender())return "发起人 / 主控";
   if(m&&m.push===false)return "拉取成员";
   return "协作成员";
 }
@@ -1105,10 +1139,18 @@ function updateMemberStrip(){
 function renderRoleFilters(){
   var bar=$("roleFilterBar");if(!bar)return;
   var roles=[];var seen={};
-  (state.members||[]).forEach(function(m){
-    var r=resolveMemberRole(m);
-    if(!seen[r]){seen[r]=true;roles.push(r);}
-  });
+  function addRole(r){
+    r=String(r||"").trim();if(!r||seen[r])return;
+    seen[r]=true;roles.push(r);
+  }
+  (state.members||[]).forEach(function(m){addRole(resolveMemberRole(m));});
+  var tl=$("timeline");
+  if(tl){
+    tl.querySelectorAll(".msg[data-role]").forEach(function(el){
+      addRole(el.getAttribute("data-role"));
+    });
+  }
+  (state.eventsRef||[]).forEach(function(e){if(e)addRole(e.displayRole);});
   if(state.roleFilter&&!seen[state.roleFilter])state.roleFilter="";
   var html='<button class="role-pill'+(!state.roleFilter?' active':'')+'" data-role="">全部角色</button>';
   roles.forEach(function(r){
@@ -1130,11 +1172,21 @@ function refreshMessageRoles(members){
   (members||[]).forEach(function(m){
     var key=m["key"]||"";if(!key)return;
     var role=resolveMemberRole(m);
-    if(isDefaultRole(role))return;
     var st=roleStyle(role);
-    tl.querySelectorAll('.msg[data-from="'+cssEsc(key)+'"] .role-badge').forEach(function(el){
-      el.textContent=st.icon+" "+role;
-      el.className="role-badge "+st.cls;
+    tl.querySelectorAll('.msg[data-from="'+cssEsc(key)+'"]').forEach(function(el){
+      if(String(el.getAttribute("data-explicit-role")||"").trim())return;
+      el.setAttribute("data-role",role);
+      var badgeEl=el.querySelector(".role-badge");
+      if(badgeEl){
+        badgeEl.textContent=st.icon+" "+role;
+        badgeEl.className="role-badge "+st.cls;
+      }
+    });
+    (state.eventsRef||[]).forEach(function(e){
+      if(!e||String(e.from||"")!==key)return;
+      var ex=String(e.explicitRole||"").trim();
+      if(ex&&!isDefaultRole(ex))return;
+      e.displayRole=role;
     });
   });
 }
@@ -1225,7 +1277,11 @@ function eventHtml(e){
   var win=msgTimeWindow(prev,ts);
   var start=win.start,end=win.end;
   var displayRole=resolveEventRole(e);
+  var explicitRole=String(e.explicitRole||"").trim();
+  var explicitAttr=(explicitRole&&!isDefaultRole(explicitRole))?explicitRole:"";
   var platformName=e.platformLabel||e.platformFullName||platLabel(platform);
+  var mem=memberInfo(key);
+  var sessionTitle=(mem&&mem.title)?('<span class="session-title">会话: '+esc(mem.title)+'</span>'):"";
   var tags="";
   if(e.hop)tags+='<span class="msg-tag">hop '+esc(e.hop)+'/'+esc(e.maxHops)+'</span>';
   if(e.to&&e.to.length)tags+='<span class="msg-tag to">→ '+e.to.map(function(t){return "@"+esc(t);}).join(" ")+'</span>';
@@ -1243,11 +1299,13 @@ function eventHtml(e){
     '<button class="btn small open-member-btn" data-member="'+esc(key)+'">在右侧打开该成员完整会话记录</button></div>'+
     '<div class="trace-slot" data-member="'+esc(key)+'" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'" data-start="'+esc(intAttr(start))+'" data-end="'+esc(intAttr(end))+'"></div></div></details>'
     :'<div class="trace-unavailable">该消息未记录具体平台会话 ID，无关联执行轨迹</div>';
-  var html='<article class="msg" id="msg-'+esc(e.seq)+'" data-seq="'+esc(e.seq)+'" data-from="'+esc(key)+'" data-role="'+esc(displayRole)+'">'+
-    '<div class="msg-head">'+roleBadgeHtml(displayRole)+
-    '<span class="plat-name plat-'+esc(platform)+'">'+esc(platformName)+'</span>'+badge(platform)+'</div>'+
+  var html='<article class="msg" id="msg-'+esc(e.seq)+'" data-seq="'+esc(e.seq)+'" data-from="'+esc(key)+'" data-plat="'+esc(platform)+'" data-role="'+esc(displayRole)+'" data-explicit-role="'+esc(explicitAttr)+'">'+
+    '<div class="msg-head">'+
+    '<span class="msg-avatar" title="'+esc(platformName)+'">'+esc(platAvatar(platform))+'</span>'+
+    roleBadgeHtml(displayRole)+
+    '<span class="plat-name plat-'+esc(platform)+'">'+esc(platformName)+'</span></div>'+
     '<div class="msg-meta"><span class="seq">#'+esc(e.seq)+'</span>'+
-    '<span class="member-name">'+esc(memberName(key))+'</span>'+
+    sessionTitle+
     '<span class="member-id">'+esc(shortId(sidOf(key)))+'</span>'+tags+replyHtml+
     '<span class="msg-time">'+esc(fmtTime(e.ts))+'</span></div>'+
     '<div class="msg-body">'+esc(e.body||"").replace(/```([\s\S]*?)```/g,'<span style="font-family:Consolas,monospace">```$1```</span>')+'</div>'+
@@ -1310,6 +1368,7 @@ function memberCardHtml(m){
     '<div class="role-presets">'+presets+'</div>'+
     '<input class="role-input" maxlength="40" placeholder="自定义角色名（≤40 字）">'+
     '<button class="btn small role-save-btn" data-member="'+esc(m["key"])+'">保存</button> '+
+    '<button class="btn small role-default-btn" data-member="'+esc(m["key"])+'">恢复默认</button> '+
     '<button class="btn small role-cancel-btn">取消</button>'+
     '<div class="role-error"></div></div>'+
     '<div class="member-sub m-cwd">'+esc(m.cwd||"（未发现工作目录）")+'</div>'+
@@ -1630,10 +1689,15 @@ function bindEvents(){
         var inp=editor.querySelector(".role-input");
         if(inp&&!editor.classList.contains("hidden")){
           var em=memberInfo(editCard.getAttribute("data-member"));
-          inp.value=(em&&em.role&&em.role!=="member")?(em.displayRole||em.role):"";
+          inp.value=(em&&em.role&&em.role!=="member")?em.role:"";
           inp.focus();
         }
       }
+      return;
+    }
+    var resetRole=ev.target.closest(".role-default-btn");
+    if(resetRole){
+      saveMemberRole(resetRole.getAttribute("data-member"),"member");
       return;
     }
     var preset=ev.target.closest(".role-preset");
