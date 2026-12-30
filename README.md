@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.2.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.1)
+[![Version](https://img.shields.io/badge/version-v0.3.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -118,16 +118,18 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 5,589 lines of standard-library Python across `hcb.py` and
-  `native/*.py` (counted 2026-12-29 with `wc -l hcb.py native/*.py`).
+  packages. The working tree contains 8,053 lines of standard-library Python across `hcb.py` and
+  `native/*.py` (counted 2026-12-30 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
-**v0.2.1** — 2026-12-28 — [Release v0.2.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.2.1)
+**v0.3.0** — 2026-12-30 — [Release v0.3.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
 
-`python hcb.py --version` prints `hcb 0.2.1`. This patch fixes the Claude cross-session inbound
-gate — preflight before pipe open, `crossSessionInbound` precedence, and the no-dialog `hold`
-verdict. See [CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
+`python hcb.py --version` prints `hcb 0.3.0`. This minor release adds the standalone room monitor
+(`hcb room ui`) with role badges, keyword search, Markdown export and a loopback human composer,
+the Codex Desktop live `codex queue` channel, room role management, and honest cold-wake desktop
+visibility hints, together with ten-harness routing and identity-isolation fixes. See
+[CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
 
 ## Requirements
 
@@ -182,7 +184,7 @@ Patchbay is source-installed, so upgrading is a Git operation. Pin the latest re
 
 ```bash
 git fetch --tags
-git checkout v0.2.1
+git checkout v0.3.0
 ```
 
 Or track `main` to pick up post-release commits:
@@ -592,9 +594,9 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag (`git fetch --tags && git checkout v0.2.1`) and check the
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.3.0`) and check the
 changelog before upgrading; track `main` only if you want post-release commits. Roll back by
-checking out the previous tag (`git checkout v0.2.0`); there is no migration step or state to
+checking out the previous tag (`git checkout v0.2.1`); there is no migration step or state to
 convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.
 No support window is promised before `1.0`; fixes land on the latest release.
 

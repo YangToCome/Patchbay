@@ -8,7 +8,15 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
-## 第二十一轮：群聊监控台人类发言框、关键词搜索与 Markdown 导出（2026-12-30，未发布）
+## 第二十二轮：v0.3.0 正式发布（2026-12-30）
+
+**发布内容**：将 `hcb.py:__version__` 升级为 `0.3.0`，CHANGELOG 定版 `v0.3.0 — 2026-12-30`，覆盖房间混合路由与身份隔离、Codex Desktop 实时 `codex queue`、独立群聊监控台与十工具折叠执行透视、成员角色体系与在线设角色、Codex 冷唤醒桌面可见性提示、监控台发言框/关键词搜索/Markdown 导出/静态模板拆分。
+
+**验证与发布**：`python -m unittest discover -s tests` 398 项通过；`git diff --check`、`python hcb.py --version`（`hcb 0.3.0`）通过。发布分支 `release/v0.3.0` 经 `--no-ff` 合并回 `main`，创建 annotated tag `v0.3.0` 并推送 `main` 与标签到 GitHub，随后通过已登录的 `gh` CLI 创建 GitHub Release。`stash@{0}` 按用户明确要求保留。
+
+**验收**：主控已在真实浏览器完成阶段一验收（`18894` 端口，0 JS 报错，正文搜索、导出 MD、底部发言框无遮挡布局全部 PASS）。
+
+## 第二十一轮：群聊监控台人类发言框、关键词搜索与 Markdown 导出（2026-12-30，随 v0.3.0 发布）
 
 **现场记录**：群聊监控台此前只支持查看、角色筛选与成员设角色，缺少人类直接发言、正文搜索和导出能力；前端模板内嵌在 `native/room_ui.py` 中，维护和审查成本较高。
 
@@ -18,7 +26,7 @@
 
 **范围**：本阶段按本对话用户明确要求保留 `stash@{0}`，未执行删除；未推送、未打标签，版本保持 `0.2.1`。没有唤醒真实 Codex 会话或发送真实 HCB 消息。
 
-## 第二十轮：Codex 冷唤醒桌面可见性回执（2026-12-30，未发布）
+## 第二十轮：Codex 冷唤醒桌面可见性回执（2026-12-30，随 v0.3.0 发布）
 
 **现场记录**：后台未打开的 Codex 线程走本地 `codex exec resume` 后，CLI/rollout 回执不能证明 Codex Desktop 已显示消息。本机 `codex exec resume --help` 描述按 session ID 恢复本地会话，没有承诺 Desktop 自动刷新；官方 CLI 文档查询超时。因此只提示重新打开线程检查，不推断自动同步或重启时机。
 
@@ -26,7 +34,7 @@
 
 **范围与验证**：没有唤醒真实 Codex 会话或启动模型回合。`tests/test_codex_queue.py`（15 项）、`tests/test_room_hybrid.py`（11 项）和 `tests/test_room_ui.py`（30 项）使用隔离数据通过；完整 `python -m unittest discover -s tests` 共 389 项通过，`compileall` 与 `git diff --check` 通过。
 
-## 第十九轮：房间成员角色体系与监控台角色高辨识度展示（2026-12-30，未发布）
+## 第十九轮：房间成员角色体系与监控台角色高辨识度展示（2026-12-30，随 v0.3.0 发布）
 
 **现场记录**：用户反馈监控台虽然能看消息与折叠轨迹，但多工具会话标题相同时只能靠正文猜发送者；
 `meta.json` 的成员 `role` 未被 CLI 使用，消息气泡只有 10px 英文缩写，角色与工具全称不可见。
@@ -45,7 +53,7 @@
 
 **真实模型回合授权边界（2026-12-30）**：本轮对 `quad-demo` 的一次 Codex 冷唤醒，是在本对话用户明确确认后执行；没有获得独立主控会话的批准。此前“已获准”没有注明批准主体，容易被误解为主控批准，现补充这一来源。今后任何可能启动真实模型回合或向真实会话发送验证消息的操作，都必须先在当前对话明确询问并取得用户确认；默认仅使用隔离测试或 `--no-push`。
 
-## 第十八轮：真实浏览器复审的轨迹时间窗 NaN 与窄屏抽屉回归（2026-12-30，未发布）
+## 第十八轮：真实浏览器复审的轨迹时间窗 NaN 与窄屏抽屉回归（2026-12-30，随 v0.3.0 发布）
 
 **现场记录**：主控在真实浏览器点击 `hcb room ui` 后抓到两处纯后端单测未覆盖的回归：同成员第一条
 消息的 `prevSameMemberTs` 把缺失记录返回成 `undefined`，`Math.max(undefined, ts-600000)` 得到
@@ -62,7 +70,7 @@ Edge/Chrome `--app` 启动参数增加 `--window-size=1360,860`。
 十进制整数且绝不含 `NaN`，并覆盖窄屏初始化与窗口尺寸变化；`tests/test_room_ui.py` 18 项通过，
 全套 370 项单测通过；嵌入脚本 `node --check` 通过。
 
-## 第十七轮：主控审查反馈的独立群聊窗口加固（2026-12-30，未发布）
+## 第十七轮：主控审查反馈的独立群聊窗口加固（2026-12-30，随 v0.3.0 发布）
 
 **现场记录**：主控在真实机器上复核 `hcb room ui` 后指出五处问题：OpenCode 轨迹命令硬编码
 `opencode-cli` 不查安装路径；`/api/trace` 暴露了房间之外的任意会话轨迹；前端每条消息默认回溯
@@ -84,7 +92,7 @@ Edge/Chrome `--app` 启动参数增加 `--window-size=1360,860`。
 真实 `opencode-cli session export` 提取 18 步执行轨迹耗时 341ms，真实 `live-chat` 中未挂载的
 Claude 会话 `b3e274d7…` 解析为 `state=unloaded`、`title=群聊测试`；嵌入脚本 `node --check` 通过。
 
-## 第十六轮：`hcb room ui` 独立群聊窗口与十工具折叠式执行轨迹（2026-12-30，未发布）
+## 第十六轮：`hcb room ui` 独立群聊窗口与十工具折叠式执行轨迹（2026-12-30，随 v0.3.0 发布）
 
 **需求**：四工具真实群聊分散在各自桌面客户端，需要一个独立桌面窗口回放房间完整历史，并直接看到
 每个成员在自身工具内部的思考、工具调用参数与原始输出；所有执行详情默认折叠隐藏，轮询刷新不能把
@@ -104,7 +112,7 @@ SQLite 一律 `mode=ro`，OpenCode 只走 `opencode-cli session export`，Codex 
 本机真实 `live-chat` 与 `quad-demo` 房间 API 与四成员（Antigravity、Claude、Codex、WorkBuddy）
 执行轨迹均可读，接口耗时 14~73ms；源码红线断言不触碰凭据与禁读数据库。
 
-## 第十五轮：Codex 0.180+ 桌面实时收件门 `codex queue` 接入（2026-12-29，未发布）
+## 第十五轮：Codex 0.180+ 桌面实时收件门 `codex queue` 接入（2026-12-29，随 v0.3.0 发布）
 
 **现场记录**：Windows 商店版 Codex Desktop（`ChatGPT.exe` + 内嵌 `codex.exe app-server --stdio`）不监听
 `ws://127.0.0.1:4599`；用户正打开的线程在 `~/.codex/thread-writer-locks/<tid>.lock` 上持有 Win32 字节
@@ -126,7 +134,7 @@ SQLite 一律 `mode=ro`，OpenCode 只走 `opencode-cli session export`，Codex 
 **验证**：`tests/test_codex_queue.py` 以临时目录隔离 `CODEX_SESSIONS`、`CODEX_LOCKS_DIR`、`CODEX_QUEUE_DB`，
 覆盖锁探测、队列消费/排队/失败、冷线程不入队、resume 转队列与房间混合扇出；全套 334 项单测通过。
 
-## 第十四轮：四工具群聊的混合投递与回信身份（2026-12-28，未发布）
+## 第十四轮：四工具群聊的混合投递与回信身份（2026-12-28，随 v0.3.0 发布）
 
 **现场记录**：Antigravity、Claude、Codex、WorkBuddy 联调中，第 2 条消息正文自称 Codex，
 但 `from` 与 `callerChain` 末项均为 Antigravity。Claude 回复时，房间名与正文之间插入选项报错；
