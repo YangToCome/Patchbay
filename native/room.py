@@ -217,10 +217,18 @@ def add_member(meta, platform, sid, push=True, role=None):
     return entry
 
 
+ROLE_RESET_ALIASES = ("member", "auto", "default")
+
+
 def set_member_role(name, key, role):
-    """原子更新 room meta.json 中指定成员的 role 字段，返回更新后的成员。"""
+    """原子更新 room meta.json 中指定成员的 role 字段，返回更新后的成员。
+
+    role 为 "member" / "auto" / "default"（忽略大小写）时恢复默认推断角色。
+    """
     validate_room_name(name)
     cleaned = validate_role(role)
+    if cleaned.lower() in ROLE_RESET_ALIASES:
+        cleaned = "member"
     with _WRITE_LOCK:
         with room_lock(name):
             meta = read_meta(name)
