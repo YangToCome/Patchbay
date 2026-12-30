@@ -183,6 +183,8 @@ python hcb.py room send demo "回复正文" --reply-to evt_xxxx    # 回复（ho
 python hcb.py room send demo "消息正文" --idempotency-key k1    # 幂等键
 python hcb.py room inbox demo --member "claude:<id>" --wait 60 --ack  # 拉取增量并推进游标
 python hcb.py room history demo --limit 20          # 回看历史
+python hcb.py room ui demo                          # 独立群聊监控台窗口（别名 view / window）
+python hcb.py room ui demo --no-open                # 只起本地只读服务并输出 serving JSON
 ```
 
 要点：

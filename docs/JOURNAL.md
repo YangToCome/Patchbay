@@ -8,6 +8,26 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第十六轮：`hcb room ui` 独立群聊窗口与十工具折叠式执行轨迹（2026-12-30，未发布）
+
+**需求**：四工具真实群聊分散在各自桌面客户端，需要一个独立桌面窗口回放房间完整历史，并直接看到
+每个成员在自身工具内部的思考、工具调用参数与原始输出；所有执行详情默认折叠隐藏，轮询刷新不能把
+用户手动点开的折叠框弹回去。
+
+**实现**：`native/traces.py` 以纯标准库只读提取十款平台（`agy`、`claude`、`codex`、
+`workbuddy`、`zcode`、`dsh`、`minimax`、`opencode`、`stepcode`、`pi`）的统一执行步骤，
+SQLite 一律 `mode=ro`，OpenCode 只走 `opencode-cli session export`，Codex 加密推理诚实标注为
+`[Codex 原生加密推理步骤 (encrypted reasoning)]`，大文件从尾部按块读取并截断超长正文。
+`native/room.py` 将 `send_event` 的扇出 `deliveries[]` 追加持久化到 `receipts.jsonl`，
+`history_with_receipts` 按 `eventId` 回填，不改变 `events.jsonl` 既有结构。
+`native/room_ui.py` 在 `127.0.0.1` 随机端口提供只读 HTTP API 与单文件离线 UI（零外部 CDN），
+`hcb room ui [room]`（别名 `view`、`window`）优先以 Edge/Chrome `--app` 启动独立窗口，
+不可用时回退 `webbrowser.open`，`--no-open` 输出 `status: "serving"` JSON。
+
+**验证**：`tests/test_traces.py` 15 项 + `tests/test_room_ui.py` 13 项，全套 362 项单测通过；
+本机真实 `live-chat` 与 `quad-demo` 房间 API 与四成员（Antigravity、Claude、Codex、WorkBuddy）
+执行轨迹均可读，接口耗时 14~73ms；源码红线断言不触碰凭据与禁读数据库。
+
 ## 第十五轮：Codex 0.180+ 桌面实时收件门 `codex queue` 接入（2026-12-29，未发布）
 
 **现场记录**：Windows 商店版 Codex Desktop（`ChatGPT.exe` + 内嵌 `codex.exe app-server --stdio`）不监听

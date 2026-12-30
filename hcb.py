@@ -1107,6 +1107,16 @@ def _load_native_room():
     return mod
 
 
+def _load_native_room_ui():
+    """加载 native/room_ui.py 模块（独立群聊窗口服务）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "native_room_ui", os.path.join(HERE, "native", "room_ui.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _room_fail(reason, **detail):
     payload = {"ok": False, "action": "room", "status": "failed",
                "detail": dict(reason=reason, **detail)}
@@ -1299,6 +1309,8 @@ def do_room(args):
             return _room_inbox(room_mod, args)
         if cmd == "history":
             return _room_history(room_mod, args)
+        if cmd in ("ui", "view", "window"):
+            return _room_ui(room_mod, args)
     except room_mod.RoomError as exc:
         return _room_fail("room_error", error=str(exc))
     except ValueError as exc:
@@ -1433,6 +1445,30 @@ def _room_history(room_mod, args):
     events = room_mod.history(args.room, since=args.since, limit=args.limit)
     return _room_ok("received", room=args.room, messages=events,
                     detail={"count": len(events)})
+
+
+def _room_ui(room_mod, args):
+    """启动独立群聊监控台窗口（本地只读 HTTP 服务 + Edge/Chrome app 窗口）。"""
+    try:
+        ui_mod = _load_native_room_ui()
+    except Exception as exc:
+        return _room_fail("room_ui_module_unavailable", error=str(exc))
+    room_name = getattr(args, "room", None)
+    if room_name is not None:
+        if room_mod.read_meta(room_name) is None:
+            return _room_fail("room_not_found", room=room_name)
+    if args.port and not (0 <= int(args.port) <= 65535):
+        return _room_fail("invalid_port", port=args.port)
+    try:
+        ui_mod.serve(room=room_name, host=getattr(args, "host", None)
+                     or ui_mod.DEFAULT_HOST, port=int(args.port or 0),
+                     open_window=not bool(getattr(args, "no_open", False)),
+                     once=bool(getattr(args, "once", False)))
+    except OSError as exc:
+        return _room_fail("room_ui_serve_failed", error=str(exc))
+    except KeyboardInterrupt:
+        pass
+    return 0
 
 
 class _ExplicitTarget(argparse.Action):
@@ -1610,6 +1646,18 @@ def build_parser():
     p_rh.add_argument("room")
     p_rh.add_argument("--since", type=int, default=0)
     p_rh.add_argument("--limit", type=int, default=20)
+
+    p_rui = rsub.add_parser("ui", aliases=["view", "window"],
+                             help="启动独立群聊监控台桌面窗口")
+    p_rui.add_argument("room", nargs="?", default=None)
+    p_rui.add_argument("--port", type=int, default=0,
+                       help="监听端口（0=随机空闲端口）")
+    p_rui.add_argument("--host", default="127.0.0.1",
+                       help="监听地址（默认仅本机回环 127.0.0.1）")
+    p_rui.add_argument("--no-open", action="store_true", dest="no_open",
+                       help="只启动本地 HTTP 服务，不弹出窗口")
+    p_rui.add_argument("--once", action="store_true",
+                       help="处理一次请求后退出（自动化测试用）")
     return ap
 
 

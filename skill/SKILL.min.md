@@ -27,6 +27,7 @@ hcb room join demo --no-push                          # 以纯拉取成员身份
 hcb room send demo "消息" --to "pi:<id>"              # 广播或定向发送
 hcb room send demo "回复" --reply-to evt_xxxxxxxxxxxx  # 回复：自动 hop+1 并追加 callerChain
 hcb room inbox demo --wait 60 --ack                   # 阻塞等新消息并推进游标
+hcb room ui demo --no-open                           # 独立群聊窗口（别名 view/window）；--no-open 只起本地只读服务
 ```
 
 结果 status：`sent`/`queued`=成功；`failed` 看 detail.reason，不要盲目重试；`unknown` 结果未知，不要自动重发。
