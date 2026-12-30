@@ -187,7 +187,7 @@ git pull
 | `hcb send <id> "消息"` | 投递进该会话，平台按 ID 自动推断（完整 ID 或至少 6 位的唯一前缀）。`--resume` 对 Codex 线程跑一轮，或唤醒已卸载的 Claude 会话（Claude 亦可用 `--claude-resume <id>`）；会触发对方模型，刻意不做默认。`--from <platform:id>` / `--raw` 控制回邮信封。`--stdin` 或 `--message-file <path>` 免 Shell 转义读入正文。兼容显式旗标：`--agy`、`--codex`、`--codex-resume`、`--claude`。 |
 | `hcb inbox [participant]` | 读 ACC 收件箱，不唤醒对端。省略 `participant` 时按当前目录解析；`--wait N` 最多阻塞 `N` 秒；`--cwd DIR` 指定工作区目录。别名：`receive`。 |
 | `hcb reply <messageId> "消息"` | 以该消息收件人的身份回复 ACC 消息。工作区与身份从本地 ACC 事件日志反查。旧语法 `hcb reply <participant> <messageId> "消息"` 仍兼容；`--cwd DIR` 可覆盖工作区反查；`--stdin` / `--message-file` 提供正文。 |
-| `hcb room <子命令>` | 多智能体房间总线（别名 `group`）。`create <room> [--topic "..."] [--members p1:id1,...] [--max-hops 4]` 创建或更新房间；`join <room> [member...]` 与 `leave <room> [member...]` 管理成员（省略成员则用自身检测身份，`--no-push` 标记为纯拉取成员）；`list [--json]` 列出房间；`info <room>` 展示成员与游标进度；`send <room> [message]` 广播或定向发送（`--to`、`--reply-to`、`--idempotency-key`、`--no-push`、`--resume`）；`inbox <room> [--member p:id] [--since N] [--wait N] [--ack]` 读增量；`history <room> [--since N] [--limit N]` 回看日志。 |
+| `hcb room <子命令>` | 多智能体房间总线（别名 `group`）。`create <room> [--topic "..."] [--members p1:id1,...] [--max-hops 4]` 创建或更新房间；`join <room> [member...]` 与 `leave <room> [member...]` 管理成员（省略成员则用自身检测身份，`--no-push` 标记为纯拉取成员）；`list [--json]` 列出房间；`info <room>` 展示成员与游标进度；`send <room> [message]` 广播或定向发送（`--to`、`--reply-to`、`--idempotency-key`、`--no-push`、`--resume`）；`inbox <room> [--member p:id] [--since N] [--wait N] [--ack]` 读增量；`history <room> [--since N] [--limit N]` 回看日志；`ui [room] [--port 0] [--host 127.0.0.1] [--no-open] [--once]`（别名 `view`、`window`）启动只读本地监控窗口。 |
 
 `send`、`inbox`、`reply` 输出 JSON：`ok`、`action`、`status`；`send` 在选定投递通道后另带
 `channel`。`detail` 为说明字符串或结构化对象，分类失败时带 `detail.reason`，投递细节见
@@ -305,6 +305,20 @@ hcb room history demo --limit 20
 被拒绝；`--idempotency-key` 让相同 `(from, key)` 的重复提交只返回既有事件并带
 `detail.deduped = true`，不会二次推送。
 
+### 独立群聊窗口：`hcb room ui`
+
+`hcb room ui [room]`（别名 `view`、`window`）在 `127.0.0.1` 随机空闲端口启动本地只读 HTTP 服务，
+并弹出 Edge/Chrome `--app` 独立窗口（两者都不存在时回退默认浏览器）。窗口从 `seq=1` 完整回放历史，
+增量轮询且不重置已展开的折叠框，并按 `~/.hcb/rooms/<room>/receipts.jsonl` 合并持久化的投递回执。
+每条消息自带默认折叠的发件成员执行详情（思考、工具调用、输出结果）与投递回执；右侧成员抽屉可展开
+十款平台的完整执行轨迹。所有详情与子步骤默认折叠，仅手动点击展开。`--no-open` 只启动服务并输出一行
+`status: "serving"` 的 JSON；`--port` 与 `--once` 便于自动化。
+
+```bash
+hcb room ui live-chat              # 独立桌面窗口
+hcb room ui live-chat --no-open    # 只启动服务并输出一行 JSON
+```
+
 ## 怎么工作
 
 ```
@@ -379,7 +393,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 | `hcb send` 子进程超时 | 330 秒（Claude / `native-send.py`） | 超时返回 `unknown` JSON，退出码 `3` |
 | `hcb room` 跳数预算 | 4（`--max-hops`） | 超出预算的回复以 `hop_limit_exceeded` 拒绝，退出码 `2` |
 | `hcb room inbox --wait` 轮询 | 0.5 秒 | 只探测事件日志的大小与 mtime，不整文件重读 |
-| `hcb room` 存储 | `~/.hcb/rooms/<room>/` | `HCB_HOME` 覆盖根目录；`meta.json` 与游标原子写入 |
+| `hcb room` 存储 | `~/.hcb/rooms/<room>/` | `HCB_HOME` 覆盖根目录；`meta.json` 与游标原子写入；扇出回执另存 `receipts.jsonl` |
 | Antigravity `agentapi` 投递超时 | 30 秒 | |
 | Codex daemon 投递超时 | 60 秒 | |
 | Codex `--resume` 超时 | 300 秒 | 超时返回 `unknown`，并重新检查 rollout 文件 |
@@ -413,7 +427,9 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── identity_env.py
 │   ├── native-send.py
 │   ├── native-sessions.py
-│   └── room.py
+│   ├── room.py
+│   ├── room_ui.py
+│   └── traces.py
 ├── roles/
 │   ├── huanguan/SKILL.md
 │   └── shouxiang/SKILL.md
@@ -434,7 +450,9 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── test_review_hardening.py
 │   ├── test_rollout_and_hub.py
 │   ├── test_room.py
+│   ├── test_room_ui.py
 │   ├── test_sessions.py
+│   ├── test_traces.py
 │   ├── test_ten_harnesses.py
 │   ├── test_ten_harnesses_send.py
 │   └── test_version.py
@@ -450,11 +468,11 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：334 项（2026-12-29 以 `python -m unittest discover -s tests -v` 统计）。
+- **工作树单测规模**：362 项（2026-12-30 以 `python -m unittest discover -s tests -v` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py scripts/install-skills.py
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py native/room_ui.py native/traces.py scripts/install-skills.py
 git diff --check
 ```
 

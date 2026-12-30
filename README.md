@@ -203,7 +203,7 @@ harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versio
 | `hcb send <id> "msg"` | Deliver into that session. Platform is inferred from the id (exact or unique prefix of at least six characters). `--resume` runs one turn on a Codex thread or wakes an unloaded Claude session (`--claude-resume <id>` is equivalent for Claude); this triggers the other agent's model and is deliberately *not* the default. `--from <platform:id>` / `--raw` control the reply envelope. `--stdin` or `--message-file <path>` read the body without shell quoting. Compatible explicit flags: `--agy`, `--codex`, `--codex-resume`, `--claude`. |
 | `hcb inbox [participant]` | Read an ACC inbox without waking the peer. Omit `participant` to resolve it from the current directory. `--wait N` blocks up to `N` seconds; `--cwd DIR` pins the workspace directory. Alias: `receive`. |
 | `hcb reply <messageId> "msg"` | Reply as the recipient of an ACC message. Workspace and identity are looked up from the local ACC event log. The legacy form `hcb reply <participant> <messageId> "msg"` remains supported; `--cwd DIR` overrides workspace lookup; `--stdin` / `--message-file` supply the body. |
-| `hcb room <subcommand>` | Multi-agent room bus (alias `group`). `create <room> [--topic "..."] [--members p1:id1,...] [--max-hops 4]` creates or updates a room; `join <room> [member...]` and `leave <room> [member...]` manage members (omit the member to use your own detected identity, `--no-push` marks a pull-only member); `list [--json]` lists rooms; `info <room>` shows members and cursor progress; `send <room> [message]` broadcasts or directs a message (`--to`, `--reply-to`, `--idempotency-key`, `--no-push`, `--resume`); `inbox <room> [--member p:id] [--since N] [--wait N] [--ack]` reads increments; `history <room> [--since N] [--limit N]` replays the log. |
+| `hcb room <subcommand>` | Multi-agent room bus (alias `group`). `create <room> [--topic "..."] [--members p1:id1,...] [--max-hops 4]` creates or updates a room; `join <room> [member...]` and `leave <room> [member...]` manage members (omit the member to use your own detected identity, `--no-push` marks a pull-only member); `list [--json]` lists rooms; `info <room>` shows members and cursor progress; `send <room> [message]` broadcasts or directs a message (`--to`, `--reply-to`, `--idempotency-key`, `--no-push`, `--resume`); `inbox <room> [--member p:id] [--since N] [--wait N] [--ack]` reads increments; `history <room> [--since N] [--limit N]` replays the log; `ui [room] [--port 0] [--host 127.0.0.1] [--no-open] [--once]` (aliases `view`, `window`) starts the read-only local monitor window. |
 
 `send`, `inbox` and `reply` print a JSON object with `ok`, `action` and `status`; `send` also
 carries `channel` once a delivery channel is selected. `detail` is a message string or a structured
@@ -328,6 +328,23 @@ beyond `maxHops` is refused with `detail.reason = "hop_limit_exceeded"`; and `--
 makes a repeated `(from, key)` return the existing event with `detail.deduped = true` instead of
 pushing twice.
 
+### Standalone room window: `hcb room ui`
+
+`hcb room ui [room]` (aliases `view` and `window`) starts a local read-only HTTP server bound to
+`127.0.0.1` on a random free port and opens a standalone Edge/Chrome `--app` window (falling back
+to the default browser when neither exists). The window replays the full history from `seq=1`,
+polls incrementally without resetting open folds, and merges the persisted fan-out deliveries
+from `~/.hcb/rooms/<room>/receipts.jsonl`. Each message has collapsed execution details for the
+sender's native trace (thinking, tool calls, outputs) and collapsed delivery receipts; the
+right-hand member drawer expands complete traces for all ten platforms. Every detail and step is
+collapsed by default and opens only on click. `--no-open` serves without launching a window and
+prints one JSON line with `status: "serving"`; `--port` and `--once` support automation.
+
+```bash
+hcb room ui live-chat              # standalone desktop window
+hcb room ui live-chat --no-open    # serve only and print a JSON line
+```
+
 ## How it works
 
 ```
@@ -410,7 +427,7 @@ harnesses publish under the user profile:
 | `hcb send` process timeout | 330 s (Claude / `native-send.py`) | Timeout returns `unknown` JSON, exit `3` |
 | `hcb room` hop budget | 4 (`--max-hops`) | A reply beyond the budget is refused with `hop_limit_exceeded`, exit `2` |
 | `hcb room inbox --wait` poll | 0.5 s | The event log's size and mtime are polled, not the whole file |
-| `hcb room` storage | `~/.hcb/rooms/<room>/` | `HCB_HOME` overrides the root; `meta.json` and cursors are written atomically |
+| `hcb room` storage | `~/.hcb/rooms/<room>/` | `HCB_HOME` overrides the root; `meta.json` and cursors are written atomically; fan-out deliveries go to `receipts.jsonl` |
 | Antigravity `agentapi` send timeout | 30 s | |
 | Codex daemon send timeout | 60 s | |
 | Codex `--resume` timeout | 300 s | Timeout returns `unknown`; rollout files are re-checked |
@@ -445,7 +462,9 @@ required for normal use.
 │   ├── identity_env.py
 │   ├── native-send.py
 │   ├── native-sessions.py
-│   └── room.py
+│   ├── room.py
+│   ├── room_ui.py
+│   └── traces.py
 ├── roles/
 │   ├── huanguan/SKILL.md
 │   └── shouxiang/SKILL.md
@@ -466,7 +485,9 @@ required for normal use.
 │   ├── test_review_hardening.py
 │   ├── test_rollout_and_hub.py
 │   ├── test_room.py
+│   ├── test_room_ui.py
 │   ├── test_sessions.py
+│   ├── test_traces.py
 │   ├── test_ten_harnesses.py
 │   ├── test_ten_harnesses_send.py
 │   └── test_version.py
@@ -484,11 +505,11 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 334 cases (counted 2026-12-29 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 362 cases (counted 2026-12-30 with `python -m unittest discover -s tests -v`).
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py scripts/install-skills.py
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py native/room_ui.py native/traces.py scripts/install-skills.py
 git diff --check
 ```
 

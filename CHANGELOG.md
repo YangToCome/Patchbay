@@ -8,6 +8,16 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ### Added
 
+- Standalone room monitor window `hcb room ui [room]` (aliases `view`, `window`): starts a local
+  read-only HTTP server bound to `127.0.0.1` on a random free port and opens an Edge/Chrome
+  `--app` window (falling back to the default browser). The embedded single-file UI has no
+  external assets, replays the full room history from `seq=1`, polls incrementally without
+  resetting open folds, and merges persisted fan-out deliveries from
+  `~/.hcb/rooms/<room>/receipts.jsonl` (`room send` now appends receipts there). Every message
+  carries collapsed execution details and delivery receipts; the right-hand member drawer shows
+  collapsed full traces extracted read-only from all ten platform stores (`native/traces.py`,
+  SQLite `mode=ro`, OpenCode through `opencode-cli session export`). Use `--no-open` to serve
+  only and print a `status: "serving"` JSON line; `--port` and `--once` support automation.
 - Codex 0.180+ desktop live queue channel `codex-queue`: threads held open in Codex
   Desktop (active `thread-writer-locks/<tid>.lock`) are delivered through the official
   `codex queue` command without a daemon or `--resume`, both for `hcb send` and
