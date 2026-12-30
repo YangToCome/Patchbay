@@ -333,7 +333,8 @@ def _launch_app_window(url):
     """用 Edge/Chrome 的 --app 独立窗口模式打开；找不到时回退浏览器标签。"""
     exe = _find_app_browser()
     if exe:
-        args = [exe, "--app=%s" % url, "--new-window"]
+        args = [exe, "--app=%s" % url, "--new-window",
+                "--window-size=1360,860"]
         try:
             subprocess.Popen(args,
                              creationflags=getattr(
@@ -666,6 +667,8 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .right{width:420px;flex:0 0 420px;background:var(--bg2);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .right.collapsed{display:none}
 .right-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.right-head-actions{display:flex;align-items:center;gap:6px}
+.right-close-btn{display:none}
 .member-list{flex:1;overflow:auto;padding:8px 10px}
 .member-card{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:9px 10px;margin-bottom:9px}
 .member-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
@@ -686,6 +689,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 @media (max-width: 1080px){
   .left{width:170px;flex-basis:170px}
   .right{position:fixed;right:0;top:46px;bottom:0;width:min(440px,92vw);z-index:20;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
+  .right-close-btn{display:inline-flex}
 }
 </style>
 </head>
@@ -714,7 +718,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
     <div class="timeline" id="timeline"><div class="empty">正在加载…</div></div>
   </main>
   <aside class="right" id="rightPanel">
-    <div class="right-head"><span>房间成员执行透视</span><span id="memberCount"></span></div>
+    <div class="right-head"><span>房间成员执行透视</span><span class="right-head-actions"><span id="memberCount"></span><button class="btn small right-close-btn" id="closeRight" title="收起成员透视抽屉">✕ 收起</button></span></div>
     <div class="member-list" id="memberList"></div>
   </aside>
 </div>
@@ -724,7 +728,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 var state={
   room:null, rooms:[], lastSeq:0, meta:null, members:[], cursors:{},
   activeFilters:{}, loadedLimit:{}, pollTimer:null, lastTsByMember:{},
-  traceCache:{}, roomToken:0, search:""
+  traceCache:{}, roomToken:0, search:"", narrow:false
 };
 var PLAT={agy:"AGY",claude:"CLAUDE",codex:"CODEX",zcode:"ZCODE",dsh:"DSH",
   minimax:"MINIMAX",opencode:"OPENCODE",stepcode:"STEPCODE",pi:"PI",
@@ -802,10 +806,42 @@ function updateMemberStrip(){
   $("memberStrip").innerHTML=html;
 }
 
+function finiteInt(v){
+  if(typeof v==="number")return Number.isFinite(v)&&Math.floor(v)===v?v:null;
+  if(typeof v!=="string"||!/^-?\d+$/.test(v))return null;
+  var n=Number(v);return Number.isFinite(n)&&Math.floor(n)===n?n:null;
+}
+function queryIntAttr(raw){
+  var n=finiteInt(raw);return n===null?null:String(n);
+}
 function prevSameMemberTs(key,ts){
   var prev=state.lastTsByMember[key];
-  if(ts!==null)state.lastTsByMember[key]=ts;
-  return prev;
+  if(ts!==null&&ts!==undefined)state.lastTsByMember[key]=ts;
+  return typeof prev==="number"&&!isNaN(prev)&&Number.isFinite(prev)?prev:null;
+}
+function msgTimeWindow(prev,ts){
+  var p=finiteInt(prev),t=finiteInt(ts);
+  if(t===null)return {start:p,end:null};
+  var floor=t-600000;
+  var start=p!==null?Math.max(p,floor):t-300000;
+  if(!Number.isFinite(start))start=t-300000;
+  var end=t+5000;
+  if(!Number.isFinite(end))end=null;
+  return {start:start,end:end};
+}
+function intAttr(v){var n=finiteInt(v);return n===null?"":String(n);}
+function buildMsgTraceUrl(member,start,end,limit,windowed){
+  var url="/api/rooms/"+encodeURIComponent(state.room)+"/member-trace?member="+encodeURIComponent(member)+"&limit="+(limit||300);
+  if(windowed!==false){
+    var s=queryIntAttr(start),e=queryIntAttr(end);
+    if(s!==null)url+="&since_ts="+encodeURIComponent(s);
+    if(e!==null)url+="&until_ts="+encodeURIComponent(e);
+  }
+  return url;
+}
+function traceEmptyHtml(member){
+  return '<div class="empty">该时间窗内未匹配到执行步骤（可能来自外部终端，或本地时钟存在偏差）。</div>'+
+    '<div style="text-align:center;margin-top:8px"><button class="btn small load-recent-btn" data-member="'+esc(member)+'">加载该成员最近 30 步执行记录</button></div>';
 }
 
 function stepHtml(step,idx){
@@ -851,9 +887,8 @@ function eventHtml(e){
   var hasMember=platform!=="unknown"&&key.indexOf(":")>0&&memberSid&&memberSid!=="unknown";
   var ts=eventTsMs(e);
   var prev=prevSameMemberTs(key,ts);
-  var floor=ts!==null?ts-600000:null;
-  var start=prev!==null?(floor!==null?Math.max(prev,floor):prev):(ts!==null?ts-300000:null);
-  var end=ts!==null?ts+5000:null;
+  var win=msgTimeWindow(prev,ts);
+  var start=win.start,end=win.end;
   var tags="";
   if(e.hop)tags+='<span class="msg-tag">hop '+esc(e.hop)+'/'+esc(e.maxHops)+'</span>';
   if(e.to&&e.to.length)tags+='<span class="msg-tag to">→ '+e.to.map(function(t){return "@"+esc(t);}).join(" ")+'</span>';
@@ -869,7 +904,7 @@ function eventHtml(e){
     '<button class="btn small expand-sub-btn">全部展开子步骤</button>'+
     '<button class="btn small collapse-sub-btn">全部折叠子步骤</button>'+
     '<button class="btn small open-member-btn" data-member="'+esc(key)+'">在右侧打开该成员完整会话记录</button></div>'+
-    '<div class="trace-slot" data-member="'+esc(key)+'" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'" data-start="'+esc(start==null?"":start)+'" data-end="'+esc(end==null?"":end)+'"></div></div></details>'
+    '<div class="trace-slot" data-member="'+esc(key)+'" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'" data-start="'+esc(intAttr(start))+'" data-end="'+esc(intAttr(end))+'"></div></div></details>'
     :'<div class="trace-unavailable">该消息未记录具体平台会话 ID，无关联执行轨迹</div>';
   var html='<article class="msg" id="msg-'+esc(e.seq)+'" data-seq="'+esc(e.seq)+'" data-from="'+esc(key)+'">'+
     '<div class="msg-head"><span class="seq">#'+esc(e.seq)+'</span>'+badge(platform)+
@@ -1037,39 +1072,40 @@ async function pollTick(){
   }catch(e){$("liveText").textContent="同步重试中";}
 }
 
-async function ensureMsgTrace(details){
+async function ensureMsgTrace(details,opts){
+  opts=opts||{};
   var slot=details.querySelector(".trace-slot");
-  if(!slot||slot.getAttribute("data-loaded")==="1")return;
+  if(!slot)return;
+  if(slot.getAttribute("data-loaded")==="1"&&!opts.force&&!opts.recent)return;
   slot.setAttribute("data-loaded","1");
   var member=slot.getAttribute("data-member");
   var seq=slot.getAttribute("data-seq");
-  var start=slot.getAttribute("data-start");
-  var end=slot.getAttribute("data-end");
+  var start=queryIntAttr(slot.getAttribute("data-start"));
+  var end=queryIntAttr(slot.getAttribute("data-end"));
+  var limit=opts.recent?30:300;
   var count=details.querySelector(".trace-count");
   slot.innerHTML='<div class="empty">正在只读加载成员执行轨迹…</div>';
-  var url="/api/rooms/"+encodeURIComponent(state.room)+"/member-trace?member="+encodeURIComponent(member)+"&limit=300";
-  if(start)url+="&since_ts="+encodeURIComponent(start);
-  if(end)url+="&until_ts="+encodeURIComponent(end);
+  var url=buildMsgTraceUrl(member,start,end,limit,!opts.recent);
   try{
     var data=await fetchJSON(url);
     var steps=data.steps||[];
     var focusNote="";
-    if(steps.length>40){
-      var msgTs=Number(slot.getAttribute("data-ts"));
-      if(!isNaN(msgTs)){
+    if(!opts.recent&&steps.length>40){
+      var msgTs=finiteInt(slot.getAttribute("data-ts"));
+      if(msgTs!==null){
         var anchor=null;
         for(var i=steps.length-1;i>=0;i--){
           var step=steps[i];
           var content=String(step.content||"");
           var isUser=(step.kind==="user")||content.indexOf("[hcb room=")>=0;
           if(!isUser)continue;
-          var stepTs=Number(step.tsMs);
-          if(!isNaN(stepTs)&&stepTs<=msgTs){anchor=stepTs;break;}
+          var stepTs=finiteInt(step.tsMs);
+          if(stepTs!==null&&stepTs<=msgTs){anchor=stepTs;break;}
         }
         if(anchor!==null){
           var focused=steps.filter(function(step){
-            var t=Number(step.tsMs);
-            return !isNaN(t)&&t>=anchor&&t<=msgTs+10000;
+            var t=finiteInt(step.tsMs);
+            return t!==null&&t>=anchor&&t<=msgTs+10000;
           });
           if(focused.length&&focused.length<steps.length){
             steps=focused;
@@ -1078,7 +1114,14 @@ async function ensureMsgTrace(details){
         }
       }
     }
-    if(count)count.textContent="匹配 "+steps.length+" 步"+focusNote+" · 总计 "+data.totalSteps+" 步 · "+data.elapsedMs+"ms";
+    if(!steps.length){
+      if(count)count.textContent="匹配 0 步 · 总计 "+data.totalSteps+" 步 · "+data.elapsedMs+"ms";
+      slot.innerHTML=traceEmptyHtml(member);
+      var emptyMsg=document.getElementById("msg-"+seq);
+      if(emptyMsg)emptyMsg.setAttribute("data-trace-loaded","1");
+      return;
+    }
+    if(count)count.textContent=(opts.recent?"最近 ":"匹配 ")+steps.length+" 步"+focusNote+" · 总计 "+data.totalSteps+" 步 · "+data.elapsedMs+"ms";
     slot.innerHTML=stepsHtml(steps);
     var d=document.getElementById("msg-"+seq);
     if(d)d.setAttribute("data-trace-loaded","1");
@@ -1137,6 +1180,8 @@ function bindEvents(){
   $("roomSearch").addEventListener("input",function(){state.search=this.value||"";renderRooms();});
   $("refreshBtn").addEventListener("click",function(){loadRooms();if(state.room)selectRoom(state.room);});
   $("toggleRight").addEventListener("click",function(){$("rightPanel").classList.toggle("collapsed");});
+  $("closeRight").addEventListener("click",function(){$("rightPanel").classList.add("collapsed");});
+  window.addEventListener("resize",function(){applyNarrowLayout(false);});
 
   var tl=$("timeline");
   tl.addEventListener("toggle",function(ev){
@@ -1157,6 +1202,12 @@ function bindEvents(){
     if(exp){setAllSteps(exp.closest(".fold-body"),true);return;}
     var col=ev.target.closest(".collapse-sub-btn");
     if(col){setAllSteps(col.closest(".fold-body"),false);return;}
+    var recent=ev.target.closest(".load-recent-btn");
+    if(recent){
+      var recentDetails=recent.closest(".msg-trace");
+      if(recentDetails)ensureMsgTrace(recentDetails,{recent:true,force:true});
+      return;
+    }
     var reply=ev.target.closest(".reply-link");
     if(reply){
       var ps=reply.getAttribute("data-reply-seq");
@@ -1197,9 +1248,19 @@ function bindEvents(){
   });
 }
 
+function applyNarrowLayout(force){
+  var narrow=window.innerWidth<=1080;
+  if(force||narrow!==state.narrow){
+    state.narrow=narrow;
+    var rp=$("rightPanel");
+    if(rp)rp.classList.toggle("collapsed",narrow);
+  }
+}
+
 async function boot(){
   state.eventsRef=[];
   bindEvents();
+  applyNarrowLayout(true);
   var qp=new URLSearchParams(location.search);
   var want=qp.get("room");
   var rooms=await loadRooms();
