@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十一轮：群聊监控台人类发言框、关键词搜索与 Markdown 导出（2026-12-30，未发布）
+
+**现场记录**：群聊监控台此前只支持查看、角色筛选与成员设角色，缺少人类直接发言、正文搜索和导出能力；前端模板内嵌在 `native/room_ui.py` 中，维护和审查成本较高。
+
+**实现**：`native/room_ui_page.html` 承接离线单页模板（零外部 CDN），`room_ui.PAGE_HTML` 从同目录读取并保持模块变量兼容。新增仅限本机回环的 `POST /api/rooms/<room>/send`：校验 Origin/Host、房间白名单、非空正文（≤32 KiB）、房间成员目标、角色与 JSON 类型；发件人固定 `user:ui`（前端展示 `👤 人类指挥官` / `Web 监控台`），默认 `noPush=true`，始终传 `resume=False`，绝不触发冷唤醒。前端新增底部发言框（默认勾选“仅落盘不推送（安全）”，发送成功增量追加且不关闭已展开的 `<details>`）、与角色筛选叠加的关键词搜索框（匹配正文、发件人名称或角色），以及顶栏 `导出 MD`（`Blob` + `URL.createObjectURL` 纯前端导出当前房间全部消息）。`hcb room ui` 向服务端注入 `_room_pusher`，取消仅落盘时才推在线成员。
+
+**验证**：`tests/test_room_ui.py` 39 项通过，完整 `python -m unittest discover -s tests` 共 398 项通过；`compileall`、抽取页面脚本的 `node --check` 与 `git diff --check` 通过。
+
+**范围**：本阶段按本对话用户明确要求保留 `stash@{0}`，未执行删除；未推送、未打标签，版本保持 `0.2.1`。没有唤醒真实 Codex 会话或发送真实 HCB 消息。
+
 ## 第二十轮：Codex 冷唤醒桌面可见性回执（2026-12-30，未发布）
 
 **现场记录**：后台未打开的 Codex 线程走本地 `codex exec resume` 后，CLI/rollout 回执不能证明 Codex Desktop 已显示消息。本机 `codex exec resume --help` 描述按 session ID 恢复本地会话，没有承诺 Desktop 自动刷新；官方 CLI 文档查询超时。因此只提示重新打开线程检查，不推断自动同步或重启时机。
