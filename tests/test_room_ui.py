@@ -484,6 +484,207 @@ console.log("OK");
         self.assertEqual(resp.status, 405)
 
 
+class RoleIdentityTests(_UICase):
+    def post_json(self, path, payload, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update(headers or {})
+        conn.request("POST", path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = raw
+        return resp.status, data
+
+    def test_api_exposes_roles_and_full_platform_labels(self):
+        self.room.create_room("rolelab", topic="roles", members=[
+            {"key": "agy:agy-1", "platform": "agy", "id": "agy-1",
+             "role": "主控"},
+            {"key": "claude:claude-2", "platform": "claude", "id": "claude-2",
+             "role": "审查员"},
+            {"key": "codex:codex-3", "platform": "codex", "id": "codex-3"},
+        ])
+        self.room.send_event("rolelab", "kickoff", sender="agy:agy-1",
+                             no_push=True)
+        self.room.send_event("rolelab", "review", sender="claude:claude-2",
+                             no_push=True)
+        status, data = self.get_json("/api/rooms/rolelab")
+        self.assertEqual(status, 200)
+        members = {m["key"]: m for m in data["members"]}
+        self.assertEqual(members["agy:agy-1"]["role"], "主控")
+        self.assertEqual(members["agy:agy-1"]["displayRole"], "主控")
+        self.assertEqual(members["agy:agy-1"]["platformLabel"],
+                         "Antigravity")
+        self.assertEqual(members["claude:claude-2"]["displayRole"], "审查员")
+        self.assertEqual(members["claude:claude-2"]["platformLabel"],
+                         "Claude Code")
+        self.assertEqual(members["codex:codex-3"]["platformLabel"], "Codex")
+        first, second = data["events"]
+        self.assertEqual(first["role"], "主控")
+        self.assertEqual(first["displayRole"], "主控")
+        self.assertEqual(first["platformLabel"], "Antigravity")
+        self.assertEqual(second["displayRole"], "审查员")
+        self.assertEqual(second["platformLabel"], "Claude Code")
+
+    def test_topology_default_roles_and_platform_full_names(self):
+        spec = [
+            ("agy", "a1", "Antigravity"),
+            ("claude", "c1", "Claude Code"),
+            ("codex", "x1", "Codex"),
+            ("workbuddy", "w1", "WorkBuddy"),
+            ("zcode", "z1", "ZCode"),
+            ("dsh", "d1", "DeepSeek Harness (DSH)"),
+            ("minimax", "m1", "MiniMax"),
+            ("opencode", "o1", "OpenCode"),
+            ("stepcode", "s1", "StepCode"),
+            ("pi", "p1", "PI-Desktop"),
+        ]
+        members = [{"key": "%s:%s" % (p, sid), "platform": p, "id": sid}
+                   for p, sid, _ in spec]
+        members[-1]["push"] = False
+        self.room.create_room("labels", topic="labels", members=members)
+        self.room.send_event("labels", "first broadcast",
+                             sender="workbuddy:w1", no_push=True)
+        self.room.send_event("labels", "second", sender="agy:a1",
+                             no_push=True)
+        status, data = self.get_json("/api/rooms/labels")
+        self.assertEqual(status, 200)
+        by_key = {m["key"]: m for m in data["members"]}
+        for platform, sid, label in spec:
+            self.assertEqual(by_key["%s:%s" % (platform, sid)]
+                             ["platformLabel"], label)
+        self.assertEqual(by_key["workbuddy:w1"]["displayRole"],
+                         "发起人 / 主控")
+        self.assertEqual(by_key["agy:a1"]["displayRole"], "协作成员")
+        self.assertEqual(by_key["pi:p1"]["displayRole"], "拉取成员")
+        first, second = data["events"]
+        self.assertEqual(first["displayRole"], "发起人 / 主控")
+        self.assertEqual(first["platformLabel"], "WorkBuddy")
+        self.assertEqual(second["displayRole"], "协作成员")
+
+    def test_builtin_role_protocol_labels_are_inferred(self):
+        self.room.create_room("proto", topic="proto", members=[
+            {"key": "claude:c1", "platform": "claude", "id": "c1"},
+            {"key": "codex:x1", "platform": "codex", "id": "x1"},
+        ])
+        self.room.send_event("proto", "《需求契约》：要一个小功能",
+                             sender="claude:c1", no_push=True)
+        self.room.send_event("proto", "[EVIDENCE] 已核对工程约束",
+                             sender="codex:x1", no_push=True)
+        status, data = self.get_json("/api/rooms/proto")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["events"][0]["displayRole"], "宦官（需求侧）")
+        self.assertEqual(data["events"][1]["displayRole"], "首相（工程侧）")
+
+    def test_post_member_role_updates_meta_and_refreshes_events(self):
+        self.room.create_room("roleedit", topic="edit", members=[
+            {"key": "claude:cid", "platform": "claude", "id": "cid"},
+        ])
+        self.room.send_event("roleedit", "hello", sender="claude:cid",
+                             no_push=True)
+        status, data = self.get_json("/api/rooms/roleedit")
+        self.assertEqual(status, 200)
+        self.assertNotEqual(data["events"][0]["displayRole"], "首相")
+        origin = "http://127.0.0.1:%d" % self.port
+        status, data = self.post_json(
+            "/api/rooms/roleedit/member-role",
+            {"member": "claude:cid", "role": "首相"},
+            {"Origin": origin})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["action"], "room")
+        self.assertEqual(data["status"], "updated")
+        self.assertEqual(data["role"], "首相")
+        meta = self.room.read_meta("roleedit")
+        self.assertEqual(meta["members"][0]["role"], "首相")
+        status, data = self.get_json("/api/rooms/roleedit")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["members"][0]["displayRole"], "首相")
+        self.assertEqual(data["events"][0]["displayRole"], "首相")
+
+    def test_post_member_role_rejects_bad_requests(self):
+        self.room.create_room("rolebad", topic="bad", members=[
+            {"key": "claude:cid", "platform": "claude", "id": "cid"},
+        ])
+        origin = "http://127.0.0.1:%d" % self.port
+        status, _ = self.post_json(
+            "/api/rooms/rolebad/member-role",
+            {"member": "claude:cid", "role": "主控"},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.post_json(
+            "/api/rooms/rolebad/member-role",
+            {"member": "claude:cid", "role": ""},
+            {"Origin": origin})
+        self.assertEqual(status, 400)
+        status, _ = self.post_json(
+            "/api/rooms/rolebad/member-role",
+            {"member": "claude:cid", "role": "超" * 41},
+            {"Origin": origin})
+        self.assertEqual(status, 400)
+        status, _ = self.post_json(
+            "/api/rooms/rolebad/member-role",
+            {"member": "claude:nope", "role": "主控"},
+            {"Origin": origin})
+        self.assertIn(status, (403, 404))
+        status, _ = self.post_json(
+            "/api/rooms/..%2fevil/member-role",
+            {"member": "claude:cid", "role": "主控"},
+            {"Origin": origin})
+        self.assertIn(status, (400, 403, 404))
+        status, _ = self.post_json(
+            "/api/rooms/rolebad", {"member": "claude:cid", "role": "主控"},
+            {"Origin": origin})
+        self.assertEqual(status, 405)
+
+    def test_ui_renders_role_badge_full_names_and_live_refresh(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in ("role-badge", "Antigravity", "Claude Code", "Codex",
+                      "WorkBuddy", "DeepSeek Harness (DSH)", "设角色",
+                      "member-role", "主控", "宦官", "首相",
+                      "用户/入站指令", "内部思考", "调用工具", "工具返回",
+                      "角色输出"):
+            self.assertIn(token, html)
+        probe = r"""
+const ui = globalThis.__ui;
+ui.state.members = [{key:"claude:s1",platform:"claude",id:"s1",
+  title:"群聊测试",role:"member",displayRole:"主题角色",
+  platformLabel:"Claude Code",push:true,state:"idle",ack:0}];
+ui.state.eventsRef = [];
+const ts = 1798514188000;
+const h = ui.eventHtml({seq:1,from:"claude:s1",tsMs:ts,body:"hello",
+  displayRole:"主控",platformLabel:"Claude Code",deliveries:[]});
+if(h.indexOf("role-badge") < 0) throw new Error("missing role badge: " + h);
+if(h.indexOf("主控") < 0) throw new Error("missing role text: " + h);
+if(h.indexOf("Claude Code") < 0) throw new Error("missing full platform");
+if(/<details[^>]*\bopen\b/.test(h)) throw new Error("details must stay closed");
+const badges = [];
+globalThis.__els["timeline"] = {
+  querySelectorAll: function(sel){ return badges; }
+};
+const b1 = {textContent:"", className:""};
+const b2 = {textContent:"", className:""};
+badges.push(b1, b2);
+ui.refreshMessageRoles([{key:"claude:s1",role:"首相",displayRole:"首相",
+  platformLabel:"Claude Code",push:true}]);
+if(b1.textContent.indexOf("首相") < 0 || b2.textContent.indexOf("首相") < 0){
+  throw new Error("role badge did not refresh: " + b1.textContent);
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+        body = re.search(r"function refreshMessageRoles\(members\)\{(.*?)\n\}",
+                         html, re.S)
+        self.assertIsNotNone(body)
+        self.assertNotIn("innerHTML", body.group(1))
+        self.assertNotRegex(body.group(1), r"\.open\s*=")
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.ui = support.load("room_ui")
