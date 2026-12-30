@@ -87,7 +87,10 @@ CAPABILITY = {
         "capabilities": ["skill", "acc", "native-collab"]},
 }
 
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 
 # ------------------------------------------------------------------ 基础工具
