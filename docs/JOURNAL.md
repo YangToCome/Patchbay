@@ -8,6 +8,14 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十轮：Codex 冷唤醒桌面可见性回执（2026-12-30，未发布）
+
+**现场记录**：后台未打开的 Codex 线程走本地 `codex exec resume` 后，CLI/rollout 回执不能证明 Codex Desktop 已显示消息。本机 `codex exec resume --help` 描述按 session ID 恢复本地会话，没有承诺 Desktop 自动刷新；官方 CLI 文档查询超时。因此只提示重新打开线程检查，不推断自动同步或重启时机。
+
+**实现**：冷 `codex-exec-resume` 成功回执加入 `visibleInDesktop=false` 与 `reason=codex_not_loaded_reopen_to_view`；超时但观察到 rollout 增长时仍返回 `unknown`，附上“结果尚未确认”的说明和同一可见性标记；未观察到增长时不添加该断言。daemon 与实时 `codex-queue` 回执不带冷线程标记。`hcb send` 与 `room send` 保留详情，`room ui` 在默认折叠的投递回执中显示可读的重新打开提示。
+
+**范围与验证**：没有唤醒真实 Codex 会话或启动模型回合。`tests/test_codex_queue.py`（15 项）、`tests/test_room_hybrid.py`（11 项）和 `tests/test_room_ui.py`（30 项）使用隔离数据通过；完整 `python -m unittest discover -s tests` 共 389 项通过，`compileall` 与 `git diff --check` 通过。
+
 ## 第十九轮：房间成员角色体系与监控台角色高辨识度展示（2026-12-30，未发布）
 
 **现场记录**：用户反馈监控台虽然能看消息与折叠轨迹，但多工具会话标题相同时只能靠正文猜发送者；

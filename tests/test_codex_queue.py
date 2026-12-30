@@ -238,6 +238,7 @@ class ResumeFallbackTests(_CodexCase):
             status, payload = self.capture(self.send.resume_codex, TID, "hello")
         self.assertEqual(status, "sent")
         self.assertEqual(payload["channel"], "codex-queue")
+        self.assertNotIn("visibleInDesktop", payload["detail"])
         self.assertEqual(calls, [["codex-stub", "queue", "--thread", TID,
                                   "--message", "hello"]])
 
@@ -248,6 +249,11 @@ class ResumeFallbackTests(_CodexCase):
             status, payload = self.capture(self.send.resume_codex, TID_COLD, "hi")
         self.assertEqual(status, "sent")
         self.assertEqual(payload["channel"], "codex-exec-resume")
+        self.assertFalse(payload["detail"]["visibleInDesktop"])
+        self.assertEqual(payload["detail"]["reason"],
+                         "codex_not_loaded_reopen_to_view")
+        self.assertEqual(payload["detail"]["note"],
+                         "该会话未在桌面端打开，需重新打开才能看到消息")
         self.assertIn("resume", run.call_args.args[0])
 
 

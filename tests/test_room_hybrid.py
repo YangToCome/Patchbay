@@ -82,6 +82,42 @@ class HybridRoomTests(unittest.TestCase):
                 self.assertEqual([c.args[0][2] for c in run.call_args_list],
                                  ['--codex'] + (['--codex-resume'] if retry else []))
 
+    def test_room_send_exposes_cold_codex_visibility_note(self):
+        import contextlib
+        import io
+        detail = {
+            "visibleInDesktop": False,
+            "reason": "codex_not_loaded_reopen_to_view",
+            "note": "该会话未在桌面端打开，需重新打开才能看到消息",
+        }
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(
+                os.environ, support.clean_env(HCB_HOME=home), clear=True):
+            hcb = support.load('hcb')
+            room = support.load('room')
+            room.create_room('demo', members=[
+                dict(key='codex:cold', platform='codex', id='cold')])
+            args = hcb.build_parser().parse_args([
+                'room', 'send', 'demo', 'hello', '--from', 'claude:source',
+                '--resume'])
+
+            def run(cmd, body, timeout=120):
+                if '--codex' in cmd:
+                    return dict(status='failed', detail=dict(
+                        reason='daemon_unreachable'))
+                return dict(status='sent', channel='codex-exec-resume',
+                             detail=detail)
+
+            output = io.StringIO()
+            with mock.patch.object(hcb, '_load_native_room', return_value=room), \
+                    mock.patch.object(hcb, '_room_run_child', side_effect=run), \
+                    contextlib.redirect_stdout(output):
+                code = hcb.do_room(args)
+        self.assertEqual(code, 0)
+        payload = json.loads(output.getvalue())
+        receipt = payload['deliveries'][0]
+        self.assertEqual(receipt['channel'], 'codex-exec-resume')
+        self.assertEqual(receipt['detail'], detail)
+
     def test_timeout_never_authorizes_resume(self):
         mod = support.load('send')
         reason = mod._classify_send_error('could not connect: connection timed out')

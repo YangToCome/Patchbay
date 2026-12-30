@@ -9,4 +9,4 @@ Claude：先看 `hcb list` 的 `inbound=`。Claude Desktop、IDE、非交互宿�
 
 没有入站门的目标会诚实失败：WorkBuddy/DSH/ZCode/OpenCode 返回 `*_requires_resume`（加 `--resume` 冷唤醒），PI-Desktop/MiniMax 返回 `pi_pull_only`/`minimax_pull_only`（改用 `hcb room` 协同），StepCode 需要显式的 `HCB_STEPCODE_COOKIE`。
 
-Codex 桌面实时通道：正开在 Codex Desktop（0.180+）的线程自动经官方 `codex queue` 投递（`channel=codex-queue`，消费成功判 `sent`、当前回合忙判 `queued`），无需 `--resume` 或 4599 daemon；`hcb list` 里这类线程显示 `status=openInDesktop`。后台未打开的冷线程仍返回 `daemon_unreachable`（房间扇出记为 `stored_for_pull`），显式 `--resume` 可冷唤醒。
+Codex 桌面实时通道：正开在 Codex Desktop（0.180+）的线程自动经官方 `codex queue` 投递（`channel=codex-queue`，消费成功判 `sent`、当前回合忙判 `queued`），无需 `--resume` 或 4599 daemon；`hcb list` 里这类线程显示 `status=openInDesktop`。后台未打开的冷线程仍返回 `daemon_unreachable`（房间扇出记为 `stored_for_pull`），显式 `--resume` 可冷唤醒。冷 `codex-exec-resume` 回执带 `visibleInDesktop=false` 和 `reason=codex_not_loaded_reopen_to_view`：rollout/CLI 成功不代表桌面端已显示，需重新打开线程检查；`room ui` 会把提示显示在折叠回执中，实时 `codex-queue` 不带该标记。

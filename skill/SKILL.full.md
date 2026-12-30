@@ -214,7 +214,7 @@ python hcb.py room ui demo --no-open                # 只起本地只读服务�
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
-2. **Codex 桌面实时收件门（0.180+）**：正开在 Codex Desktop 的线程持有 `thread-writer-locks/<tid>.lock` 活跃锁，`hcb list` 标记 `status=openInDesktop`。此时普通 `send` 与 `--resume` 都自动走官方 `codex queue`（`channel=codex-queue`），消息秒级送入桌面窗口并触发回复；`detail.delivery=accepted_by_desktop` 判 `sent`，仍在 `queued_items` 中排队判 `queued`，CLI 失败返回 `codex_queue_failed`。后台未打开的冷线程绝不塞离线队列：daemon 不可达时返回 `detail.reason="daemon_unreachable"`（先启动 `codex app-server --listen ws://127.0.0.1:4599`，或显式 `--resume` 冷唤醒；房间无 `--resume` 扇出记为 `stored_for_pull`）。
+2. **Codex 桌面实时收件门（0.180+）**：正开在 Codex Desktop 的线程持有 `thread-writer-locks/<tid>.lock` 活跃锁，`hcb list` 标记 `status=openInDesktop`。此时普通 `send` 与 `--resume` 都自动走官方 `codex queue`（`channel=codex-queue`），消息秒级送入桌面窗口并触发回复；`detail.delivery=accepted_by_desktop` 判 `sent`，仍在 `queued_items` 中排队判 `queued`，CLI 失败返回 `codex_queue_failed`。后台未打开的冷线程绝不塞离线队列：daemon 不可达时返回 `detail.reason="daemon_unreachable"`（先启动 `codex app-server --listen ws://127.0.0.1:4599`，或显式 `--resume` 冷唤醒；房间无 `--resume` 扇出记为 `stored_for_pull`）。冷 `codex-exec-resume` 回执带 `detail.visibleInDesktop=false` 和 `detail.reason="codex_not_loaded_reopen_to_view"`；本地 rollout/CLI 结果不证明桌面端已显示，需重新打开线程检查。`hcb room ui` 会将其显示为折叠回执提示，实时 `codex-queue` 回执不带该字段。
 3. **Antigravity 非项目（文件夹类）会话**走公开 API 端点，网络代理断开或地区受限时整批 turn 失败（400 User location is not supported）。项目会话走专用端点相对稳定。
 4. **Antigravity 桌面会话不加载 ACC MCP**：它收消息不需要 MCP（ACC hook 自动注入下一轮）；
    让它回信用上文第 3 节的标准话术即可。

@@ -217,11 +217,12 @@ caller get `self=true`. `hcb list --self` uses the `ok` / `action` / `status` en
 | `ok` | `send`, `inbox`, `reply`, `list` | Boolean success flag; `true` for `sent`, `queued`, `received`, and the `--self` list result. |
 | `action` | all JSON action results | `send`, `receive` (for `inbox`), `reply`, or `list`. |
 | `status` | all JSON action results | Verdict: `sent`, `queued`, `received`, `failed`, `unknown`, or `self` for `hcb list --self`; see the status table below. |
-| `channel` | `send` | Delivery channel: `agentapi`, `codex-daemon`, `codex-exec-resume`, or `claude-pipe`. |
+| `channel` | `send` | Delivery channel: `agentapi`, `codex-daemon`, `codex-exec-resume`, `codex-queue`, or `claude-pipe`. |
 | `target` | `send`, failed `list --self` | Resolved conversation, thread, session, or message id. |
 | `detail` | `send`, `inbox`, `reply`, failed `list` | Human-readable string or structured object; carries the machine-readable fields below. |
-| `detail.reason` | classified failures or holds | Examples: `daemon_unreachable`, `claude_session_unloaded`, `cross_session_refused`, `claude_desktop_inbound_held_unsupported`, `cross_project_denied`, `language_server_unreachable`, `claude_inbound_held`. |
+| `detail.reason` | classified failures or holds | Examples: `daemon_unreachable`, `codex_not_loaded_reopen_to_view`, `claude_session_unloaded`, `cross_session_refused`, `claude_desktop_inbound_held_unsupported`, `cross_project_denied`, `language_server_unreachable`, `claude_inbound_held`. |
 | `detail.delivery` | `send` verdict nuance | Channel-level evidence: `accepted`, `queued_on_busy_session`, `dropped_or_unapprovable`, `held_for_approval`, `held_by_policy`, `resumed_turn`, or `resume_timeout`. |
+| `detail.visibleInDesktop` | cold `codex-exec-resume` sends | `false` means Desktop display is not confirmed; reopen the thread to check the message. Live `codex-queue` receipts omit this cold-thread field. |
 | `claude.sessions[]` | `hcb list --json` | `crossSessionInbound` is the policy from visible settings, or `null`. `inbound` includes the mode default (`accept`, `hold`, `refuse`); `entrypoint`, `kind` and `supportsHoldDialog` describe the host. |
 | `self` | `hcb list --self`; matching sessions in `list --json` | Under `--self`, the identity object (`platform`, `id`, `confidence`, `source`; Claude records add `pid`, `cwd`, `name`, `permissionMode`, `hostSessionId`). In discovery records, matching entries get `self: true`. |
 | `acc.openSessions` | `hcb list --json` | Open ACC identities (`participant`, `workspaceId`, `harness`, `checkoutRoot`). |
@@ -296,10 +297,13 @@ setting took effect immediately in a running `bypassPermissions` session without
 Room `--resume` permits cold starts per recipient. Live Claude sessions still use the pipe;
 only unloaded sessions use resume. Codex tries the daemon first, then the official `codex queue`
 channel when the thread is open in Codex Desktop 0.180+; `--resume` falls back only if the daemon is
-unreachable or does not know the thread, and cold-wakes closed threads. Without `--resume`, a cold
-Codex member (no daemon, no desktop lock) is recorded as `stored_for_pull`. Timeouts never trigger a
-second attempt. Cold starts strip inherited session IDs. Use the recipient-specific `--from` in the
-reply envelope.
+unreachable or does not know the thread, and cold-wakes closed threads. A cold `codex-exec-resume`
+receipt sets `detail.visibleInDesktop=false` and `detail.reason="codex_not_loaded_reopen_to_view"`;
+a successful local CLI/rollout result does not confirm Desktop display, so reopen the thread to check
+the message. Live `codex-queue` receipts do not carry this marker. Without `--resume`, a cold Codex
+member (no daemon, no desktop lock) is recorded as `stored_for_pull`. Timeouts never trigger a second
+attempt. Cold starts strip inherited session IDs. Use the recipient-specific `--from` in the reply
+envelope.
 
 A room is a directory under `~/.hcb/rooms/<room>/` with an append-only `events.jsonl`. Every message
 is stored first, then fanned out: members with a live channel get it pushed, members without one
@@ -525,7 +529,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 370 cases (counted 2026-12-30 with `python -m unittest discover -s tests -v`).
+- **Working-tree test suite**: 389 cases (counted 2026-12-30 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v
