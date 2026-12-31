@@ -739,5 +739,221 @@ class RoomGovernanceTests(_RoomCase):
                                 "claude:legacy": True})
 
 
+
+class FanOutParallelTests(_RoomCase):
+    """并发扇出与异步落盘：慢速冷唤醒不得阻塞在线成员与 HTTP 响应。"""
+
+    def test_parallel_fanout_runs_pushers_concurrently_and_keeps_order(self):
+        targets = [
+            {"key": "claude:a", "platform": "claude", "id": "a", "push": True},
+            {"key": "claude:b", "platform": "claude", "id": "b", "push": True},
+            {"key": "claude:c", "platform": "claude", "id": "c", "push": True},
+        ]
+        barrier = threading.Barrier(len(targets))
+
+        def pusher(member, payload):
+            # 串行实现会在这里超时；并发实现三路同时到达后放行。
+            barrier.wait(timeout=2)
+            return {"delivery": "sent", "channel": "fake"}
+
+        deliveries = self.room.fan_out(
+            "demo", {"eventId": "evt_1", "seq": 1, "body": "hi"}, targets,
+            pusher=pusher)
+        self.assertEqual([d["member"] for d in deliveries],
+                         ["claude:a", "claude:b", "claude:c"])
+        self.assertEqual([d["delivery"] for d in deliveries],
+                         ["sent", "sent", "sent"])
+
+    def test_parallel_fanout_isolates_one_member_exception(self):
+        targets = [
+            {"key": "claude:wait", "platform": "claude", "id": "wait"},
+            {"key": "claude:boom", "platform": "claude", "id": "boom"},
+            {"key": "claude:ok", "platform": "claude", "id": "ok"},
+        ]
+        boom_ran = threading.Event()
+
+        def pusher(member, payload):
+            if member["key"] == "claude:boom":
+                boom_ran.set()
+                raise RuntimeError("pipe exploded")
+            boom_ran.wait(timeout=2)
+            return {"delivery": "sent"}
+
+        deliveries = self.room.fan_out(
+            "demo", {"eventId": "evt_1", "seq": 1, "body": "hi"}, targets,
+            pusher=pusher)
+        self.assertEqual([d["member"] for d in deliveries],
+                         ["claude:wait", "claude:boom", "claude:ok"])
+        self.assertEqual([d["delivery"] for d in deliveries],
+                         ["sent", "failed", "sent"])
+        self.assertEqual(deliveries[1]["detail"]["reason"],
+                         "room_push_exception")
+        self.assertIn("pipe exploded", deliveries[1]["detail"]["error"])
+
+    def test_parallel_fanout_keeps_resume_permission_semantics(self):
+        targets = [
+            {"key": "claude:a", "platform": "claude", "id": "a",
+             "permissions": {"accessLevel": "member", "allowResume": False}},
+            {"key": "claude:b", "platform": "claude", "id": "b",
+             "permissions": {"accessLevel": "admin", "allowResume": True}},
+        ]
+        seen = {}
+        lock = threading.Lock()
+
+        def pusher(member, payload):
+            with lock:
+                seen[member["key"]] = payload.get("resume")
+            return {"delivery": "sent"}
+
+        self.room.fan_out("demo", {"eventId": "evt_1", "body": "hi"},
+                          targets, resume=True, pusher=pusher)
+        self.assertEqual(seen, {"claude:a": False, "claude:b": True})
+
+    def test_single_push_target_runs_inline_without_worker_thread(self):
+        targets = [
+            {"key": "claude:a", "platform": "claude", "id": "a"},
+            {"key": "pi:b", "platform": "pi", "id": "b", "push": False},
+        ]
+        main = threading.current_thread()
+        seen = []
+
+        def pusher(member, payload):
+            seen.append((member["key"], threading.current_thread() is main))
+            return {"delivery": "sent"}
+
+        deliveries = self.room.fan_out(
+            "demo", {"eventId": "evt_1", "body": "hi"}, targets, pusher=pusher)
+        self.assertEqual(seen, [("claude:a", True)])
+        self.assertEqual([d["delivery"] for d in deliveries],
+                         ["sent", "stored_pull_only"])
+
+    def test_directed_to_calls_pusher_only_for_selected_members(self):
+        self.room.create_room("fan", members=[
+            {"key": "claude:a", "platform": "claude", "id": "a"},
+            {"key": "claude:b", "platform": "claude", "id": "b"},
+            {"key": "claude:c", "platform": "claude", "id": "c"},
+        ])
+        meta = self.room.read_meta("fan")
+        picked = self.room.select_targets(meta, "user:ui", ["claude:b"])
+        self.assertEqual([m["key"] for m in picked], ["claude:b"])
+        calls = []
+
+        def pusher(member, payload):
+            calls.append(member["key"])
+            return {"delivery": "sent"}
+
+        verdict = self.room.send_event(
+            "fan", "only b", sender="user:ui", to=["claude:b"],
+            pusher=pusher)
+        self.assertTrue(verdict["ok"])
+        self.assertEqual(calls, ["claude:b"])
+        self.assertEqual([d["member"] for d in verdict["deliveries"]],
+                         ["claude:b"])
+
+    def test_async_fanout_returns_before_slow_pusher_and_persists_receipt(self):
+        self.room.create_room("async", members=[
+            {"key": "zcode:cold", "platform": "zcode", "id": "cold"},
+            {"key": "claude:live", "platform": "claude", "id": "live"},
+        ])
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        started = threading.Event()
+
+        def slow_pusher(member, payload):
+            started.set()
+            gate.wait(timeout=5)
+            return {"delivery": "sent", "channel": "fake"}
+
+        began = time.time()
+        verdict = self.room.send_event(
+            "async", "quick", sender="user:ui", pusher=slow_pusher,
+            async_fanout=True)
+        elapsed = time.time() - began
+        self.assertTrue(verdict["ok"])
+        self.assertEqual(verdict["status"], "queued")
+        self.assertEqual(verdict["deliveries"], [])
+        self.assertIs(verdict["detail"]["pendingFanout"], True)
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(started.wait(timeout=2))
+        self.assertEqual(self.room.read_receipts("async"), {})
+        self.assertEqual([e["seq"] for e in self.room.read_events("async")],
+                         [verdict["seq"]])
+        gate.set()
+        deadline = time.time() + 3
+        receipts = {}
+        while time.time() < deadline:
+            receipts = self.room.read_receipts("async")
+            if receipts.get(verdict["eventId"]):
+                break
+            time.sleep(0.02)
+        rec = receipts.get(verdict["eventId"])
+        self.assertIsNotNone(rec)
+        self.assertEqual([d["member"] for d in rec["deliveries"]],
+                         ["zcode:cold", "claude:live"])
+        self.assertTrue(all(d["delivery"] == "sent"
+                            for d in rec["deliveries"]))
+
+    def test_async_fanout_keeps_sync_validation_and_no_push_paths(self):
+        self.room.create_room("guard", max_hops=1, members=[
+            {"platform": "claude", "id": "obs",
+             "permissions": {"accessLevel": "observer"}},
+            {"platform": "claude", "id": "ok"},
+        ])
+        calls = []
+
+        def pusher(member, payload):
+            calls.append(member["key"])
+            return {"delivery": "sent"}
+
+        denied = self.room.send_event(
+            "guard", "nope", sender="claude:obs", pusher=pusher,
+            async_fanout=True)
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["detail"]["reason"], "member_send_forbidden")
+        self.assertEqual(self.room.read_events("guard"), [])
+        root = self.room.send_event(
+            "guard", "root", sender="user:ui", no_push=True,
+            async_fanout=True)
+        self.assertTrue(root["ok"])
+        over = self.room.send_event(
+            "guard", "loop", sender="user:ui", reply_to=root["eventId"],
+            no_push=True, pusher=pusher, async_fanout=True)
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["detail"]["reason"], "hop_limit_exceeded")
+        self.assertEqual(len(self.room.read_events("guard")), 1)
+        pull = self.room.send_event(
+            "guard", "pull only", sender="user:ui", no_push=True,
+            pusher=pusher, async_fanout=True)
+        self.assertTrue(pull["ok"])
+        self.assertEqual([d["member"] for d in pull["deliveries"]],
+                         ["claude:obs", "claude:ok"])
+        self.assertEqual([d["delivery"] for d in pull["deliveries"]],
+                         ["stored_pull_only", "stored_pull_only"])
+        rec = self.room.read_receipts("guard").get(pull["eventId"])
+        self.assertIsNotNone(rec)
+        self.assertEqual(calls, [])
+
+    def test_async_fanout_worker_crash_still_writes_failed_receipt(self):
+        self.room.create_room("crash", members=[
+            {"key": "claude:a", "platform": "claude", "id": "a"},
+        ])
+        with mock.patch.object(self.room, "fan_out",
+                               side_effect=RuntimeError("worker boom")):
+            verdict = self.room.send_event(
+                "crash", "hi", sender="user:ui", async_fanout=True)
+            self.assertTrue(verdict["ok"])
+            deadline = time.time() + 3
+            rec = None
+            while time.time() < deadline:
+                rec = self.room.read_receipts("crash").get(verdict["eventId"])
+                if rec:
+                    break
+                time.sleep(0.02)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["deliveries"][0]["member"], "claude:a")
+        self.assertEqual(rec["deliveries"][0]["delivery"], "failed")
+        self.assertEqual(rec["deliveries"][0]["detail"]["reason"],
+                         "room_fanout_exception")
+
 if __name__ == "__main__":
     unittest.main()

@@ -106,6 +106,16 @@ class _UICase(unittest.TestCase):
             pass
         self.thread.join(timeout=2)
 
+    def wait_for(self, predicate, timeout=3.0):
+        """轮询等待后台扇出完成（异步回执写盘）。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            value = predicate()
+            if value:
+                return value
+            time.sleep(0.02)
+        return predicate()
+
     def _write_agy_trace(self):
         now = int(time.time() * 1000)
         path = os.path.join(self.traces.AGY_ROOT, self.agy_sid,
@@ -192,6 +202,9 @@ class _UICase(unittest.TestCase):
             "composerTargetChipHtml:composerTargetChipHtml,"
             "composerSelectedKeys:composerSelectedKeys,"
             "composerTargetsSummary:composerTargetsSummary,"
+            "receiptHint:receiptHint,"
+            "applyReceiptUpdates:applyReceiptUpdates,"
+            "pollTick:pollTick,"
             "updateComposerWakeState:updateComposerWakeState};"
         )
         script = script.replace(marker, export)
@@ -546,9 +559,14 @@ class ComposerSendTests(_UICase):
         self.assertEqual(evt["seq"], 3)
         self.assertEqual(calls, [])
         self.assertIs(data["detail"]["resume"], False)
+        self.assertIs(data["pendingFanout"], False)
         self.assertTrue(all(
             d["delivery"] in ("stored_pull_only", "stored_for_pull")
             for d in evt["deliveries"]))
+        rec = self.room.read_receipts("demo").get(data["eventId"])
+        self.assertIsNotNone(rec)
+        self.assertTrue(all(d["delivery"] == "stored_pull_only"
+                            for d in rec["deliveries"]))
         self.assertEqual(self.room.read_events("demo")[-1]["from"], "user:ui")
 
     def test_post_send_no_push_false_resume_true_targets_member(self):
@@ -570,8 +588,16 @@ class ComposerSendTests(_UICase):
              "role": "主控", "resume": True, "from": "user:ui"},
             {"Origin": self._origin()})
         self.assertEqual(status, 200, data)
-        self.assertEqual(data["status"], "sent")
+        self.assertEqual(data["status"], "queued")
+        self.assertIs(data["pendingFanout"], True)
         self.assertIs(data["detail"]["resume"], True)
+        self.assertTrue(self.wait_for(lambda: len(calls) == 1))
+        self.assertTrue(self.wait_for(
+            lambda: self.room.read_receipts("demo").get(data["eventId"])))
+        rec = self.room.read_receipts("demo")[data["eventId"]]
+        self.assertEqual([d["member"] for d in rec["deliveries"]], [target])
+        self.assertEqual(rec["deliveries"][0]["delivery"], "sent")
+        self.assertEqual(rec["deliveries"][0]["channel"], "fake-channel")
         evt = data["event"]
         self.assertEqual(evt["to"], [target])
         self.assertEqual(evt["displayRole"], "主控")
@@ -598,6 +624,8 @@ class ComposerSendTests(_UICase):
             {"body": "唤醒检查", "to": [denied], "noPush": False,
              "resume": True}, {"Origin": self._origin()})
         self.assertEqual(status, 200, data)
+        self.assertEqual(data["status"], "queued")
+        self.assertTrue(self.wait_for(lambda: len(calls) == 1))
         self.assertEqual(calls[0]["key"], denied)
         self.assertIs(calls[0]["resume"], False)
         calls.clear()
@@ -606,6 +634,8 @@ class ComposerSendTests(_UICase):
             {"body": "唤醒检查", "to": [allowed], "noPush": False,
              "resume": True}, {"Origin": self._origin()})
         self.assertEqual(status, 200, data)
+        self.assertEqual(data["status"], "queued")
+        self.assertTrue(self.wait_for(lambda: len(calls) == 1))
         self.assertEqual(calls[0]["key"], allowed)
         self.assertIs(calls[0]["resume"], True)
 
@@ -628,6 +658,8 @@ class ComposerSendTests(_UICase):
             {"body": "旧成员唤醒检查", "to": [target], "noPush": False,
              "resume": True}, {"Origin": self._origin()})
         self.assertEqual(status, 200, data)
+        self.assertEqual(data["status"], "queued")
+        self.assertTrue(self.wait_for(lambda: len(calls) == 1))
         self.assertEqual(calls[0]["key"], target)
         self.assertIs(calls[0]["resume"], False)
 
@@ -673,6 +705,90 @@ class ComposerSendTests(_UICase):
         self.assertEqual(status, 413, data)
         self.assertEqual(data["error"], "body_too_large")
         self.assertEqual(len(self.room.read_events("demo")), before)
+
+
+    def test_post_send_live_push_returns_immediately_and_poll_updates_receipt(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        started = threading.Event()
+
+        def slow_pusher(member, payload):
+            started.set()
+            gate.wait(timeout=5)
+            return {"delivery": "sent", "channel": "slow-fake"}
+
+        self.httpd.pusher = slow_pusher
+        began = time.time()
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "秒发检查", "to": None, "noPush": False},
+            {"Origin": self._origin()})
+        elapsed = time.time() - began
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["status"], "queued")
+        self.assertIs(data["pendingFanout"], True)
+        self.assertEqual(data["deliveries"], [])
+        self.assertLess(elapsed, 1.0)
+        seq = data["seq"]
+        event_id = data["eventId"]
+        # 事件先同步落盘，后台扇出此时仍被慢速 pusher 阻塞
+        self.assertEqual(self.room.read_events("demo")[-1]["seq"], seq)
+        self.assertTrue(started.wait(timeout=2))
+        self.assertNotIn(event_id, self.room.read_receipts("demo"))
+        status, detail = self.get_json("/api/rooms/demo?since=%d" % seq)
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["events"], [])
+        rev = detail["receiptsRev"]
+        self.assertIsInstance(rev, int)
+        self.assertEqual(detail.get("receiptsUpdated"), [])
+        gate.set()
+        updated = []
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            status, poll = self.get_json(
+                "/api/rooms/demo?since=%d&receiptsRev=%d" % (seq, rev))
+            self.assertEqual(status, 200, poll)
+            updated = poll.get("receiptsUpdated") or []
+            rev = poll["receiptsRev"]
+            if any(item["eventId"] == event_id for item in updated):
+                break
+            time.sleep(0.03)
+        items = [x for x in updated if x["eventId"] == event_id]
+        self.assertEqual(len(items), 1, updated)
+        self.assertEqual(items[0]["seq"], seq)
+        self.assertEqual(
+            [(d["member"], d["delivery"], d.get("channel"))
+             for d in items[0]["deliveries"]],
+            [("agy:" + self.agy_sid, "sent", "slow-fake"),
+             ("claude:" + self.claude_sid, "sent", "slow-fake")])
+        status, again = self.get_json(
+            "/api/rooms/demo?since=%d&receiptsRev=%d" % (seq, rev))
+        self.assertEqual(again.get("receiptsUpdated"), [])
+
+    def test_post_send_permission_guard_fails_sync_even_in_async_mode(self):
+        calls = []
+
+        def pusher(member, payload):
+            calls.append(member["key"])
+            return {"delivery": "sent"}
+
+        self.httpd.pusher = pusher
+        self.room.create_room("strict", members=[
+            {"platform": "user", "id": "ui",
+             "permissions": {"accessLevel": "observer"}},
+            {"platform": "claude", "id": self.claude_sid},
+        ])
+        status, data = self.post_json(
+            "/api/rooms/strict/send",
+            {"body": "禁止发送", "to": None, "noPush": False},
+            {"Origin": self._origin()})
+        self.assertEqual(status, 400, data)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "send_failed")
+        self.assertEqual(data["detail"]["reason"], "member_send_forbidden")
+        self.assertEqual(self.room.read_events("strict"), [])
+        time.sleep(0.1)
+        self.assertEqual(calls, [])
 
 
 class RoleIdentityTests(_UICase):
@@ -920,6 +1036,131 @@ if(receiptStart >= 0 && html.slice(receiptStart, receiptStart + 80).indexOf(" op
   throw new Error("receipt must stay collapsed");
 }
 console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_cold_resume_note_is_shown_in_receipt_hint(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const note = "该会话经后台冷唤醒写入，桌面端不会自动热刷新，请重新点开该会话查看";
+const html = ui.eventHtml({seq: 12, from: "zcode:sess_1", body: "hello",
+  deliveries: [{member: "zcode:sess_1", delivery: "sent",
+    channel: "zcode-resume", detail: {
+      visibleInDesktop: false,
+      reason: "zcode_cold_resume_reopen_to_view",
+      note: note
+    }}]});
+if(html.indexOf(note) < 0){
+  throw new Error("missing cold resume note in receipt: " + html);
+}
+if(html.indexOf("zcode_cold_resume_reopen_to_view") >= 0 ||
+   html.indexOf("visibleInDesktop") >= 0){
+  throw new Error("raw detail JSON should be replaced by the note");
+}
+if(ui.receiptHint({visibleInDesktop: false, note: note}) !== note){
+  throw new Error("note should win when visibleInDesktop is false");
+}
+const fallback = ui.receiptHint({visibleInDesktop: false});
+if(fallback.indexOf("重新打开") < 0){
+  throw new Error("missing fallback hint: " + fallback);
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_pending_receipt_shows_progress_and_apply_updates_keeps_details_open(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+const fold = {innerHTML: ""};
+const details = {open: true};
+els["msg-3"] = {querySelector: function(sel){
+  if(sel === ".msg-receipts .fold-body") return fold;
+  if(sel === ".msg-receipts") return details;
+  return null;
+}};
+ui.state.eventsRef = [{seq: 3, eventId: "evt_pending", from: "user:ui",
+  body: "hi", deliveries: [], pendingFanout: true}];
+const pendingHtml = ui.eventHtml(ui.state.eventsRef[0]);
+if(pendingHtml.indexOf("投递中") < 0){
+  throw new Error("missing pending fanout hint: " + pendingHtml);
+}
+ui.applyReceiptUpdates([{eventId: "evt_pending", seq: 3,
+  receiptTs: "2026-12-31T10:00:00",
+  deliveries: [{member: "claude:s1", delivery: "sent", channel: "fake"}]}]);
+if(fold.innerHTML.indexOf("sent") < 0 || fold.innerHTML.indexOf("claude:s1") < 0){
+  throw new Error("receipt body not refreshed: " + fold.innerHTML);
+}
+if(details.open !== true) throw new Error("expanded details must stay open");
+const ev = ui.state.eventsRef[0];
+if(ev.deliveries.length !== 1 || ev.pendingFanout){
+  throw new Error("event state not updated after receipt refresh");
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_poll_tick_requests_receipts_rev_and_applies_updates(self):
+        probe = r"""
+(async function(){
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+function el(extra){
+  return Object.assign({textContent: "", innerHTML: "", value: "", checked: false,
+    disabled: false, scrollTop: 0, scrollHeight: 100, clientHeight: 100,
+    querySelector: function(){return null;},
+    querySelectorAll: function(){return [];},
+    insertAdjacentHTML: function(){},
+    classList: {add: function(){}, remove: function(){}, toggle: function(){}}},
+    extra || {});
+}
+["liveText", "memberStrip", "memberCount"].forEach(function(id){ els[id] = el({}); });
+els["timeline"] = el({});
+els["memberList"] = el({querySelector: function(sel){
+  return sel === ".member-card" ? {} : null;
+}});
+const fold = {innerHTML: ""};
+els["msg-3"] = {querySelector: function(sel){
+  return sel === ".msg-receipts .fold-body" ? fold : null;
+}};
+ui.state.room = "demo";
+ui.state.roomToken = 1;
+ui.state.lastSeq = 2;
+ui.state.receiptsRev = 4;
+ui.state.rooms = [];
+ui.state.members = [];
+ui.state.eventsRef = [{seq: 3, eventId: "evt_pending", from: "user:ui",
+  body: "hi", deliveries: [], pendingFanout: true}];
+let capturedUrl = null;
+globalThis.fetch = async function(url){
+  capturedUrl = url;
+  return {ok: true, status: 200, json: async function(){
+    return {ok: true, action: "room", status: "received", room: "demo",
+      meta: {topic: "t", maxHops: 4}, cursors: {}, members: [], events: [],
+      lastSeq: 3, receiptsRev: 5,
+      receiptsUpdated: [{eventId: "evt_pending", seq: 3,
+        receiptTs: "2026-12-31T10:00:00",
+        deliveries: [{member: "claude:s1", delivery: "sent", channel: "fake"}]}]};
+  }};
+};
+await ui.pollTick();
+if(!capturedUrl || capturedUrl.indexOf("since=2") < 0){
+  throw new Error("poll lost since cursor: " + capturedUrl);
+}
+if(capturedUrl.indexOf("receiptsRev=4") < 0){
+  throw new Error("poll lost receiptsRev cursor: " + capturedUrl);
+}
+if(ui.state.receiptsRev !== 5){
+  throw new Error("receiptsRev cursor not advanced: " + ui.state.receiptsRev);
+}
+if(fold.innerHTML.indexOf("sent") < 0){
+  throw new Error("receipt not refreshed from poll: " + fold.innerHTML);
+}
+if(!ui.state.eventsRef[0].deliveries.length || ui.state.eventsRef[0].pendingFanout){
+  throw new Error("event state not updated from poll receipt");
+}
+console.log("OK");
+})().catch(function(e){ console.error(e); process.exit(1); });
 """
         self.run_ui_probe(probe)
 

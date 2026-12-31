@@ -414,6 +414,49 @@ class ColdWakeRealityTests(_TempCase):
         self.assertIn("hcb room", v["detail"]["hint"])
 
 
+    def test_cold_resume_success_receipts_mark_not_visible_in_desktop(self):
+        expected_note = ("该会话经后台冷唤醒写入，桌面端不会自动热刷新，"
+                         "请重新点开该会话查看")
+        channels = {
+            channel: platform
+            for platform, channel in self.harnesses._CHANNEL.items()
+            if platform not in ("stepcode", "pi", "minimax")}
+        self.assertEqual(len(channels), 4)
+        for channel, platform in channels.items():
+            calls, runner = self.fake_run(returncode=0,
+                                          stdout=b'{"ok": true}')
+            with mock.patch.object(self.harnesses.subprocess, "run", runner):
+                v = self.harnesses._run_cli(["node", "runner.mjs"], "hello",
+                                            10, channel)
+            self.assertEqual(v["status"], "sent", channel)
+            detail = v["detail"]
+            self.assertIs(detail["visibleInDesktop"], False, channel)
+            self.assertEqual(detail["reason"],
+                             "%s_cold_resume_reopen_to_view" % platform)
+            self.assertEqual(detail["note"], expected_note, channel)
+            self.assertEqual(v["channel"], channel)
+
+    def test_cold_resume_failure_and_timeout_do_not_claim_desktop_visibility(self):
+        channels = [
+            channel for platform, channel in self.harnesses._CHANNEL.items()
+            if platform not in ("stepcode", "pi", "minimax")]
+        for channel in channels:
+            calls, runner = self.fake_run(returncode=1, stderr=b"boom")
+            with mock.patch.object(self.harnesses.subprocess, "run", runner):
+                v = self.harnesses._run_cli(["node", "runner.mjs"], "hello",
+                                            10, channel)
+            self.assertEqual(v["status"], "failed", channel)
+            self.assertNotIn("visibleInDesktop", v["detail"], channel)
+
+        def timeout_run(cmd, **kwargs):
+            raise self.harnesses.subprocess.TimeoutExpired(cmd, 10)
+
+        with mock.patch.object(self.harnesses.subprocess, "run", timeout_run):
+            v = self.harnesses._run_cli(["node", "runner.mjs"], "hello", 10,
+                                        channels[0])
+        self.assertEqual(v["status"], "unknown")
+        self.assertNotIn("visibleInDesktop", v["detail"])
+
 class StepCodeHttpTests(_TempCase):
     def _server(self, status=202):
         server = ThreadingHTTPServer(("127.0.0.1", 0), _StepCodeHandler)
