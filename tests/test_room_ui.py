@@ -225,6 +225,8 @@ class _UICase(unittest.TestCase):
             "if(typeof setOnlyFrom==='function')globalThis.__ui.setOnlyFrom=setOnlyFrom;"
             "if(typeof clearAllFilters==='function')globalThis.__ui.clearAllFilters=clearAllFilters;"
             "if(typeof fmtClock==='function')globalThis.__ui.fmtClock=fmtClock;"
+            "if(typeof updateMemberStrip==='function')globalThis.__ui.updateMemberStrip=updateMemberStrip;"
+            "if(typeof focusMemberCard==='function')globalThis.__ui.focusMemberCard=focusMemberCard;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -2329,7 +2331,7 @@ console.log("OK");
                 ".msg-topline{display:flex",
                 ".msg-folds{display:flex;flex-wrap:wrap",
                 ".msg-folds>details.fold[open]{flex:1 1 100%",
-                ".member-strip{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto",
+                ".member-strip{display:flex;flex-wrap:wrap;gap:5px;overflow:visible",
                 ".msg-avatar{width:32px;height:32px",
                 "height:22px"):
             self.assertIn(token, html, "compact chat CSS token missing: %s" % token)
@@ -2337,6 +2339,87 @@ console.log("OK");
                          'class="role-badge', 'class="msg-avatar"',
                          'class="msg-head"', 'class="msg-meta"'):
             self.assertIn(contract, html)
+
+    def test_ui_member_strip_has_no_scrollbar_and_minimal_chip_css(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        rule = re.search(r"\.member-strip\{([^}]*)\}", html)
+        self.assertIsNotNone(rule, "member-strip CSS rule missing")
+        body = rule.group(1)
+        self.assertIn("display:flex", body)
+        self.assertIn("flex-wrap:wrap", body)
+        self.assertIn("overflow:visible", body)
+        self.assertNotIn("overflow-x", body)
+        self.assertNotIn("scrollbar-width", body)
+        self.assertNotIn("::-webkit-scrollbar", body)
+        for token in (
+                ".member-strip .chip{",
+                ".chip-dot{width:7px;height:7px",
+                ".chip-dot.online{background:var(--ok)",
+                ".chip-dot.busy{background:var(--warn)",
+                ".chip-dot.offline{background:var(--dim)",
+                ".member-card.member-card-focus{"):
+            self.assertIn(token, html, "member strip CSS token missing: %s" % token)
+        self.assertIn('$("memberStrip").addEventListener("click"', html)
+
+    def test_ui_member_strip_chips_are_single_layer_and_focus_member_card(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+els["memberStrip"] = {innerHTML:""};
+ui.state.members = [
+  {key:"claude:s-full-123456", platform:"claude", id:"s-full-123456",
+   title:"完整的 Claude 长会话标题", displayRole:"主控", role:"主控",
+   platformLabel:"Claude Code", push:true, state:"live", ack:0},
+  {key:"codex:c2", platform:"codex", id:"c2", title:"Codex 标题",
+   displayRole:"开发执行", role:"开发执行", state:"busy", ack:0},
+  {key:"agy:a3", platform:"agy", id:"a3", title:"Antigravity 标题",
+   role:"member", state:"idle", push:true, ack:0},
+  {key:"workbuddy:w4", platform:"workbuddy", id:"w4", title:"WorkBuddy 标题",
+   displayRole:"测试验收", role:"测试验收", state:"offline", ack:0},
+  {key:"zcode:z5", platform:"zcode", id:"z5", title:"ZCode 标题",
+   displayRole:"架构师", role:"架构师", state:"live", ack:0}
+];
+if(typeof ui.updateMemberStrip !== "function") throw new Error("updateMemberStrip not exported");
+ui.updateMemberStrip();
+const html = els["memberStrip"].innerHTML;
+if((html.match(/<button type="button" class="chip"/g) || []).length !== 5) throw new Error("expected 5 chip buttons: " + html);
+if(html.indexOf('class="role-badge') >= 0 || html.indexOf('class="badge') >= 0 || html.indexOf('badge b-') >= 0){
+  throw new Error("chips must not nest role-badge or badge: " + html);
+}
+["Antigravity","Claude","Codex","WorkBuddy","ZCode"].forEach(function(label){
+  if(html.indexOf(">" + label + "</span>") < 0) throw new Error("platform label missing: " + label + " / " + html);
+});
+["plat-claude","plat-codex","plat-agy","plat-workbuddy","plat-zcode"].forEach(function(cls){
+  if(html.indexOf(cls) < 0) throw new Error("platform color class missing: " + cls);
+});
+if((html.match(/class="chip-dot online"/g) || []).length !== 2) throw new Error("online dot count wrong: " + html);
+if((html.match(/class="chip-dot busy"/g) || []).length !== 1) throw new Error("busy dot count wrong: " + html);
+if((html.match(/class="chip-dot offline"/g) || []).length !== 2) throw new Error("offline dot count wrong: " + html);
+if((html.match(/class="chip-dot/g) || []).length !== 5) throw new Error("every chip needs exactly one dot: " + html);
+["· 主控","· 开发执行","· 协作","· 测试验收","· 架构师"].forEach(function(roleText){
+  if(html.indexOf(roleText) < 0) throw new Error("role text missing: " + roleText + " / " + html);
+});
+if(html.indexOf('title="完整的 Claude 长会话标题 · s-full-123456"') < 0) throw new Error("full title + id tooltip missing: " + html);
+if(html.indexOf('data-member="claude:s-full-123456"') < 0) throw new Error("chip missing data-member: " + html);
+
+__classes.add("collapsed");
+let scrolled = null;
+const card = {
+  classList:{added:[],add:function(c){this.added.push(c);},remove:function(){},contains:function(){return false;}},
+  scrollIntoView:function(opts){scrolled = opts;}
+};
+globalThis.document.querySelector = function(sel){
+  return sel === '.member-card[data-member="claude:s-full-123456"]' ? card : null;
+};
+if(typeof ui.focusMemberCard !== "function") throw new Error("focusMemberCard not exported");
+ui.focusMemberCard("claude:s-full-123456");
+if(__classes.has("collapsed")) throw new Error("right panel stayed collapsed");
+if(!scrolled || scrolled.block !== "center") throw new Error("member card not scrolled into view");
+if(card.classList.added.indexOf("member-card-focus") < 0) throw new Error("member card not highlighted");
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
 
 
 class LauncherTests(unittest.TestCase):
