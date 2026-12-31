@@ -33,6 +33,7 @@ hcb room ui demo --no-open                           # 独立群聊窗口（别�
 ```
 room ui 的网页发送固定为 `user:ui`（显示“👤 人类指挥官 / Web 监控台”）。收件人是已加入成员的复选框芯片组（默认全体广播），`我的署名` 默认为人类指挥官；`实时推送给在线成员` 默认勾选（取消则 `noPush=true`，仅记录不通知），`唤醒离线成员 (WorkBuddy/冷Codex)` 默认不勾选且仅在实时推送时可用，勾选后发送 `resume=true`。后端仅在 `noPush=false` 时接受 `resume=true`，且仍只冷唤醒 `allowResume=true` 的成员。
 room ui 的房间治理：`GET /api/catalog` 只读列出本机十工具会话；`POST /api/rooms`、`/config`、`/delete`（需 `confirm` 等于房间名）、`/members`（`add`/`remove`）、`/member-config` 均校验本机回环来源。权限由后端真实生效：`canSend=false` 拒绝发言（`member_send_forbidden`），`canMentionAll=false` 拒绝全员广播（`member_broadcast_forbidden`），`allowResume=false` 的成员不会被自动冷唤醒；`admin`/`member`/`observer` 为快捷预设。
+并发扇出与秒发：`fan_out` 对多个真实推送目标并发（最多 8 路，顺序不变、异常互不影响）；room ui 的 `POST /api/rooms/<room>/send` 实时推送立即返回 `queued`（`pendingFanout=true`），后台守护线程完成后写回执，前端按 `receiptsRev` 游标只局部刷新 `.msg-receipts .fold-body`、不关闭已展开折叠框。
 
 结果 status：`sent`/`queued`=成功；`failed` 看 detail.reason，不要盲目重试；`unknown` 结果未知，不要自动重发。
 Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非交互宿主无审批框，
@@ -44,7 +45,7 @@ Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非�
 限制：agy 投递受同项目限制，跨项目报 `PermissionDenied`；Codex 正开在 Codex Desktop（0.180+）的线程自动经
 `codex queue` 实时投递（`channel=codex-queue`，`sent`/`queued`，`hcb list` 显示 `status=openInDesktop`），
 后台冷线程仍报 `daemon_unreachable`（房间无 `--resume` 记 `stored_for_pull`）；冷 `codex-exec-resume` 回执带
-`visibleInDesktop=false`（rollout 写入不代表桌面已显示，需重新打开线程）；`room ui` 会显示中文提示，实时 `codex-queue` 不带该标记；
+`visibleInDesktop=false`（rollout 写入不代表桌面已显示，需重新打开线程）；`room ui` 会显示中文提示，实时 `codex-queue` 不带该标记；ZCode/WorkBuddy/DSH/OpenCode 冷 `--resume` 成功回执同样带 `visibleInDesktop=false`、`reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`（需重新点开会话查看）；
 Claude 已卸载标签页普通 send 报 `claude_session_unloaded`，需显式 `--resume` 唤醒；
 WorkBuddy/DSH/ZCode/OpenCode 普通 send 报 `*_requires_resume`，需显式 `--resume`；
 PI-Desktop/MiniMax 无入站门，报 `pi_pull_only`/`minimax_pull_only`，改用 `hcb room`；StepCode 需显式 `HCB_STEPCODE_COOKIE`。

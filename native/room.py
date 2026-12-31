@@ -20,6 +20,7 @@ import re
 import shutil
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.expanduser("~")
 
@@ -456,10 +457,14 @@ def append_receipt(name, seq, event_id, deliveries, ts=None):
     return record
 
 
-def read_receipts(name):
-    """按 eventId 索引 receipts.jsonl；同一事件后写覆盖先写。"""
+def read_receipt_log(name):
+    """回执日志：返回 (按 eventId 的最新回执, 按追加顺序的原始记录列表)。
+
+    原始记录列表的序号（从 0 起）充当回执版本游标：前端轮询带上上次
+    看到的总条数，只取之后追加的记录，避免依赖毫秒时间戳比较。
+    """
     path = receipts_path(name)
-    out = {}
+    records = []
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -471,12 +476,20 @@ def read_receipts(name):
                 except Exception:
                     continue
                 if isinstance(rec, dict) and rec.get("eventId"):
-                    out[rec["eventId"]] = rec
+                    records.append(rec)
     except FileNotFoundError:
-        return {}
+        return {}, []
     except Exception:
-        return out
-    return out
+        pass
+    latest = {}
+    for rec in records:
+        latest[rec["eventId"]] = rec
+    return latest, records
+
+
+def read_receipts(name):
+    """按 eventId 索引 receipts.jsonl；同一事件后写覆盖先写。"""
+    return read_receipt_log(name)[0]
 
 
 def history_with_receipts(name, since=0, limit=None):
@@ -735,8 +748,13 @@ def select_targets(meta, sender_key, to=None):
 
 def send_event(name, body, sender=None, to=None, reply_to=None,
                idempotency_key=None, no_push=False, resume=False,
-               pusher=None, role=None, force_resume=None):
+               pusher=None, role=None, force_resume=None,
+               async_fanout=False):
     """房间发消息：落盘 + 扇出。
+
+    async_fanout=True 且非 no_push 时：落盘与权限/hop 校验仍同步完成，
+    扇出改由后台守护线程执行并异步写入回执，调用方立即得到 status=queued
+    与 detail.pendingFanout=True（deliveries 为空，稍后从回执读取）。
 
     -> verdict dict：{"ok", "action": "room", "status", "room", "seq",
                       "eventId", "deliveries", "detail"}
@@ -844,63 +862,108 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
     # send_event 的显式 resume=True 视为显式强制；只有显式 force_resume=False
     # 或直接调用 fan_out 时才按成员 allowResume 权限收敛。
     effective_force = bool(resume) if force_resume is None else bool(force_resume)
-    deliveries = fan_out(name, event, fan_targets, no_push=no_push,
-                         resume=resume, pusher=pusher,
-                         force_resume=effective_force)
-    try:
-        append_receipt(name, event["seq"], event["eventId"], deliveries,
-                       ts=event.get("ts"))
-    except OSError:
-        pass  # 回执落盘是审计增强，不能反过来破坏已完成的投递
+    detail = {"hop": event["hop"], "maxHops": event["maxHops"],
+              "callerChain": event["callerChain"],
+              "members": len(fan_targets)}
+
+    def _run_fanout():
+        return fan_out(name, event, fan_targets, no_push=no_push,
+                       resume=resume, pusher=pusher,
+                       force_resume=effective_force)
+
+    def _save_receipt(deliveries, ts):
+        try:
+            append_receipt(name, event["seq"], event["eventId"], deliveries,
+                           ts=ts)
+        except OSError:
+            pass  # 回执落盘是审计增强，不能反过来破坏已完成的投递
+
+    if async_fanout and not no_push:
+        # 事件已落盘、权限与 hop 校验已通过；慢速冷唤醒留给后台线程，
+        # 调用方立即返回 queued，最终回执在扇出完成后写入 receipts.jsonl。
+        def _worker():
+            try:
+                deliveries = _run_fanout()
+            except Exception as exc:
+                deliveries = [
+                    {"member": m.get("key"), "delivery": "failed",
+                     "detail": {"reason": "room_fanout_exception",
+                                "error": str(exc)}}
+                    for m in fan_targets]
+            _save_receipt(deliveries, None)
+
+        threading.Thread(target=_worker, daemon=True,
+                         name="room-fanout-%s" % name).start()
+        detail["pendingFanout"] = True
+        return {"ok": True, "action": "room", "status": "queued",
+                "room": name, "seq": event["seq"],
+                "eventId": event["eventId"], "deliveries": [],
+                "detail": detail}
+
+    deliveries = _run_fanout()
+    _save_receipt(deliveries, event.get("ts"))
     realtime = [d for d in deliveries if d.get("delivery") == "sent"]
     status = "sent" if realtime else "queued"
     return {"ok": True, "action": "room", "status": status, "room": name,
             "seq": event["seq"], "eventId": event["eventId"],
-            "deliveries": deliveries,
-            "detail": {"hop": event["hop"], "maxHops": event["maxHops"],
-                       "callerChain": event["callerChain"],
-                       "members": len(fan_targets)}}
+            "deliveries": deliveries, "detail": detail}
+
+
+def _fan_out_one(name, event, member, no_push=False, resume=False,
+                 pusher=None, force_resume=False):
+    """单个成员的扇出结果条目（异常只落在自己的条目里）。"""
+    key = member.get("key")
+    if no_push or not member.get("push", True):
+        return {"member": key, "delivery": "stored_pull_only"}
+    member_resume = bool(resume)
+    if member_resume and not force_resume:
+        raw_perms = member.get("permissions")
+        if isinstance(raw_perms, dict):
+            member_resume = bool(normalize_permissions(
+                None, base=raw_perms).get("allowResume"))
+    result = None
+    if pusher is not None:
+        try:
+            push_body = build_envelope(name, event, key)
+            if event.get("body"):
+                push_body += "\n" + event["body"]
+            result = pusher(member, {"body": push_body, "event": event,
+                                     "room": name,
+                                     "resume": member_resume})
+        except Exception as exc:
+            result = {"delivery": "failed",
+                      "detail": {"reason": "room_push_exception",
+                                 "error": str(exc)}}
+    if not isinstance(result, dict) or not result.get("delivery"):
+        result = {"delivery": "stored_for_pull"}
+    entry = {"member": key}
+    entry.update(result)
+    return entry
 
 
 def fan_out(name, event, targets, no_push=False, resume=False, pusher=None,
             force_resume=False):
     """扇出推送：锁外执行，绝不在持锁期间调用外部通道。
 
+    需要真实调用 pusher 的目标超过 1 个时用线程池并发扇出（最多 8 路），
+    慢速冷唤醒不再阻塞排在后面的在线成员；返回的 deliveries 顺序与
+    targets 严格一致，单个成员的异常绝不影响其他成员。
     resume=True 时按成员权限 allowResume 收敛；显式 force_resume=True
     可绕过权限（仅限受信任调用方）。缺少 permissions 的旧数据按兼容放行。
     """
-    deliveries = []
-    for member in targets:
-        key = member.get("key")
-        if no_push or not member.get("push", True):
-            deliveries.append({"member": key,
-                               "delivery": "stored_pull_only"})
-            continue
-        member_resume = bool(resume)
-        if member_resume and not force_resume:
-            raw_perms = member.get("permissions")
-            if isinstance(raw_perms, dict):
-                member_resume = bool(normalize_permissions(
-                    None, base=raw_perms).get("allowResume"))
-        result = None
-        if pusher is not None:
-            try:
-                push_body = build_envelope(name, event, key)
-                if event.get("body"):
-                    push_body += "\n" + event["body"]
-                result = pusher(member, {"body": push_body, "event": event,
-                                         "room": name,
-                                         "resume": member_resume})
-            except Exception as exc:
-                result = {"delivery": "failed",
-                          "detail": {"reason": "room_push_exception",
-                                     "error": str(exc)}}
-        if not isinstance(result, dict) or not result.get("delivery"):
-            result = {"delivery": "stored_for_pull"}
-        entry = {"member": key}
-        entry.update(result)
-        deliveries.append(entry)
-    return deliveries
+    members = list(targets)
+    push_count = sum(1 for m in members
+                     if pusher is not None and not no_push
+                     and m.get("push", True))
+    if push_count > 1:
+        # 只有 1 个真实推送目标（其余是 pull-only）时没有并发收益，直接串行。
+        with ThreadPoolExecutor(max_workers=min(len(members), 8),
+                                thread_name_prefix="room-fanout") as pool:
+            return list(pool.map(
+                lambda m: _fan_out_one(name, event, m, no_push, resume,
+                                       pusher, force_resume), members))
+    return [_fan_out_one(name, event, m, no_push, resume, pusher,
+                         force_resume) for m in members]
 
 
 # ------------------------------------------------------------------ 收消息

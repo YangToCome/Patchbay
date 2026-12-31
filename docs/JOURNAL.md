@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十五轮：并发扇出、监控台秒发响应与 ZCode 可见性提示（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户在 `quad-demo` 实测监控台发言后反馈三个痛点：1) `fan_out()` 串行逐个调用 `pusher`，一个成员的冷唤醒（20–40s）会阻塞排在后面的在线 Antigravity / Claude 成员；2) `POST /api/rooms/<room>/send` 同步等待全部扇出才返回 HTTP 200，前端点“发送”后卡顿几十秒；3) ZCode 等冷唤醒 CLI 写入本地 SQLite 后，已打开的桌面窗口不会自动热刷新，投递回执却只显示 `sent`，用户不知道需要重新点开会话。
+
+**实现**：`native/room.py` 的 `fan_out()` 抽出单成员 `_fan_out_one()`，真实推送目标数 > 1 时用 `ThreadPoolExecutor(max_workers=min(len(targets), 8))` 并发执行并保持 `deliveries` 与 `targets` 顺序一致、单成员异常只落在自己的条目；`send_event(..., async_fanout=True)` 同步完成落盘、权限（`canSend`/`canMentionAll`）、`hop` 与幂等校验后，把扇出交给守护线程并在完成后写入 `receipts.jsonl`，立即返回 `status="queued"` 与 `detail.pendingFanout=True`（`no_push=True` 仍同步写 `stored_pull_only`）；新增 `read_receipt_log()` 返回回执最新映射与按追加顺序的原始记录列表。`native/room_ui.py` 的 `/send` 对实时推送走 `async_fanout=True` 并在响应中给出 `pendingFanout`；`GET /api/rooms/<room>` 新增 `receiptsRev`（已追加回执条数游标）与 `receiptsUpdated`（之后追加的回执增量）。`native/room_ui_page.html` 发送后先渲染“投递中…”回执占位，`pollTick`/`refreshCurrentRoom` 携带 `receiptsRev` 并只局部刷新 `.msg-receipts .fold-body`、不改 `<details>` 展开状态；`receiptHint()` 在 `detail.visibleInDesktop===false` 时优先展示 `detail.note`。`native/native-harnesses.py` 的 `_run_cli()` 对 ZCode / WorkBuddy / DSH / OpenCode 四个冷唤醒通道的成功回执补充 `visibleInDesktop=false`、`reason="<platform>_cold_resume_reopen_to_view"` 与中文 `note`。
+
+**验证**：`python -m unittest discover -s tests` 432 项通过；新增 FanOutParallelTests（Barrier 证明并发、异常隔离、单目标内联、`--to` 只推选中成员、异步落盘与回执、校验同步失败、worker 崩溃仍写失败回执）、ComposerSendTests 异步响应与 `receiptsRev` 增量用例、Node 探针（`applyReceiptUpdates` 保持展开、`pollTick` 携带游标、冷唤醒 `note` 提示）与冷唤醒回执可见性用例；抽取页面脚本 `node --check`、`python -m py_compile hcb.py native/room.py native/room_ui.py native/native-harnesses.py`、`git diff --check` 通过。测试全部使用隔离临时目录、mock 与 Node 探针，未启动真实模型回合。
+
+**范围**：工作分支 `perf/room-parallel-fanout-and-async-send` 按 `test(room)` → `perf(room)` → `fix(harnesses)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.0`，未推送、未打标签。
+
 ## 第二十四轮：发言框多选收件人与离线唤醒开关（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户在 `quad-demo` 实测监控台发言后反馈：单选 `收件人` 下拉加手填 `角色` 难以直接选择房间内成员与角色；`仅落盘不推送（安全）` 文案不够直白；取消勾选后 Antigravity 与 Claude 立即回复，但 WorkBuddy 与未打开 Codex 未回复，因为 `/api/rooms/<room>/send` 写死了 `resume=False`。

@@ -220,13 +220,18 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   “人类指挥官”。`实时推送给在线成员` 默认勾选（取消则 `noPush=true`，仅记录到群聊不通知任何 AI）；
   `唤醒离线成员 (WorkBuddy/冷Codex)` 默认不勾选且仅在实时推送时可用，勾选后发送 `resume=true`，
   但后端仅在 `noPush=false` 时接受，并仍按成员 `allowResume` 权限决定是否真正冷唤醒。发送成功增量
-  追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。
+  追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。`fan_out` 对多个真实推送目标并发执行（最多 8 路，
+  慢速冷唤醒不阻塞在线成员）；`room ui` 的 `POST /api/rooms/<room>/send` 实时推送立即返回 `status=queued`
+  （`pendingFanout=true`），后台守护线程完成后写入回执，前端按 `receiptsRev` 游标只局部刷新
+  `.msg-receipts .fold-body`，不关闭已展开折叠框。ZCode / WorkBuddy / DSH / OpenCode 的冷 `--resume`
+  成功回执带 `visibleInDesktop=false`、`reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`，
+  `receiptHint` 优先显示该 `note`。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 
 1. **Antigravity agentapi 只能向同一项目的会话发消息**。跨项目报
    `PermissionDenied: source project_id ... does not match target`（`detail.reason="cross_project_denied"`）。发给别的项目会话前先确认对方会话 cwd 与发送方同项目；hub 选择会校验 PID 存活与端口监听，全部失效时报 `language_server_unreachable`。
-2. **Codex 桌面实时收件门（0.180+）**：正开在 Codex Desktop 的线程持有 `thread-writer-locks/<tid>.lock` 活跃锁，`hcb list` 标记 `status=openInDesktop`。此时普通 `send` 与 `--resume` 都自动走官方 `codex queue`（`channel=codex-queue`），消息秒级送入桌面窗口并触发回复；`detail.delivery=accepted_by_desktop` 判 `sent`，仍在 `queued_items` 中排队判 `queued`，CLI 失败返回 `codex_queue_failed`。后台未打开的冷线程绝不塞离线队列：daemon 不可达时返回 `detail.reason="daemon_unreachable"`（先启动 `codex app-server --listen ws://127.0.0.1:4599`，或显式 `--resume` 冷唤醒；房间无 `--resume` 扇出记为 `stored_for_pull`）。冷 `codex-exec-resume` 回执带 `detail.visibleInDesktop=false` 和 `detail.reason="codex_not_loaded_reopen_to_view"`；本地 rollout/CLI 结果不证明桌面端已显示，需重新打开线程检查。`hcb room ui` 会将其显示为折叠回执提示，实时 `codex-queue` 回执不带该字段。
+2. **Codex 桌面实时收件门（0.180+）**：正开在 Codex Desktop 的线程持有 `thread-writer-locks/<tid>.lock` 活跃锁，`hcb list` 标记 `status=openInDesktop`。此时普通 `send` 与 `--resume` 都自动走官方 `codex queue`（`channel=codex-queue`），消息秒级送入桌面窗口并触发回复；`detail.delivery=accepted_by_desktop` 判 `sent`，仍在 `queued_items` 中排队判 `queued`，CLI 失败返回 `codex_queue_failed`。后台未打开的冷线程绝不塞离线队列：daemon 不可达时返回 `detail.reason="daemon_unreachable"`（先启动 `codex app-server --listen ws://127.0.0.1:4599`，或显式 `--resume` 冷唤醒；房间无 `--resume` 扇出记为 `stored_for_pull`）。冷 `codex-exec-resume` 回执带 `detail.visibleInDesktop=false` 和 `detail.reason="codex_not_loaded_reopen_to_view"`；本地 rollout/CLI 结果不证明桌面端已显示，需重新打开线程检查。`hcb room ui` 会将其显示为折叠回执提示，实时 `codex-queue` 回执不带该字段。ZCode / WorkBuddy / DSH / OpenCode 的冷 `--resume` 成功回执同样带 `visibleInDesktop=false`、`reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`（写盘会话不会自动热刷新桌面窗口，需重新点开）。
 3. **Antigravity 非项目（文件夹类）会话**走公开 API 端点，网络代理断开或地区受限时整批 turn 失败（400 User location is not supported）。项目会话走专用端点相对稳定。
 4. **Antigravity 桌面会话不加载 ACC MCP**：它收消息不需要 MCP（ACC hook 自动注入下一轮）；
    让它回信用上文第 3 节的标准话术即可。
