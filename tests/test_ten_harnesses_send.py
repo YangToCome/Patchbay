@@ -146,10 +146,24 @@ class RequiresResumeTests(_TempCase):
 
 
 class ColdWakeCommandTests(_TempCase):
-    def test_workbuddy_resume_runs_the_lite_runner_with_stdin(self):
+    def test_workbuddy_resume_passes_prompt_as_positional_argument(self):
+        # 2026-12-31 真机：CLI 读 stdin 首字节只有 500ms 超时，冷启动稍慢就读不到
+        # 正文 -> hasPrompt=false、只回放旧历史并 exit 0。正文改走 -- 后的位置参数。
         script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
         support.write(script, "// runner\n")
-        calls, runner = self.fake_run(stdout=b'{"ok": true}')
+        session = os.path.join(self.root, "workbuddy", "projects",
+                               "p", "wb-1.jsonl")
+        support.write(session, '{"id": "old"}\n')
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append({"cmd": list(cmd), "kwargs": kwargs})
+            with open(session, "a", encoding="utf-8") as fh:
+                fh.write('{"id": "new", "type": "message", "role": "user"}\n')
+            return mock.Mock(
+                returncode=0, stderr=b"",
+                stdout=b'{"type": "result", "subtype": "success"}')
+
         self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
         self.patch(self.harnesses, "_node_exe", lambda: "node")
         with mock.patch.object(self.harnesses.subprocess, "run", runner):
@@ -159,10 +173,52 @@ class ColdWakeCommandTests(_TempCase):
         self.assertEqual(v["channel"], "workbuddy-resume")
         cmd = calls[0]["cmd"]
         self.assertEqual(cmd[:3], ["node", script, "-p"])
-        self.assertIn("--resume", cmd)
-        self.assertIn("wb-1", cmd)
-        self.assertIn("--output-format", cmd)
-        self.assertEqual(calls[0]["kwargs"]["input"], b"hello")
+        self.assertEqual(cmd[cmd.index("--resume") + 1], "wb-1")
+        self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
+        self.assertEqual(cmd[-2:], ["--", "hello"])
+        self.assertNotIn("input", calls[0]["kwargs"])
+
+    def test_workbuddy_exit_zero_without_session_growth_is_failed(self):
+        # 2026-12-31 真机复现：stdin 读取超时 -> hasPrompt=false -> CLI 把旧会话
+        # 历史当 JSON 数组打印出来并 exit 0；会话 .jsonl 没增长就绝不能报 sent
+        script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
+        support.write(script, "// runner\n")
+        session = os.path.join(self.root, "workbuddy", "projects",
+                               "p", "wb-1.jsonl")
+        history = '[{"id": "01a1e25c-old", "type": "message", "role": "user"}]\n'
+        support.write(session, history)
+        calls, runner = self.fake_run(returncode=0, stdout=history.encode("utf-8"))
+        self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness("workbuddy", "wb-1",
+                                                  "你好", resume=True)
+        self.assertEqual(v["status"], "failed")
+        detail = v["detail"]
+        self.assertEqual(detail["reason"],
+                         "workbuddy_resume_no_session_growth")
+        self.assertEqual(detail["exitCode"], 0)
+        self.assertIn("01a1e25c-old", detail["evidence"])
+        self.assertNotIn("visibleInDesktop", detail)
+
+    def test_workbuddy_new_session_file_counts_as_delivery(self):
+        script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
+        support.write(script, "// runner\n")
+        session = os.path.join(self.root, "workbuddy", "projects",
+                               "p", "wb-1.jsonl")
+
+        def runner(cmd, **kwargs):
+            support.write(session, '{"id": "new", "role": "user"}\n')
+            return mock.Mock(
+                returncode=0, stderr=b"",
+                stdout=b'{"type": "result", "subtype": "success"}')
+
+        self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness("workbuddy", "wb-1",
+                                                  "hello", resume=True)
+        self.assertEqual(v["status"], "sent")
 
     def test_workbuddy_nonzero_exit_is_failed(self):
         script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
@@ -381,14 +437,21 @@ class ColdWakeRealityTests(_TempCase):
         empty = os.path.join(self.root, "wb-empty")
         data = os.path.join(self.root, "wb-data")
         os.makedirs(empty, exist_ok=True)
-        support.write(os.path.join(data, "projects", "p", "wb-1.jsonl"),
-                      "{}\n")
+        session = os.path.join(data, "projects", "p", "wb-1.jsonl")
+        support.write(session, "{}\n")
         self.patch(self.harnesses, "WORKBUDDY_DIRS", (empty, data))
         self.patch(self.harnesses, "find_session",
                    lambda platform, sid: {"cwd": "C:/w"})
         script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
         support.write(script, "// runner\n")
-        calls, runner = self.fake_run(stdout=b'{"ok": true}')
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append({"cmd": list(cmd), "kwargs": kwargs})
+            with open(session, "a", encoding="utf-8") as fh:
+                fh.write('{"id": "new"}\n')
+            return mock.Mock(returncode=0, stderr=b"", stdout=b'{"ok": true}')
+
         self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
         self.patch(self.harnesses, "_node_exe", lambda: "node")
         with mock.patch.object(self.harnesses.subprocess, "run", runner):
@@ -851,7 +914,15 @@ class HcbSendRoutingTests(_TempCase):
         self._workbuddy_store()
         script = os.path.join(self.root, "workbuddy", "codebuddy-lite-wb.mjs")
         support.write(script, "// runner\n")
-        calls, runner = self.fake_run(stdout=b"{}")
+        session = os.path.join(self.root, "workbuddy", "projects",
+                               "p", "wb-1.jsonl")
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append({"cmd": list(cmd), "kwargs": kwargs})
+            support.write(session, '{"id": "new"}\n')
+            return mock.Mock(returncode=0, stderr=b"", stdout=b"{}")
+
         self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
         self.patch(self.harnesses, "_node_exe", lambda: "node")
         parser = self.hcb.build_parser()
