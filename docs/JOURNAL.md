@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十三轮：成员条去滚动条与极简成员胶囊（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户截图反馈房间头部 `#memberStrip` 下方出现 Windows 白色横向滚动条，胶囊内嵌套高饱和大色块角色徽章与平台徽章，视觉拥挤吵闹。工作分支 `fix/room-ui-clean-member-strip`。
+
+**实现**：`native/room_ui_page.html` 将 `.member-strip` 改为 `display:flex;flex-wrap:wrap;gap:5px;overflow:visible;min-width:0;max-width:100%;flex:1 1 100%`，移除 `overflow-x:auto` 与 `scrollbar-width:thin`，从根上消除横向滚动条；`.member-strip .chip` 改为 22px 单层按钮胶囊（`border-radius:999px`、hover/focus 反馈），内部只保留 `<i class="chip-dot online|busy|offline">`（7px 状态圆点：在线绿 `--ok` / 忙碌橙 `--warn` / 离线灰 `--dim`）、平台色短名 `.chip-plat.plat-*`（`CHIP_PLAT` 映射 Antigravity / Claude / Codex / WorkBuddy / ZCode 等）与浅灰角色文字 `.chip-role`（`· 主控` / `· 协作` 或自定义角色），不再嵌套 `.role-badge` 与 `.badge`。`updateMemberStrip()` 将完整会话标题与完整 ID 写入 `title` tooltip 与 `aria-label`，胶囊带 `data-member`；新增 `focusMemberCard(key)` 与 `memberStrip` 点击委托，点击后展开右侧面板、平滑滚动到对应 `.member-card` 并添加 `.member-card-focus` 高亮。
+
+**验证**：`python -m unittest discover -s tests -p "test_room_ui.py"` 72 项通过（新增 CSS 契约与 Node DOM 探针 2 项）；抽取内联脚本 `node --check` 通过；`git diff --check` 通过。
+
+**范围**：工作分支 `fix/room-ui-clean-member-strip` 按 `test(room)` → `fix(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.4.0`，未推送、未打标签。
+
 ## 第三十二轮：聊天流紧凑重构、品牌图标安装包与桌面端路径自动定位（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户反馈 `hcb room ui` 消息卡片信息层级分散（头像与头部占两行、`▶ 执行详情` 与 `▶ 投递回执` 各占一行、成员条换行），默认 Tauri 图标与 NSIS 安装包缺少品牌视觉，且安装版桌面客户端离开仓库后只能靠 `PATCHBAY_ROOT` 手工定位 `hcb.py`。完整方案见 `Doc/Patchbay_聊天流紧凑布局与安装包视觉统一方案.md`，工作分支 `feat/compact-chat-ui-and-branded-installer`。

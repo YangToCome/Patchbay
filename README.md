@@ -134,7 +134,8 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Compact chat stream**: room messages render as a 32px avatar on the left and a single-line
   combined header (role badge, full tool name, lightweight `#seq · HH:MM:SS`) on the right;
   `▶ 执行详情` and `▶ 投递回执` are compact side-by-side pills that expand to full width, the member
-  strip is a single horizontally scrollable line, and `user:ui` messages use a soft blue background.
+  strip wraps with no scrollbar and shows one-layer pills (7px status dot, platform-colored name,
+  muted role), and `user:ui` messages use a soft blue background.
 - **Optional Tauri v2 (Rust) desktop shell**: `desktop/` wraps the same local console in a native
   Tauri v2 window without touching the zero-dependency Python core. On launch it resolves the repo
   (`PATCHBAY_ROOT`, then `repoRoot` in `~/.hcb/desktop.json` recorded by `hcb room ui`, then walking
@@ -691,7 +692,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 463 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 465 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v

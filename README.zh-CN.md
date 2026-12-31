@@ -114,8 +114,9 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   与一键复制、行内代码、加粗、`###` 标题、有序/无序列表）。左侧房间列表显示后台轮询计算的未读红点数字
   （已读 `lastSeq` 存内存与 `localStorage`，进入房间即清零），成员卡 `.m-cwd` 统一经 `cleanCwd()` 清洗。
 - **紧凑聊天流**：房间消息改为左侧 32px 头像 + 右侧单行合并头部（角色徽章、完整工具名、轻量
-  `#seq · HH:MM:SS`）；`▶ 执行详情` 与 `▶ 投递回执` 为并排紧凑胶囊，展开时占满整行；成员条收成
-  单行横向滚动；`user:ui` 消息使用柔和蓝色底。
+  `#seq · HH:MM:SS`）；`▶ 执行详情` 与 `▶ 投递回执` 为并排紧凑胶囊，展开时占满整行；成员条自动
+  换行、无滚动条，胶囊为单层小胶囊（7px 状态圆点 + 平台色短名 + 浅灰角色）；`user:ui` 消息使用柔和
+  蓝色底。
 - **可选 Tauri v2 (Rust) 原生桌面壳**：`desktop/` 用 Tauri v2 原生窗口包装同一个本机控制台，不触碰
   零依赖的 Python 核心。启动时按 `PATCHBAY_ROOT`、`~/.hcb/desktop.json` 的 `repoRoot`（由 `hcb room ui`
   启动时记录）、向上探测 `hcb.py` 的优先级定位仓库，随机分配回环空闲端口，
@@ -616,7 +617,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：463 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：465 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v

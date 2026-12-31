@@ -39,8 +39,9 @@ Windows installer published as a GitHub Release asset.
 - Compact chat stream in `hcb room ui`: each message renders a 32px avatar on the left with a
   single-line combined header on the right (role badge, full tool name, lightweight
   `#seq · HH:MM:SS`); the redundant `.msg-tools` / `复制正文` row is gone; `▶ 执行详情` and
-  `▶ 投递回执` are compact side-by-side pills that expand to full width, the member strip is a
-  single horizontally scrollable line, and `user:ui` messages use a soft blue background. The
+  `▶ 投递回执` are compact side-by-side pills that expand to full width, the member strip wraps
+  without a scrollbar (7px status dot + platform-colored name + muted role per pill), and `user:ui`
+  messages use a soft blue background. The
   `.msg-trace`, `.msg-receipts`, `.role-badge` and `.msg-avatar` DOM contracts are preserved.
 
 ### Changed
