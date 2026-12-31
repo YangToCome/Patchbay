@@ -228,7 +228,15 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   （`pendingFanout=true`），后台守护线程完成后写入回执，前端按 `receiptsRev` 游标只局部刷新
   `.msg-receipts .fold-body`，不关闭已展开折叠框。ZCode / WorkBuddy / DSH / OpenCode 的冷 `--resume`
   成功回执带 `visibleInDesktop=false`、`reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`，
-  `receiptHint` 优先显示该 `note`。
+  `receiptHint` 优先显示该 `note`。交互升级：顶栏 `⌘K 命令` 或全局 `Ctrl+K`/`Cmd+K` 打开毛玻璃命令面板
+  （模糊搜索切换房间 + 新建房间/拉人入群/管理当前房间/导出当前房间 Markdown/清空所有筛选/刷新房间与成员目录，
+  `↑↓`+`Enter` 执行，`Esc`/遮罩关闭）；消息悬停操作条 `.msg-hover-bar` 提供 `↩ 引用回复`（输入框上方显示
+  `正在回复 #seq（发件人）` 可取消提示条，发送时透传 `replyTo`，后端 `send_event(reply_to=...)`，非法或未知父事件
+  返回 `invalid_reply_to`）、`📋 复制` 与 `🔍 只看 TA`（按发件人筛选并可清除）；输入框 `@` 触发 `#mentionPopup`
+  提及补全（头像/角色徽章/完整工具名，`↑↓` 与 `Enter`/`Tab` 选择，插入 `@<工具名> ` 并自动勾选对应收件人）；
+  消息正文由零 CDN、先转义后渲染的 `renderMarkdown` 输出（fenced 代码块带语言标签与复制按钮、行内代码、加粗、
+  `###` 标题、有序/无序列表）；左侧房间列表由 3 秒轮询计算未读红点数字（已读 `lastSeq` 存内存与 `localStorage`，
+  进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 

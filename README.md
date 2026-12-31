@@ -121,13 +121,23 @@ sandbox policy. It does not verify that a peer read or answered a message.
   `POST /api/rooms/<room>/send` returns at once (`status: "queued"`, `pendingFanout: true`) while a
   background daemon thread runs the parallel fan-out and writes the final receipt, which the UI
   pulls incrementally through the `receiptsRev` cursor.
+- **Linear / Slack style room interactions**: `Ctrl+K` / `Cmd+K` (or the topbar `⌘K 命令`
+  button) opens a frosted-glass command palette with fuzzy room switching and quick actions
+  (`新建房间`, `拉人入群`, `管理当前房间`, `导出当前房间 Markdown`, `清空所有筛选`,
+  `刷新房间与成员目录`). Messages expose a hover bar for reply (`↩ 引用回复`, forwarded as
+  `replyTo` to `POST /api/rooms/<room>/send`), copy and one-click `只看 TA` sender filtering;
+  the composer offers `@` mention autocomplete that auto-checks the recipient, and bodies render
+  through a zero-CDN, escape-first Markdown renderer (fenced code blocks with language label and
+  copy button, inline code, bold, `###` headings, lists). Left-rail rooms show red unread count
+  badges from background polling (read `lastSeq` kept in memory and `localStorage`), and member
+  cards clean `.m-cwd` through `cleanCwd()`.
 - **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
   `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
   the receiver can answer directly (plain terminals are left untouched).
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 8,917 lines of standard-library Python across `hcb.py` and
+  packages. The working tree contains 8,932 lines of standard-library Python across `hcb.py` and
   `native/*.py` (counted 2026-12-31 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -594,7 +604,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 439 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 448 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v
