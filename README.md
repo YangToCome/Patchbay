@@ -131,6 +131,16 @@ sandbox policy. It does not verify that a peer read or answered a message.
   copy button, inline code, bold, `###` headings, lists). Left-rail rooms show red unread count
   badges from background polling (read `lastSeq` kept in memory and `localStorage`), and member
   cards clean `.m-cwd` through `cleanCwd()`.
+- **Optional Tauri v2 (Rust) desktop shell**: `desktop/` wraps the same local console in a native
+  Tauri v2 window without touching the zero-dependency Python core. On launch it resolves the repo
+  (`PATCHBAY_ROOT` or walking up to `hcb.py`), allocates a free loopback port, starts
+  `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open` hidden (`CREATE_NO_WINDOW` on
+  Windows; `PATCHBAY_PYTHON` overrides the interpreter), waits for `/api/rooms`, then navigates the
+  webview to `http://127.0.0.1:<port>/`. A native tray icon offers `显示主窗口`, `重新加载` and
+  `退出 Patchbay`; left-clicking restores the window, closing `X` hides it to the tray, and quitting
+  kills and reaps the Python child on `RunEvent::Exit` so no orphan process remains. The window
+  opens centered at 1360×860 (minimum 960×640) titled `Patchbay — 多智能体协作控制台`. Build with
+  Rust 1.92+ and MSVC Build Tools (`cargo test` / `cargo build --release` in `desktop/src-tauri`).
 - **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
   `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
   the receiver can answer directly (plain terminals are left untouched).
@@ -443,6 +453,33 @@ hcb room ui live-chat              # standalone desktop window
 hcb room ui live-chat --no-open    # serve only and print a JSON line
 ```
 
+### Optional Tauri v2 desktop shell (`desktop/`)
+
+The repository ships an optional native shell under `desktop/` built with **Tauri v2** (Rust). It
+does not replace the Python CLI or the `hcb room ui` launcher; it reuses the exact same local web
+console inside a WebView2 window and adds a system tray. The Python test suite and runtime stay
+dependency-free — Rust is only needed to build or run this shell.
+
+```bash
+# Prerequisites: Rust 1.92+ (cargo) and MSVC Build Tools (Windows)
+cd desktop/src-tauri
+cargo test                         # pure-Rust unit tests: repo root, port, args, HTTP probe, kill+wait
+cargo build --release              # produces target/release/patchbay-desktop.exe
+target/release/patchbay-desktop    # or: cargo run
+```
+
+At startup the shell finds `hcb.py` via `PATCHBAY_ROOT` or by walking up from the executable /
+current directory, binds `127.0.0.1:0` to pick a free port, and spawns
+`python hcb.py room ui --host 127.0.0.1 --port <port> --no-open` with no console window on Windows
+(`CREATE_NO_WINDOW`). Once `GET /api/rooms` answers `200`, the main window (1360×860, minimum
+960×640, centered, title `Patchbay — 多智能体协作控制台`) navigates to `http://127.0.0.1:<port>/`
+and shows the full room console. A tray icon exposes `显示主窗口`, `重新加载`, `退出 Patchbay` and a
+left click restores/focuses the window; clicking the window close button hides it to the tray while
+the background bus keeps running. Choosing `退出 Patchbay` (or any `RunEvent::Exit`) kills and
+`wait()`s the Python child so no orphan process is left behind. Override the interpreter with
+`PATCHBAY_PYTHON`; when moving the executable away from the repo, point `PATCHBAY_ROOT` at the
+directory containing `hcb.py`. Cargo build output (`desktop/src-tauri/target/`) is git-ignored.
+
 ## How it works
 
 ```
@@ -552,6 +589,16 @@ required for normal use.
 ├── README.md
 ├── README.zh-CN.md
 ├── hcb.py
+├── desktop/                      # optional Tauri v2 (Rust) desktop shell
+│   ├── dist/index.html           # self-contained startup splash
+│   ├── package.json
+│   └── src-tauri/
+│       ├── Cargo.toml
+│       ├── tauri.conf.json
+│       ├── build.rs
+│       ├── capabilities/default.json
+│       ├── icons/icon.png,icon.ico
+│       └── src/main.rs,lib.rs
 ├── docs/
 │   └── JOURNAL.md
 ├── native/
@@ -578,6 +625,7 @@ required for normal use.
 │   ├── test_claude_verdict.py
 │   ├── test_cli.py
 │   ├── test_codex_queue.py
+│   ├── test_desktop.py
 │   ├── test_docs_contract.py
 │   ├── test_envelope_self_stdin.py
 │   ├── test_identity.py
@@ -604,7 +652,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 448 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 457 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v

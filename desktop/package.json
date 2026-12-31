@@ -1,0 +1,11 @@
+{
+  "name": "patchbay-desktop",
+  "private": true,
+  "version": "0.3.5",
+  "description": "Patchbay native desktop shell built with Tauri v2 (Rust) around the local Python room UI",
+  "scripts": {
+    "dev": "cargo run --manifest-path src-tauri/Cargo.toml",
+    "build": "cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
+  }
+}

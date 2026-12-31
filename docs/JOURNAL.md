@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十轮：Tauri v2（Rust）原生桌面客户端壳（2026-12-31，未发布，留在 main）
+
+**现场记录**：双轨重构第二阶段要求在 `desktop/` 搭建 Tauri v2 + Rust 原生桌面客户端外壳，100% 复用刚升级完的监控台页面，同时绝不能破坏纯 Python CLI 的零依赖测试。本机 Rust 工具链 `rustc 1.101.0` / `cargo 1.101.0` 位于 `%USERPROFILE%\.cargo\bin`，MSVC Build Tools 位于 `D:\AIWorkspace\Tools\vs-buildtools`。
+
+**实现**：`desktop/` 新建独立 Tauri v2 工程：`src-tauri/Cargo.toml`（tauri 2.13 / tauri-build 2.8，特性 `tray-icon` + `image-png`）、`tauri.conf.json`（窗口 label `main`、标题 `Patchbay — 多智能体协作控制台`、1360×860、最小 960×640、居中、`frontendDist: ../dist`）、`build.rs`、`capabilities/default.json`、`src/main.rs`（release 下 `windows_subsystem = "windows"`）、`src/lib.rs`、`src-tauri/icons/icon.png` 与 `icon.ico`（32×32，PNG-in-ICO 最小图标）、零外链启动页 `dist/index.html`、极简 `package.json`（无 npm 依赖）。`lib.rs` 核心：1）`resolve_repo_root` 优先 `PATCHBAY_ROOT` 并校验 `hcb.py` + `native/room_ui.py`，否则从可执行文件目录与 cwd 向上最多 8 层探测 `find_repo_root`/`find_hcb_script`；2）`free_loopback_port` 绑定 `127.0.0.1:0` 取随机空闲端口，`build_server_command` 以 `python <repo>/hcb.py room ui --host 127.0.0.1 --port <port> --no-open` 拉起子进程（`PATCHBAY_PYTHON` 可覆盖解释器，Windows `CREATE_NO_WINDOW = 0x0800_0000` 隐藏黑框，stdin/stdout/stderr 均为 null，cwd=仓库根）；3）`spawn_ready_navigator` 在后台线程用纯 `std::net` 的 `probe_http_ok`/`wait_for_http_ready` 轮询 `GET /api/rooms` 返回 200（超时 25 秒）后经 `run_on_main_thread` 调用 `window.navigate("http://127.0.0.1:<port>/")`，失败时回退 `window.location.href`，超时则在启动页显示错误提示；4）托盘 `TrayIconBuilder` 菜单 `显示主窗口`/`重新加载`/`退出 Patchbay`，左键 `TrayIconEvent::Click(Left, Up)` 恢复并聚焦窗口，`show_menu_on_left_click(false)`，`on_window_event` 捕获 `CloseRequested` 后 `prevent_close()` + `hide()` 隐藏到托盘，托盘退出与 `RunEvent::Exit` 均调用 `stop_server`（`Mutex<Option<Child>>` take 后 `child.kill()` + `child.wait()`，幂等）。`.gitignore` 排除 `desktop/src-tauri/target/`、`desktop/src-tauri/gen/`、`desktop/node_modules/`。`tests/test_desktop.py` 新增 9 项标准库静态契约测试，`cargo test` 含 8 项纯 Rust 单测（仓库根探测、env 覆盖、`hcb.py` 定位、端口可绑定、参数构造、200/404 HTTP 探测、超时、子进程 kill+wait 回收）。
+
+**验证**：`cargo test`（`desktop/src-tauri`，经 `vcvars64.bat` 提供 MSVC 环境）8 项通过；`cargo build --release` 产出 `desktop/src-tauri/target/release/patchbay-desktop.exe`；`python -m unittest discover -s tests -p test_desktop.py` 9 项通过；`python -m unittest discover -s tests` 457 项通过；`git diff --check` 通过。
+
+**范围**：工作分支 `feat/tauri-rust-desktop-app` 按 `test(desktop)` → `feat(desktop)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.5`，未推送、未打标签。
+
 ## 第二十九轮：监控台 UI 交互全面升级（2026-12-31，未发布，留在 main）
 
 **现场记录**：双轨重构第一阶段（UI 交互升级）要求在 `native/room_ui_page.html` 落地 Linear/Slack 风格交互：全局 `Ctrl+K` 命令面板、消息悬停操作条与引用回复、输入框 `@` 提及补全、零 CDN 的轻量 Markdown 渲染、左侧房间未读红点，以及右侧成员卡工作目录统一经 `cleanCwd` 清洗；后端 `POST /api/rooms/<room>/send` 需透传可选 `replyTo`。

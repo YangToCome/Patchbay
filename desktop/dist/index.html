@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Patchbay — 多智能体协作控制台</title>
+<style>
+:root{--bg:#121214;--panel:#1f1f23;--line:rgba(255,255,255,0.09);--text:#f5f5f7;--muted:#a1a1aa;--acc:#0a84ff}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(1200px 600px at 50% -10%,rgba(10,132,255,0.18),transparent 60%),var(--bg);color:var(--text);font:14px/1.6 "-apple-system","BlinkMacSystemFont","SF Pro Text","Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;-webkit-font-smoothing:antialiased}
+.shell{text-align:center;padding:32px;max-width:520px}
+.logo{width:72px;height:72px;margin:0 auto 18px;border-radius:20px;background:var(--acc);display:flex;align-items:center;justify-content:center;font-size:36px;font-weight:800;color:#fff;box-shadow:0 18px 48px rgba(10,132,255,0.35)}
+h1{margin:0;font-size:24px;letter-spacing:.3px}
+.sub{margin:4px 0 22px;color:var(--muted);font-size:13px}
+.bar{width:220px;height:4px;margin:0 auto 14px;border-radius:999px;background:var(--panel);overflow:hidden;border:1px solid var(--line)}
+.bar i{display:block;width:40%;height:100%;border-radius:999px;background:var(--acc);animation:slide 1.2s ease-in-out infinite}
+.status{margin:0;color:var(--muted);font-size:12px}
+.status.err{color:#ff453a}
+@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="logo">P</div>
+  <h1>Patchbay</h1>
+  <p class="sub">多智能体协作控制台</p>
+  <div class="bar"><i></i></div>
+  <p id="status" class="status">正在启动本机群聊总线…</p>
+</div>
+</body>
+</html>

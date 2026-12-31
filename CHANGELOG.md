@@ -41,6 +41,28 @@ unread badges and cleaned member working directories.
 - Message bodies render through `renderMarkdown()` instead of the previous inline code
   replacement.
 
+### Desktop shell (Tauri v2, optional)
+
+- New optional `desktop/` Tauri v2 + Rust desktop shell (`patchbay-desktop.exe`) that wraps the
+  local room console in a native WebView2 window without changing the zero-dependency Python core.
+  On launch it resolves the repository via `PATCHBAY_ROOT` or by walking up to `hcb.py`, allocates
+  a free loopback port, spawns `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`
+  hidden (`CREATE_NO_WINDOW` on Windows; `PATCHBAY_PYTHON` overrides the interpreter), polls
+  `/api/rooms`, and navigates the main window to `http://127.0.0.1:<port>/`.
+- Native system tray (`TrayIconBuilder`) with `显示主窗口`, `重新加载` and `退出 Patchbay`; left
+  click restores and focuses the window; closing the window with `X` hides it to the tray while the
+  background bus keeps running; tray quit and `RunEvent::Exit` call `kill()` + `wait()` on the
+  Python child so no orphan process is left behind. The window opens centered at 1360×860 (minimum
+  960×640) with the title `Patchbay — 多智能体协作控制台`.
+- `desktop/src-tauri` ships `Cargo.toml` (tauri 2 + tray-icon + image-png), `tauri.conf.json`,
+  `build.rs`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs` with pure-Rust unit tests
+  (`cargo test`: repo-root detection, port allocation, server args, loopback HTTP probe,
+  kill+wait), minimal built-in PNG/ICO icons, a self-contained startup splash
+  `desktop/dist/index.html` and a minimal `desktop/package.json`.
+- `tests/test_desktop.py` adds 9 stdlib-only contract tests for the scaffold, config identity,
+  Rust safety contracts, icons and `.gitignore`; `.gitignore` now excludes
+  `desktop/src-tauri/target/`, `desktop/src-tauri/gen/` and `desktop/node_modules/`.
+
 ## v0.3.5 — 2026-12-31
 
 The room governance and console polish release: in-window room creation, management and deletion,
