@@ -7,6 +7,6 @@ description: 跨 Harness 通信入口。当需要发现其他 AI 会话（Antigr
 
 Claude：先看 `hcb list` 的 `inbound=`。Claude Desktop、IDE、非交互宿主没有跨会话审批框，`hold(no-dialog)` 会在写管道前返回 `failed(claude_desktop_inbound_held_unsupported)`。`bypassPermissions` 默认暂挂时，建议目标用户切到 `Auto`；若信任所有来源，可由用户在 `~/.claude/settings.json` 设 `{"crossSessionInbound":"accept"}`。项目配置只能收紧，显式 `hold` 须先解除。仅交互终端的默认挂起可能返回 `unknown(held_for_approval)`（默认 5 分钟过期）；终端显式挂起为 `unknown(held_by_policy)`，不按该期限过期，等待策略允许，不要重发。
 
-没有入站门的目标会诚实失败：WorkBuddy/DSH/ZCode/OpenCode 返回 `*_requires_resume`（加 `--resume` 冷唤醒），PI-Desktop/MiniMax 返回 `pi_pull_only`/`minimax_pull_only`（改用 `hcb room` 协同），StepCode 需要显式的 `HCB_STEPCODE_COOKIE`。
+没有入站门的目标会诚实失败：WorkBuddy/DSH/ZCode/OpenCode 返回 `*_requires_resume`（加 `--resume` 冷唤醒），PI-Desktop/MiniMax 返回 `pi_pull_only`/`minimax_pull_only`（改用 `hcb room` 协同），StepCode 需要显式的 `HCB_STEPCODE_COOKIE`。WorkBuddy `--resume` 退出码 0 但会话 `.jsonl` 无增长时返回 `failed(workbuddy_resume_no_session_growth)`，不算送达。
 
 Codex 桌面实时通道：正开在 Codex Desktop（0.180+）的线程自动经官方 `codex queue` 投递（`channel=codex-queue`，消费成功判 `sent`、当前回合忙判 `queued`），无需 `--resume` 或 4599 daemon；`hcb list` 里这类线程显示 `status=openInDesktop`。后台未打开的冷线程仍返回 `daemon_unreachable`（房间扇出记为 `stored_for_pull`），显式 `--resume` 可冷唤醒。冷 `codex-exec-resume` 回执带 `visibleInDesktop=false` 和 `reason=codex_not_loaded_reopen_to_view`：rollout/CLI 成功不代表桌面端已显示，需重新打开线程检查；`room ui` 会把提示显示在折叠回执中，实时 `codex-queue` 不带该标记。ZCode / WorkBuddy / DSH / OpenCode 的冷 `--resume` 成功回执同样带 `visibleInDesktop=false`、`reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`（写盘会话不会自动热刷新，需重新点开查看）。

@@ -8,6 +8,18 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十六轮：WorkBuddy 冷唤醒假阳性修复与会话增长校验（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户在 `quad-demo` `seq=28`（13:37）实测发现 WorkBuddy 根本没有收到消息（窗口与对话里都没有），但 `receipts.jsonl` 的 `workbuddy-resume` 回执却是 `delivery: "sent", exitCode: 0`，`evidence` 是旧会话历史 JSON 数组；目标会话 `.jsonl` 最后写入仍停在 11:38:21。
+
+**根因**：`send_workbuddy` 把正文经 stdin 交给 `codebuddy-lite-wb.mjs`。CLI 日志显示 `stdin read timeout after 500ms (received data: false)` → `AgentController.run: received request (print=true, hasPrompt=false)` → `--resume` 无 prompt 时只做 history replay（把旧会话历史打印为 JSON 数组）并 exit 0、stderr 为空；`_run_cli` 只凭退出码 0 与空 stderr 判 `sent`，形成假阳性。
+
+**实现**：`send_workbuddy` 正文改为 `-p --resume <id> --output-format json -- <正文>` 的 `--` 位置参数（stdin 置 DEVNULL）；新增 `_workbuddy_session_files` / `_workbuddy_session_snapshot` / `_workbuddy_session_grew`，调用前后对比 `WORKBUDDY_DIRS/projects/**/<sid>.jsonl` 的 mtime_ns 与大小；exit 0 但会话无增长时返回 `failed`（`reason: workbuddy_resume_no_session_growth`）并去掉 `visibleInDesktop`。
+
+**验证**：`python -m unittest discover -s tests` 434 项通过；`python -m py_compile native/native-harnesses.py`、`git diff --check` 通过；未唤醒真实模型。
+
+**范围**：工作分支 `fix/workbuddy-resume-delivery-verification` 按 `test(harnesses)` → `fix(harnesses)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.0`，未推送、未打标签。
+
 ## 第二十五轮：并发扇出、监控台秒发响应与 ZCode 可见性提示（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户在 `quad-demo` 实测监控台发言后反馈三个痛点：1) `fan_out()` 串行逐个调用 `pusher`，一个成员的冷唤醒（20–40s）会阻塞排在后面的在线 Antigravity / Claude 成员；2) `POST /api/rooms/<room>/send` 同步等待全部扇出才返回 HTTP 200，前端点“发送”后卡顿几十秒；3) ZCode 等冷唤醒 CLI 写入本地 SQLite 后，已打开的桌面窗口不会自动热刷新，投递回执却只显示 `sent`，用户不知道需要重新点开会话。
@@ -266,7 +278,7 @@ ZCode 10 条、MiniMax 3 条、StepCode 1 条、PI 10 条会话被真实发现�
 
 | 平台 | 普通 `send` | `--resume` |
 |---|---|---|
-| WorkBuddy | `failed(workbuddy_requires_resume)` | `node codebuddy-lite-wb.mjs -p --resume <id> --output-format json`，正文走 stdin，带会话 cwd 与 `CODEBUDDY_CONFIG_DIR` |
+| WorkBuddy | `failed(workbuddy_requires_resume)` | `node codebuddy-lite-wb.mjs -p --resume <id> --output-format json -- <正文>`，正文走 `--` 之后的位置参数（CLI 读 stdin 首字节只有 500ms 超时，超时后只回放旧历史并 exit 0，见第二十六轮），带会话 cwd 与 `CODEBUDDY_CONFIG_DIR`；退出码 0 但会话 `.jsonl` 无增长 → `failed(workbuddy_resume_no_session_growth)` |
 | DSH | `failed(dsh_requires_resume)` | `dsh --profile headless --session-id <id> --json -`，正文走 stdin，不默认绕过审批；agent preset 报错附 `hcb room send` 提示 |
 | ZCode | `failed(zcode_requires_resume)` | `zcode.cjs --prompt <正文> --resume <id> --mode guarded --json --cwd <cwd>`，注入 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` / `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`；**只有 `--bypass-sandbox` 才传 `yolo`** |
 | OpenCode | `failed(opencode_requires_resume)` | `opencode-cli run --session <id> --format json`，**绝不加 `--auto`**（`run` 会触发一轮模型执行） |
