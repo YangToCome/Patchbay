@@ -4,7 +4,13 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased — 2026-12-31
+## v0.3.5 — 2026-12-31
+
+The room governance and console polish release: in-window room creation, management and deletion,
+local ten-tool session catalog pull-in/removal, member model and permission governance with real
+backend guards, the multi-select composer with explicit offline wake, parallel fan-out with
+instant monitor send, cold-resume desktop visibility hints, the WorkBuddy prompt-argument race and
+session-growth guard fix, and the Apple macOS/HIG console redesign with Agent-tool filter pills.
 
 ### Added
 
