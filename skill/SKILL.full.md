@@ -214,7 +214,10 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `admin`/`member`/`observer` 是权限预设，`permissions` 仍可细粒度覆盖。对应回环 API 为
   `GET /api/catalog`、`POST /api/rooms`、`/config`、`/delete`、`/members`、`/member-config`，旧
   `/member-role` 保持兼容。Codex 冷唤醒会透传成员配置的 `--codex-model`。`room ui` 仍以角色徽章加
-  工具全称展示每条消息，顶部可按角色筛选并与关键词搜索叠加；底部发言框以 `user:ui` 发送（显示
+  工具全称展示每条消息，顶部可按角色、按 Agent 工具（`#platFilterBar`）筛选并与关键词搜索三重叠加；
+  `+ 新建房间` / `+ 拉人入群` 弹窗目录带 `.catalog-plat-bar` 工具胶囊（`全部 (N)` + 各工具计数，与搜索
+  叠加）和双行会话项（平台标签、完整标题、绿/灰状态点胶囊、`cleanCwd` 清洗后的目录与短 ID），底部
+  显示 `已选 N 个会话`；监控台为 Apple macOS/HIG 视觉（毛玻璃顶栏/弹窗、系统灰层次 + 系统蓝主按钮）。底部发言框以 `user:ui` 发送（显示
   “👤 人类指挥官 / Web 监控台”），收件人区域 `#composerTargets` 是已加入成员的复选框芯片组
   （默认勾选 `全体成员（广播）`，成员项显示角色徽章与工具全称，可多选定向），`我的署名` 默认为
   “人类指挥官”。`实时推送给在线成员` 默认勾选（取消则 `noPush=true`，仅记录到群聊不通知任何 AI）；

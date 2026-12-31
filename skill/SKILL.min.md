@@ -29,7 +29,7 @@ hcb room send demo "消息" --to "pi:<id>"              # 广播或定向发送
 hcb room send demo "消息" --role 主控                 # 记录本次发言角色
 hcb room send demo "回复" --reply-to evt_xxxxxxxxxxxx  # 回复：自动 hop+1 并追加 callerChain
 hcb room inbox demo --wait 60 --ack                   # 阻塞等新消息并推进游标
-hcb room ui demo --no-open                           # 独立群聊窗口（别名 view/window）；角色徽章、角色/关键词筛选、窗口内新建/管理/删除房间、拉人/踢人、成员模型与权限配置、底部人类发言框（成员复选框多选/全体广播、实时推送默认开启、可显式唤醒离线成员）、导出 MD
+hcb room ui demo --no-open                           # 独立群聊窗口（别名 view/window）；Apple HIG 视觉；角色徽章、角色/关键词/Agent 工具筛选、弹窗工具胶囊与双行会话列表（cleanCwd 清洗目录）、窗口内新建/管理/删除房间、拉人/踢人、成员模型与权限配置、底部人类发言框（成员复选框多选/全体广播、实时推送默认开启、可显式唤醒离线成员）、导出 MD
 ```
 room ui 的网页发送固定为 `user:ui`（显示“👤 人类指挥官 / Web 监控台”）。收件人是已加入成员的复选框芯片组（默认全体广播），`我的署名` 默认为人类指挥官；`实时推送给在线成员` 默认勾选（取消则 `noPush=true`，仅记录不通知），`唤醒离线成员 (WorkBuddy/冷Codex)` 默认不勾选且仅在实时推送时可用，勾选后发送 `resume=true`。后端仅在 `noPush=false` 时接受 `resume=true`，且仍只冷唤醒 `allowResume=true` 的成员。
 room ui 的房间治理：`GET /api/catalog` 只读列出本机十工具会话；`POST /api/rooms`、`/config`、`/delete`（需 `confirm` 等于房间名）、`/members`（`add`/`remove`）、`/member-config` 均校验本机回环来源。权限由后端真实生效：`canSend=false` 拒绝发言（`member_send_forbidden`），`canMentionAll=false` 拒绝全员广播（`member_broadcast_forbidden`），`allowResume=false` 的成员不会被自动冷唤醒；`admin`/`member`/`observer` 为快捷预设。

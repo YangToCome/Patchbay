@@ -412,7 +412,17 @@ open `<details>`. When `detail.visibleInDesktop` is `false`, the receipt hint sh
 first (falling back to the default Chinese reopen hint), so cold-resume receipts explain why the
 desktop window still shows nothing. A keyword search box
 beside the role pills combines with the active role filter and matches message body, sender name or
-role. `导出 MD` downloads the current room (room name, topic, every message with `#seq`, role, full
+role. A second filter row adds Agent-tool pills (`#platFilterBar`: `全部工具` plus every tool present
+in the room) that stack with both the role filter and the keyword search. The console uses an Apple
+macOS/HIG visual language: system gray layers with Apple System Blue (`#0a84ff` dark / `#007aff`
+light), a glass `.topbar` and `.modal` (`backdrop-filter: blur(20px) saturate(180%)`, `0 24px 60px
+rgba(0,0,0,0.45)` shadow, 12/16/999 px radii), an `-apple-system` / `SF Pro Text` font stack, thin
+custom scrollbars and focus rings (`0 0 0 3px rgba(10,132,255,0.28)`), with blue primary buttons
+for create/add/send/save. The new-room and add-member modals add a `.catalog-plat-bar` of Agent-tool
+pills (`全部 (N)` plus one counted pill per tool) that narrows the catalog together with the search
+box, render each session as a two-line row (checkbox, soft platform tag, full title and a
+green/grey state-dot pill / cleaned cwd via `cleanCwd` plus short id) and show `已选 N 个会话` in
+the footer. `导出 MD` downloads the current room (room name, topic, every message with `#seq`, role, full
 tool name, time and body) as Markdown using a browser `Blob` and `URL.createObjectURL`, with no
 backend write.
 `--no-open` serves

@@ -47,6 +47,16 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `stored_pull_only` receipts synchronously for `noPush=true`). `GET /api/rooms/<room>` adds a
   `receiptsRev` cursor and `receiptsUpdated` records; the monitor page shows a `投递中…` receipt
   placeholder and patches `.msg-receipts .fold-body` in place without closing open `<details>`.
+- Room console Apple macOS/HIG redesign and Agent-tool filtering: `native/room_ui_page.html` now uses
+  system gray layers with Apple System Blue (`#0a84ff` dark / `#007aff` light), glass `.topbar`
+  and `.modal` (`backdrop-filter: blur(20px) saturate(180%)`, `0 24px 60px rgba(0,0,0,0.45)`
+  shadow, 12/16/999 px radii), an `-apple-system` / `SF Pro Text` font stack, thin custom
+  scrollbars, focus rings and blue `primary` buttons. The new-room and add-member modals add a
+  `.catalog-plat-bar` of Agent-tool pills (`全部 (N)` plus counted tool pills) combined with the
+  search box, a two-line session row (soft platform tag, full title, state-dot pill / cleaned cwd
+  via the new `cleanCwd` helper plus short id) and an `已选 N 个会话` footer counter; the timeline
+  filter area adds `#platFilterBar` Agent-tool pills that stack with the role filter and keyword
+  search. All existing DOM ids/classes and backend APIs stay unchanged.
 
 ### Fixed
 
