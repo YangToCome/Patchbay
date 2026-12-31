@@ -365,7 +365,15 @@ hcb room history demo --limit 20
 页面仅局部刷新已有卡片的 `.msg-receipts .fold-body`，绝不关闭已展开的 `<details>`。当
 `detail.visibleInDesktop` 为 `false` 时，回执提示优先显示 `detail.note`（无 `note` 时回退默认中文重新
 打开提示），冷唤醒回执因此能直接说明桌面窗口为何尚未刷新。角色胶囊旁的
-关键词搜索框与角色筛选叠加，匹配正文、发件人名称或角色；顶栏 `导出 MD` 用浏览器 `Blob` 与
+关键词搜索框与角色筛选叠加，匹配正文、发件人名称或角色；筛选区第二行新增按 Agent 工具筛选的
+`#platFilterBar`（`全部工具` + 房间内出现的各工具），与角色筛选、关键词搜索三重叠加。监控台采用
+Apple macOS/HIG 视觉语言：深/浅色系统灰层次与 Apple System Blue（深色 `#0a84ff` / 浅色 `#007aff`），
+`.topbar` 与 `.modal` 毛玻璃（`backdrop-filter: blur(20px) saturate(180%)`、`0 24px 60px rgba(0,0,0,0.45)`
+阴影、12/16/999 px 圆角），`-apple-system` / `SF Pro Text` 字体栈、细滚动条与聚焦光环
+（`0 0 0 3px rgba(10,132,255,0.28)`），创建/加入/发送/保存为主色蓝按钮。新建房间与拉人入群弹窗在
+搜索框下新增 `.catalog-plat-bar` 平台筛选胶囊（`全部 (N)` + 各工具计数），与搜索框叠加筛选目录；
+会话项改为双行排版（复选框、柔和平台标签、完整标题与绿/灰状态点胶囊 / `cleanCwd` 清洗后的目录与
+短 ID），底部显示 `已选 N 个会话`。顶栏 `导出 MD` 用浏览器 `Blob` 与
 `URL.createObjectURL` 将当前房间（房间名、Topic、所有消息的 `#seq`、角色、工具全称、时间、正文）
 纯前端导出为 Markdown，零后端写盘。
 `--no-open` 只启动服务并输出一行 `status: "serving"` 的 JSON；

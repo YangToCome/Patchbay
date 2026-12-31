@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十七轮：监控台 Apple HIG 重构与 Agent 工具筛选（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户反馈群聊控制台 UI 不够美观，且 `+ 拉人入群` / `+ 新建房间` 弹窗与主界面缺少按 Agent 工具（Antigravity / Claude / Codex / WorkBuddy / ZCode / DSH / MiniMax / OpenCode / StepCode / PI）一键筛选；弹窗会话列表把标题压得很窄，工作目录还会直接显示 `["file:///d%3A/Project/Patchbay"]` 这种原始串。
+
+**实现**：`native/room_ui_page.html` 色彩与材质按 Apple macOS/HIG 重做（深色 `#121214/#18181b/#1f1f23/#27272b`、浅色 `#f5f5f7/#ffffff`、`--acc:#0a84ff/#007aff`、`backdrop-filter: blur(20px) saturate(180%)` 毛玻璃顶栏与弹窗、`0 24px 60px rgba(0,0,0,0.45)` 阴影、12/16/999px 圆角、`-apple-system` 字体栈、细滚动条、聚焦光环与 primary 蓝色主按钮）。弹窗新增 `.catalog-plat-bar` 工具胶囊（`全部 (N)` + 各工具计数，与关键词搜索叠加）与双行会话项（平台徽标 + 完整标题 + 状态点胶囊 / `cleanCwd` 清洗后的目录 + 短 ID），底部显示 `已选 N 个会话`；主时间线新增 `#platFilterBar` 按工具筛选，与角色筛选、正文搜索三重叠加。
+
+**验证**：`python -m unittest discover -s tests -p test_room_ui.py` 59 项通过（既有 54 + 新增 AppleHigUiTests 5 项）；抽取内联脚本 `node --check` 通过；`git diff --check` 通过；Chrome headless 真机截图核对主界面与新建房间弹窗（410 条目录、11 个工具胶囊、双行列表）。
+
+**范围**：工作分支 `feat/room-ui-apple-hig-redesign` 按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.0`，未推送、未打标签。
+
 ## 第二十六轮：WorkBuddy 冷唤醒假阳性修复与会话增长校验（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户在 `quad-demo` `seq=28`（13:37）实测发现 WorkBuddy 根本没有收到消息（窗口与对话里都没有），但 `receipts.jsonl` 的 `workbuddy-resume` 回执却是 `delivery: "sent", exitCode: 0`，`evidence` 是旧会话历史 JSON 数组；目标会话 `.jsonl` 最后写入仍停在 11:38:21。
