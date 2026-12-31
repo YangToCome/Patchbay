@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十九轮：监控台 UI 交互全面升级（2026-12-31，未发布，留在 main）
+
+**现场记录**：双轨重构第一阶段（UI 交互升级）要求在 `native/room_ui_page.html` 落地 Linear/Slack 风格交互：全局 `Ctrl+K` 命令面板、消息悬停操作条与引用回复、输入框 `@` 提及补全、零 CDN 的轻量 Markdown 渲染、左侧房间未读红点，以及右侧成员卡工作目录统一经 `cleanCwd` 清洗；后端 `POST /api/rooms/<room>/send` 需透传可选 `replyTo`。
+
+**实现**：`native/room_ui_page.html` 顶栏新增 `⌘K 命令` 按钮与毛玻璃 `#cmdKModal` 面板（`Ctrl/Cmd+K` 全局切换开关，`fuzzyMatch` 子序列模糊搜索，房间项 `切换房间: <room>` 加 `新建房间`/`拉人入群`/`管理当前房间`/`导出当前房间 Markdown`/`清空所有筛选`/`刷新房间与成员目录` 六动作，`↑↓`+`Enter` 执行，`Esc`/遮罩关闭）。消息卡片新增 `.msg-hover-bar`（`↩ 引用回复`、`📋 复制`、`🔍 只看 TA`），引用回复在输入框上方显示 `正在回复 #seq（发件人）` 可取消提示条并在发送 JSON 中带 `replyTo`；`renderMarkdown` 坚持先 `esc()` 再替换白名单标签，支持 fenced 代码块（语言标签 + 一键复制按钮，复制读 DOM `textContent`）、行内代码、`**加粗**`、`###` 标题、有序/无序列表；`#mentionPopup` 在键入 `@` 时按成员头像/角色徽章/完整工具名展示并可 `↑↓`/`Enter`/`Tab` 选择，插入 `@<工具名> ` 同时自动勾选下方对应 target 复选框。左侧房间列表通过 `syncUnread` / `markRoomRead` 维护每房间已读 `lastSeq`（内存 + `localStorage` 键 `patchbay.roomReadSeq.v1`，首次见到房间以当前 `lastSeq` 为基线），`pollRooms` 每 3 秒拉取 `/api/rooms`，非当前房间有新消息时在 `.room-item` 显示 `.unread-badge` 红色数字，进入房间立即清零。右侧成员卡 `.m-cwd` 初次渲染与增量更新均改为 `cleanCwd(m.cwd)`。`native/room_ui.py` 的 `_send_message` 新增可选 `replyTo` 字符串校验（空串视为无引用），透传 `room_mod.send_event(..., reply_to=reply_to)`，未知父事件（`room_error` + `parent event`）映射为 `invalid_reply_to`，响应 `detail.replyTo` 回显。
+
+**验证**：`python -m unittest discover -s tests -p test_room_ui.py` 68 项通过（既有 59 + 新增 `InteractionUiTests` 9 项：`renderMarkdown` XSS 防护与代码块/列表/标题/内联代码、`eventHtml` 悬停操作条与 Markdown 正文、命令面板/@ 补全/引用条 DOM 结构、命令面板房间与六动作及模糊匹配、`@` 补全成员筛选与自动勾选、未读红点与进入清除及 `localStorage` 持久化、只看 TA 与清空所有筛选、发送透传 `replyTo` 并清空引用态、`POST /send` 的 `replyTo` 透传与非法值校验）；`python -m unittest discover -s tests` 448 项通过；抽取内联脚本 `node --check` 通过；`git diff --check` 通过。
+
+**范围**：工作分支 `feat/room-ui-linear-slack-interactions` 按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.5`，未推送、未打标签。
+
 ## 第二十八轮：v0.3.5 正式发布（2026-12-31）
 
 **发布内容**：将 `hcb.py:__version__` 升级为 `0.3.5`，CHANGELOG 定版 `v0.3.5 — 2026-12-31`，汇总近期全部改动：群聊控制台房间新建/管理/删除、本机十工具会话目录拉人/踢人、成员模型配置与后端真实权限守卫、发言框多选复选框与显式离线唤醒开关、并发扇出与监控台异步秒发、ZCode/冷唤醒桌面可见性提示、WorkBuddy 传参竞态与会话增长守卫修复，以及 Apple macOS/HIG 风格 UI 重构与 Agent 工具筛选胶囊；双语 README 当前版本、徽章、升级/回滚标签与全量测试数（439）同步到 v0.3.5。

@@ -105,12 +105,20 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   会在显式冷唤醒时透传为 `--codex-model`。监控台的 `POST /api/rooms/<room>/send` 立即返回
   （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
   `receiptsRev` 游标增量刷新。
+- **Linear / Slack 风格交互**：`Ctrl+K` / `Cmd+K`（或顶栏 `⌘K 命令` 按钮）打开毛玻璃命令面板，支持
+  模糊搜索房间并快速切换，以及六个快捷动作（`新建房间`、`拉人入群`、`管理当前房间`、
+  `导出当前房间 Markdown`、`清空所有筛选`、`刷新房间与成员目录`）。消息卡片悬停出现操作条：`↩ 引用回复`
+  （输入框上方显示回复提示条，发送时透传 `replyTo` 到 `POST /api/rooms/<room>/send`）、`📋 复制` 与
+  `🔍 只看 TA` 一键按发件人筛选；输入框支持 `@` 提及补全（列出成员头像/角色徽章/完整工具名，选中后
+  自动勾选对应收件人）；消息正文由零 CDN、先转义后渲染的 Markdown 渲染器输出（fenced 代码块带语言标签
+  与一键复制、行内代码、加粗、`###` 标题、有序/无序列表）。左侧房间列表显示后台轮询计算的未读红点数字
+  （已读 `lastSeq` 存内存与 `localStorage`，进入房间即清零），成员卡 `.m-cwd` 统一经 `cleanCwd()` 清洗。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 8,917 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 8,932 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -532,7 +540,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：439 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：448 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v

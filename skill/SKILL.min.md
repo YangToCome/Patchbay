@@ -29,11 +29,12 @@ hcb room send demo "消息" --to "pi:<id>"              # 广播或定向发送
 hcb room send demo "消息" --role 主控                 # 记录本次发言角色
 hcb room send demo "回复" --reply-to evt_xxxxxxxxxxxx  # 回复：自动 hop+1 并追加 callerChain
 hcb room inbox demo --wait 60 --ack                   # 阻塞等新消息并推进游标
-hcb room ui demo --no-open                           # 独立群聊窗口（别名 view/window）；Apple HIG 视觉；角色徽章、角色/关键词/Agent 工具筛选、弹窗工具胶囊与双行会话列表（cleanCwd 清洗目录）、窗口内新建/管理/删除房间、拉人/踢人、成员模型与权限配置、底部人类发言框（成员复选框多选/全体广播、实时推送默认开启、可显式唤醒离线成员）、导出 MD
+hcb room ui demo --no-open                           # 独立群聊窗口（别名 view/window）；Apple HIG 视觉；角色徽章、角色/关键词/Agent 工具筛选、弹窗工具胶囊与双行会话列表（cleanCwd 清洗目录）、窗口内新建/管理/删除房间、拉人/踢人、成员模型与权限配置、底部人类发言框（成员复选框多选/全体广播、实时推送默认开启、可显式唤醒离线成员）、导出 MD；交互：Ctrl+K 命令面板、悬停引用回复/复制/只看 TA、@ 提及补全、Markdown 渲染、未读红点
 ```
 room ui 的网页发送固定为 `user:ui`（显示“👤 人类指挥官 / Web 监控台”）。收件人是已加入成员的复选框芯片组（默认全体广播），`我的署名` 默认为人类指挥官；`实时推送给在线成员` 默认勾选（取消则 `noPush=true`，仅记录不通知），`唤醒离线成员 (WorkBuddy/冷Codex)` 默认不勾选且仅在实时推送时可用，勾选后发送 `resume=true`。后端仅在 `noPush=false` 时接受 `resume=true`，且仍只冷唤醒 `allowResume=true` 的成员。
 room ui 的房间治理：`GET /api/catalog` 只读列出本机十工具会话；`POST /api/rooms`、`/config`、`/delete`（需 `confirm` 等于房间名）、`/members`（`add`/`remove`）、`/member-config` 均校验本机回环来源。权限由后端真实生效：`canSend=false` 拒绝发言（`member_send_forbidden`），`canMentionAll=false` 拒绝全员广播（`member_broadcast_forbidden`），`allowResume=false` 的成员不会被自动冷唤醒；`admin`/`member`/`observer` 为快捷预设。
 并发扇出与秒发：`fan_out` 对多个真实推送目标并发（最多 8 路，顺序不变、异常互不影响）；room ui 的 `POST /api/rooms/<room>/send` 实时推送立即返回 `queued`（`pendingFanout=true`），后台守护线程完成后写回执，前端按 `receiptsRev` 游标只局部刷新 `.msg-receipts .fold-body`、不关闭已展开折叠框。
+room ui 交互升级：`⌘K 命令`/`Ctrl+K`/`Cmd+K` 打开模糊搜索命令面板（切换房间 + 6 个快捷动作，`↑↓`+`Enter` 执行，`Esc`/遮罩关闭）；消息悬停 `.msg-hover-bar` 提供 `↩ 引用回复`（提示条 `正在回复 #seq（发件人）`，发送透传 `replyTo`；`POST /send` 接受可选字符串 `replyTo`，空串视为无引用，非法类型或未知父事件返回 `invalid_reply_to`）、`📋 复制`、`🔍 只看 TA`；输入框 `@` 弹出 `#mentionPopup`（头像/角色徽章/完整工具名，`↑↓`/`Enter`/`Tab` 选择，插入 `@<工具名> ` 并自动勾选对应收件人）；正文用零 CDN `renderMarkdown`（先转义再渲染 fenced 代码块含语言标签与复制按钮、行内代码、`**加粗**`、`###` 标题、有序/无序列表）；左侧房间未读红点由 3 秒轮询计算（已读 `lastSeq` 存内存与 `localStorage`，进入清零）；成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。
 
 结果 status：`sent`/`queued`=成功；`failed` 看 detail.reason，不要盲目重试；`unknown` 结果未知，不要自动重发。
 Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非交互宿主无审批框，

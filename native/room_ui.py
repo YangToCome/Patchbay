@@ -1185,17 +1185,31 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         except room_mod.RoomError as exc:
             return self._send_json(400, {
                 "ok": False, "error": "invalid_role", "detail": str(exc)})
+        reply_to = data.get("replyTo")
+        if reply_to is not None:
+            if not isinstance(reply_to, str):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_reply_to"})
+            reply_to = reply_to.strip() or None
         # 仅在实时推送且目标成员 allowResume=true 时才允许冷唤醒离线成员。
         # 实时推送交给后台守护线程扇出：HTTP 立即返回 queued，慢速冷唤醒
         # 不再卡住前端；最终投递回执由轮询 receiptsRev 局部刷新。
         verdict = room_mod.send_event(
             room, body, sender=UI_SENDER, to=targets, no_push=no_push,
             resume=resume, pusher=getattr(self.server, "pusher", None),
-            role=role, force_resume=False, async_fanout=not no_push)
+            role=role, force_resume=False, reply_to=reply_to,
+            async_fanout=not no_push)
         if not verdict.get("ok"):
+            fail_detail = verdict.get("detail") or {}
+            if (reply_to
+                    and fail_detail.get("reason") == "room_error"
+                    and "parent event" in str(fail_detail.get("error") or "")):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_reply_to",
+                    "replyTo": reply_to})
             return self._send_json(400, {
                 "ok": False, "error": "send_failed",
-                "detail": verdict.get("detail")})
+                "detail": fail_detail})
         seq = int(verdict.get("seq") or 0)
         event = self._enriched_event(room_mod, room, seq)
         detail = verdict.get("detail") or {}
@@ -1208,7 +1222,8 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             "pendingFanout": pending,
             "event": event,
             "detail": {"noPush": no_push, "to": targets, "resume": resume,
-                       "role": role, "hop": detail.get("hop"),
+                       "role": role, "replyTo": reply_to,
+                       "hop": detail.get("hop"),
                        "maxHops": detail.get("maxHops"),
                        "pendingFanout": pending},
         })

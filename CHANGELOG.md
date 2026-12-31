@@ -4,6 +4,43 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased — 2026-12-31
+
+Room UI interaction upgrade (Linear / Slack style): global command palette, message hover
+actions with reply-to, `@` mention autocomplete, zero-CDN Markdown rendering, left-rail
+unread badges and cleaned member working directories.
+
+### Added
+
+- `hcb room ui` command palette: the topbar gains a `⌘K 命令` button and `Ctrl+K` / `Cmd+K`
+  anywhere opens a centered frosted-glass palette with fuzzy search, `↑`/`↓` plus `Enter`
+  execution, and `Esc` or backdrop click to close. It switches to any room
+  (`切换房间: <room>`) and runs six actions: `新建房间`, `拉人入群`, `管理当前房间`,
+  `导出当前房间 Markdown`, `清空所有筛选`, `刷新房间与成员目录`.
+- Slack / Discord style message hover bar (`.msg-hover-bar`): `↩ 引用回复` shows a
+  `正在回复 #seq（发件人）` strip above the composer (with cancel) and sends `replyTo`;
+  `📋 复制` copies the message body; `🔍 只看 TA` one-click filters the timeline by that
+  sender with a clearable chip.
+- Composer `@` mention autocomplete (`#mentionPopup`): typing `@` lists current room members
+  with avatar, role badge and full tool name; `↑`/`↓` and `Enter`/`Tab` select, inserting
+  `@<tool name> ` into the body and auto-checking the matching recipient checkbox.
+- Zero-CDN `renderMarkdown(text)`: escapes input first, then renders fenced code blocks
+  (language label + one-click copy), inline code, bold `**text**`, `###` headings and
+  ordered/unordered lists; HTML/script payloads stay escaped text.
+- Left rail unread badges: background polling records each room's read `lastSeq` in memory
+  and `localStorage`; non-current rooms with new messages show a red count badge (for
+  example `2`) on `.room-item`, cleared when the room is entered.
+- `POST /api/rooms/<room>/send` accepts an optional `replyTo` event id (string; empty means
+  none), forwards it to `room_mod.send_event(..., reply_to=...)`, echoes it in
+  `detail.replyTo`, and returns `invalid_reply_to` for bad types or unknown parent events.
+
+### Changed
+
+- Right-hand member card `.m-cwd` passes `m.cwd` through `cleanCwd()` on both initial
+  render and live updates, removing raw `["file:///..."]` noise.
+- Message bodies render through `renderMarkdown()` instead of the previous inline code
+  replacement.
+
 ## v0.3.5 — 2026-12-31
 
 The room governance and console polish release: in-window room creation, management and deletion,
