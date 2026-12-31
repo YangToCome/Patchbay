@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十六轮：扩展 Codex / Claude / Antigravity 真实模型发现（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户实测 `/api/models` 对 `claude`、`codex` 各只探测到 1 个模型，`agy`（Antigravity）一个也没有。短期分支 `fix/room-ui-expand-model-discovery`。
+
+**实现**：`native/room_ui.py` 新增只读读取器并接入 `discover_models()`：Codex 增加 `~/.codex/models_cache.json` 模型条目 slug/id/model 与最近 12 个 `rollout-*.jsonl` 的 turn/state 模型字段（读取前 512KB）；Claude 增加最近 30 个 `~/.claude/projects/**/*.jsonl` 尾部 256KB 的 `message.model`；Antigravity 增加 `antigravity_state.pbtxt` 的 `*model` 字段与最近 20 个 `brain/*/.system_generated/logs/transcript.jsonl` 的 `model` 字段（尾部 256KB）。`_clean_model_name` 过滤 `<...>` 与 `MODEL_PLACEHOLDER_*`。所有来源失败静默降级，只解析模型字段，不读取或输出任何凭据/`auth.json`/会话正文。
+
+**验证**：`python -m unittest discover -s tests -p "test_room_ui.py"` 83 项通过（新增模型发现测试 6 项，总数 474→480）；`git diff --check` 通过；本机实测 `discover_models()` 输出 `codex` 19 个、`claude` 12 个、`agy` 9 个、`zcode` 4 个模型。
+
+**范围**：分支按 `test(room)` → `fix(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动，版本保持 `0.4.1`，未推送、未打标签。
+
 ## 第三十五轮：本地真实模型动态发现与三端兼容/CI 构建（2026-12-31，未发布，留在 main）
 
 **现场记录**：成员模型配置仍写死 4 个假预设 `gpt-5.4` 等，未反映本机真实模型；桌面端此前只面向 Windows 构建，缺少 macOS/Linux 条件编译、bundle 目标与自动化发布流水线。工作分支 `feat/real-model-discovery-and-cross-platform`。

@@ -106,8 +106,12 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
   `receiptsRev` 游标增量刷新。
 - **本地真实模型动态发现**：只读接口 `GET /api/models` 按平台聚合十工具会话的 `model` 字段，并补充
-  `~/.codex/config.toml`、`~/.claude/settings.json`（仅 `model` 字段）与 `~/.zcode/cli/db/db.sqlite`
-  最近消息元数据里的默认模型名；任一来源失败静默降级，绝不读取/输出凭据或 `auth.json`。成员 `⚙️ 配置`
+  `~/.codex/config.toml`、`~/.codex/models_cache.json`（模型 slug）、最近
+  `~/.codex/sessions/**/rollout-*.jsonl` 的 turn 模型、`~/.claude/settings.json`（仅 `model` 字段）、
+  最近 30 个 `~/.claude/projects/**/*.jsonl` 尾部 `message.model`、`~/.zcode/cli/db/db.sqlite`
+  最近消息元数据、`~/.gemini/antigravity/antigravity_state.pbtxt` 模型字段与最近 20 个
+  `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` 的 `model` 字段；任一来源
+  失败静默降级，过滤合成/占位符名称，绝不读取/输出凭据或 `auth.json`。成员 `⚙️ 配置`
   的下拉框和快捷模型胶囊按该成员平台动态渲染（自动包含已配置的 `m.model`），带本地缓存并随刷新目录同步
   刷新；平台暂无模型时提示「未探测到该工具的本地模型，可直接手动输入」并保留手动输入。
 - **Linear / Slack 风格交互**：`Ctrl+K` / `Cmd+K`（或顶栏 `⌘K 命令` 按钮）打开毛玻璃命令面板，支持
@@ -143,7 +147,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 9,199 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 9,432 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -639,7 +643,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：474 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：480 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v

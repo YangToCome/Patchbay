@@ -16,6 +16,12 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `.model-preset-select` and quick chips from this per-platform list (including the member's
   configured model), caches it in memory, refreshes with the catalog, and shows
   `未探测到该工具的本地模型，可直接手动输入` when a platform has no discovered models.
+  Discovery was later expanded to read `~/.codex/models_cache.json` slugs, the latest
+  `~/.codex/sessions/**/rollout-*.jsonl` turn models, the latest 30
+  `~/.claude/projects/**/*.jsonl` `message.model` values (bounded tail reads), Antigravity
+  `antigravity_state.pbtxt` model fields and the latest 20
+  `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` `model` fields;
+  `<synthetic>` and `MODEL_PLACEHOLDER_*` names are filtered.
 - **Cross-platform desktop shell & CI**: the Rust shell now compiles on Windows, macOS and Linux
   (`#[cfg(windows)]` only around `CREATE_NO_WINDOW`; POSIX prefers `python3` then `python`; home
   lookup accepts `USERPROFILE` and `HOME`). `tauri.windows.conf.json`, `tauri.macos.conf.json` and
