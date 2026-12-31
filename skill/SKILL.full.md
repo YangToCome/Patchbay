@@ -240,11 +240,14 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   合并头部（角色徽章、完整工具名、`#seq · HH:MM:SS`），`▶ 执行详情`/`▶ 投递回执` 并排 22px 胶囊展开
   占满整行，成员条自动换行无滚动条（7px 状态圆点 + 平台色短名 + 浅灰角色，点击聚焦右侧成员卡），
   `user:ui` 消息柔和蓝底。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
-  `~/.codex/config.toml`、`~/.claude/settings.json`（仅 `model`）与 `~/.zcode/cli/db/db.sqlite` 最近
-  模型，按 `m.platform` 动态渲染 `.model-preset-select` 与快捷胶囊（含已配置 `m.model`，带缓存并随刷新
-  目录刷新；无模型时提示「未探测到该工具的本地模型，可直接手动输入」）。原生桌面客户端（v0.4.1）：
+  `~/.codex/config.toml`、`~/.codex/models_cache.json` slug、最近 Codex rollout 的 turn 模型、
+  `~/.claude/settings.json`（仅 `model`）、最近 30 个 Claude 项目会话尾部 `message.model`、
+  `~/.zcode/cli/db/db.sqlite` 最近模型、Antigravity `antigravity_state.pbtxt` 模型字段与最近 brain
+  `transcript.jsonl` 的 `model`（过滤 `<synthetic>`/`MODEL_PLACEHOLDER_*`），按 `m.platform` 动态渲染
+  `.model-preset-select` 与快捷胶囊（含已配置 `m.model`，带缓存并随刷新目录刷新；无模型时提示
+  「未探测到该工具的本地模型，可直接手动输入」）。原生桌面客户端（v0.4.1）：
   `desktop/` 是 Tauri v2（Rust）Windows/macOS/Linux 三端外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。
-  （Rust）Windows 外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。启动时按 `PATCHBAY_ROOT`、
+  启动时按 `PATCHBAY_ROOT`、
   `~/.hcb/desktop.json` 的 `repoRoot`（`hcb room ui` 启动时写入）、exe/cwd 向上探测 `hcb.py` 的优先级
   定位仓库，绑定 `127.0.0.1:0` 取随机空闲端口（Windows 用 `CREATE_NO_WINDOW`；POSIX 优先 `python3` 回退
   `python`，home 兼容 `USERPROFILE`/`HOME`）拉起 `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`

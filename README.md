@@ -123,8 +123,12 @@ sandbox policy. It does not verify that a peer read or answered a message.
   pulls incrementally through the `receiptsRev` cursor.
 - **Dynamic local model discovery**: `GET /api/models` aggregates real model IDs per platform from
   the discovered ten-tool sessions' `model` fields plus read-only defaults from
-  `~/.codex/config.toml`, `~/.claude/settings.json` (`model` only) and recent
-  `~/.zcode/cli/db/db.sqlite` message metadata; a failing source degrades silently and no
+  `~/.codex/config.toml`, `~/.codex/models_cache.json` (model slugs), the latest
+  `~/.codex/sessions/**/rollout-*.jsonl` turn models, `~/.claude/settings.json` (`model` only), the
+  latest 30 `~/.claude/projects/**/*.jsonl` `message.model` values (tail-read), recent
+  `~/.zcode/cli/db/db.sqlite` message metadata, `~/.gemini/antigravity/antigravity_state.pbtxt`
+  model fields and the latest 20 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`
+  `model` fields; a failing source degrades silently, synthetic/placeholder names are skipped, and no
   credential or `auth.json` file is read. Member `⚙️ 配置` renders the platform's dropdown and
   quick chips from this list (including the member's configured model), caches it in memory,
   refreshes with the catalog, and shows `未探测到该工具的本地模型，可直接手动输入` when no model is
@@ -170,7 +174,7 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 9,199 lines of standard-library Python across `hcb.py` and
+  packages. The working tree contains 9,432 lines of standard-library Python across `hcb.py` and
   `native/*.py` (counted 2026-12-31 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -721,7 +725,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 474 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 480 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v

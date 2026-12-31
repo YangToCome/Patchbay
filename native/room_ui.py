@@ -32,8 +32,14 @@ CODEX_HOME = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
 CLAUDE_CONFIG_DIR = (os.environ.get("CLAUDE_CONFIG_DIR")
                      or os.path.join(HOME, ".claude"))
 ZCODE_HOME = os.path.join(HOME, ".zcode")
+AGY_HOME = os.path.join(HOME, ".gemini", "antigravity")
 CODEX_CONFIG_PATH = os.path.join(CODEX_HOME, "config.toml")
+CODEX_MODELS_CACHE_PATH = os.path.join(CODEX_HOME, "models_cache.json")
+CODEX_SESSIONS_DIR = os.path.join(CODEX_HOME, "sessions")
 CLAUDE_SETTINGS_PATH = os.path.join(CLAUDE_CONFIG_DIR, "settings.json")
+CLAUDE_PROJECTS_DIR = os.path.join(CLAUDE_CONFIG_DIR, "projects")
+AGY_STATE_PATH = os.path.join(AGY_HOME, "antigravity_state.pbtxt")
+AGY_BRAIN_DIR = os.path.join(AGY_HOME, "brain")
 ZCODE_DB_PATH = os.path.join(ZCODE_HOME, "cli", "db", "db.sqlite")
 CATALOG_TTL = 30.0
 TRACE_DEFAULT_LIMIT = 120
@@ -410,6 +416,8 @@ def _clean_model_name(value):
         return ""
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
         return ""
+    if text.startswith("<") or text.upper().startswith("MODEL_PLACEHOLDER_"):
+        return ""
     return text
 
 
@@ -449,6 +457,225 @@ def _read_claude_settings_models(path=None):
             return []
         name = _clean_model_name(data.get("model"))
         return [name] if name else []
+    except Exception:
+        return []
+
+
+def _append_model(out, value):
+    name = _clean_model_name(value)
+    if name and name not in out:
+        out.append(name)
+
+
+def _iter_jsonl_tail(path, tail_bytes=256 * 1024):
+    """只从文件尾部（或整个小文件）解析 JSONL；丢弃首条半行。"""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > tail_bytes:
+                fh.seek(size - tail_bytes)
+                text = fh.read().decode("utf-8", errors="replace")
+                if "\n" not in text:
+                    return
+                text = text.split("\n", 1)[1]
+            else:
+                text = fh.read().decode("utf-8", errors="replace")
+    except Exception:
+        return
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            yield obj
+
+
+def _recent_files(directory, pattern_match, limit, recursive=True):
+    found = []
+    if not directory or not os.path.isdir(directory):
+        return found
+    if recursive:
+        walker = os.walk(directory)
+        for dirpath, _dirs, files in walker:
+            for name in files:
+                if pattern_match(name):
+                    path = os.path.join(dirpath, name)
+                    try:
+                        found.append((os.path.getmtime(path), path))
+                    except OSError:
+                        continue
+    else:
+        for name in os.listdir(directory):
+            if pattern_match(name):
+                path = os.path.join(directory, name)
+                try:
+                    found.append((os.path.getmtime(path), path))
+                except OSError:
+                    continue
+    found.sort(reverse=True)
+    return [path for _mtime, path in found[:limit]]
+
+
+def _read_codex_models_cache_models(path=None):
+    """只读提取 ~/.codex/models_cache.json 的模型 slug/id/model。"""
+    path = CODEX_MODELS_CACHE_PATH if path is None else path
+    out = []
+    try:
+        if not path or not os.path.isfile(path):
+            return out
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            data = json.load(fh)
+        items = []
+        if isinstance(data, dict):
+            models = data.get("models")
+            if isinstance(models, list):
+                items = models
+            elif isinstance(models, dict):
+                items = list(models.values())
+            elif isinstance(data.get("data"), list):
+                items = data["data"]
+        elif isinstance(data, list):
+            items = data
+        for item in items[:500]:
+            if isinstance(item, dict):
+                for key in ("slug", "id", "model", "model_id", "modelId",
+                            "model_name", "modelName"):
+                    _append_model(out, item.get(key))
+            elif isinstance(item, str):
+                _append_model(out, item)
+        return out
+    except Exception:
+        return []
+
+
+def _read_codex_session_models(directory=None, limit=12):
+    """只读扫描最近 rollout JSONL 的 turn/state model 字段。"""
+    directory = CODEX_SESSIONS_DIR if directory is None else directory
+    out = []
+    try:
+        files = _recent_files(
+            directory,
+            lambda n: n.startswith("rollout-") and n.endswith(".jsonl"),
+            limit)
+        for path in files:
+            try:
+                with open(path, "rb") as fh:
+                    text = fh.read(512 * 1024).decode(
+                        "utf-8", errors="replace")
+            except Exception:
+                continue
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                payload = obj.get("payload") if isinstance(obj, dict) else None
+                if not isinstance(payload, dict):
+                    continue
+                _append_model(out, payload.get("model"))
+                for key in ("thread_settings", "collaboration_mode",
+                            "state", "item"):
+                    sub = payload.get(key)
+                    if not isinstance(sub, dict):
+                        continue
+                    _append_model(out, sub.get("model"))
+                    settings = sub.get("settings")
+                    if isinstance(settings, dict):
+                        _append_model(out, settings.get("model"))
+                    if key == "state":
+                        collab = sub.get("collaboration_mode")
+                        if isinstance(collab, dict):
+                            _append_model(out, collab.get("model"))
+                        nested = sub.get("model")
+                        if isinstance(nested, dict):
+                            _append_model(out, nested.get("model"))
+            if len(out) >= 40:
+                break
+        return out
+    except Exception:
+        return []
+
+
+def _read_claude_recent_models(projects_dir=None, limit=30):
+    """只读扫描最近 Claude 会话 JSONL 尾部的 message.model。"""
+    projects_dir = CLAUDE_PROJECTS_DIR if projects_dir is None else projects_dir
+    out = []
+    try:
+        files = _recent_files(
+            projects_dir, lambda n: n.endswith(".jsonl"), limit)
+        for path in files:
+            for obj in _iter_jsonl_tail(path):
+                message = obj.get("message")
+                if isinstance(message, dict):
+                    _append_model(out, message.get("model"))
+            if len(out) >= 60:
+                break
+        return out
+    except Exception:
+        return []
+
+
+def _read_agy_state_models(path=None):
+    """只读提取 Antigravity state.pbtxt 中 *model 字段的字符串值。"""
+    path = AGY_STATE_PATH if path is None else path
+    out = []
+    try:
+        if not path or not os.path.isfile(path):
+            return out
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or ":" not in stripped:
+                    continue
+                key, value = stripped.split(":", 1)
+                key = key.strip()
+                lower_key = key.lower()
+                if not (lower_key == "model" or lower_key.endswith("_model")):
+                    continue
+                if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                    continue
+                value = value.strip()
+                if not value or value[0] not in ("'", '"'):
+                    continue
+                quote = value[0]
+                end = value.find(quote, 1)
+                if end < 0:
+                    continue
+                _append_model(out, value[1:end])
+        return out
+    except Exception:
+        return []
+
+
+def _read_agy_transcript_models(brain_dir=None, limit=20):
+    """只读扫描最近 Antigravity brain 记录尾部的 model 字段。"""
+    brain_dir = AGY_BRAIN_DIR if brain_dir is None else brain_dir
+    out = []
+    try:
+        if not brain_dir or not os.path.isdir(brain_dir):
+            return out
+        pattern = os.path.join(
+            brain_dir, "*", ".system_generated", "logs", "transcript.jsonl")
+        found = []
+        for path in glob.glob(pattern):
+            try:
+                found.append((os.path.getmtime(path), path))
+            except OSError:
+                continue
+        found.sort(reverse=True)
+        for _mtime, path in found[:limit]:
+            for obj in _iter_jsonl_tail(path):
+                _append_model(out, obj.get("model"))
+            if len(out) >= 40:
+                break
+        return out
     except Exception:
         return []
 
@@ -563,9 +790,15 @@ def discover_models(catalog=None):
             if not platform and isinstance(key, str) and ":" in key:
                 platform = key.split(":", 1)[0]
             add(platform, item.get("model"))
-    for platform, reader in (("codex", _read_codex_config_models),
-                             ("claude", _read_claude_settings_models),
-                             ("zcode", _read_zcode_recent_models)):
+    for platform, reader in (
+            ("codex", _read_codex_config_models),
+            ("codex", _read_codex_models_cache_models),
+            ("codex", _read_codex_session_models),
+            ("claude", _read_claude_settings_models),
+            ("claude", _read_claude_recent_models),
+            ("zcode", _read_zcode_recent_models),
+            ("agy", _read_agy_state_models),
+            ("agy", _read_agy_transcript_models)):
         try:
             for name in reader() or []:
                 add(platform, name)
