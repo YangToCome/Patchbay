@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.3.5-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.5)
+[![Version](https://img.shields.io/badge/version-v0.4.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -152,14 +152,15 @@ sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Current version
 
-**v0.3.5** — 2026-12-31 — [Release v0.3.5](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.5)
+**v0.4.0** — 2026-12-31 — [Release v0.4.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)
 
-`python hcb.py --version` prints `hcb 0.3.5`. This minor release adds in-window room creation,
-management and deletion, local ten-tool session catalog pull-in/removal, member model and
-permission governance with real backend guards, the multi-select recipient/wake-switch composer,
-parallel fan-out with instant monitor send, cold-resume desktop visibility hints, the WorkBuddy
-prompt-argument race and session-growth guard fix, and the Apple macOS/HIG console redesign with
-Agent-tool filter pills. See
+`python hcb.py --version` prints `hcb 0.4.0`. This release adds the Linear / Slack / Raycast-style
+room UI interaction upgrade (global `Ctrl+K` command palette, `@` mention autocomplete, hover
+reply-to / copy / only-TA actions, zero-CDN Markdown rendering, unread badges and `cleanCwd` path
+cleanup) and the first **Tauri v2 + Rust native desktop client** for Windows with a system tray,
+supervised local background service (spawn, `/api/rooms` readiness probe, `kill()` + `wait()`
+cleanup) and a Windows installer (`Patchbay_0.4.0_x64-setup.exe` NSIS, `Patchbay_0.4.0_x64_en-US.msi`
+MSI, plus portable `patchbay-desktop.exe`) published as GitHub Release assets. See
 [CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
 
 ## Requirements
@@ -215,7 +216,7 @@ Patchbay is source-installed, so upgrading is a Git operation. Pin the latest re
 
 ```bash
 git fetch --tags
-git checkout v0.3.5
+git checkout v0.4.0
 ```
 
 Or track `main` to pick up post-release commits:
@@ -226,6 +227,25 @@ git pull
 
 There is no migration step and no on-disk state to convert; the harness stores belong to the
 harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versions.
+
+### Windows installer (Tauri v2 desktop client)
+
+Prebuilt Windows binaries are published on the [v0.4.0 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0):
+
+| Asset | What it is |
+|---|---|
+| `Patchbay_0.4.0_x64-setup.exe` | NSIS installer for the Tauri v2 desktop client (recommended) |
+| `Patchbay_0.4.0_x64_en-US.msi` | MSI package for the same client (WiX) |
+| `patchbay-desktop.exe` | Portable executable (no installer) |
+
+The desktop client is a native Rust shell around the local Python room console; it does not bundle
+Python or the Patchbay sources. Install Python 3.9+ and keep a checkout of this repository (for
+example `git clone https://github.com/YangToCome/Patchbay.git`), then point the client at it with
+`setx PATCHBAY_ROOT "<path-to-Patchbay>"` if the executable is not inside the repository. Python is
+found as `python` on `PATH` (override with `PATCHBAY_PYTHON`). The client starts
+`hcb.py room ui --no-open` on a random loopback port in the background, opens the console once
+`/api/rooms` is ready, stays in the system tray when its window is closed, and kills and reaps the
+Python child on exit. Windows 10 needs the WebView2 Runtime (Windows 11 ships it).
 
 ## Usage
 
@@ -703,7 +723,7 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag (`git fetch --tags && git checkout v0.3.5`) and check the
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.4.0`) and check the
 changelog before upgrading; track `main` only if you want post-release commits. Roll back by
 checking out the previous tag (`git checkout v0.3.0`); there is no migration step or state to
 convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.

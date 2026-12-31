@@ -64,9 +64,11 @@ class VersionSourceTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "CHANGELOG.md")),
                         "CHANGELOG.md must exist for a release version")
         changelog = read("CHANGELOG.md")
-        self.assertIn("## v%s" % version, changelog)
-        self.assertRegex(section_at(changelog, "## v%s" % version),
-                         r"\d{4}-\d{2}-\d{2}")
+        headings = ("## [%s]" % version, "## v%s" % version)
+        heading = next((item for item in headings if item in changelog), None)
+        self.assertIsNotNone(heading,
+                             "CHANGELOG.md must contain one of %s" % (headings,))
+        self.assertRegex(section_at(changelog, heading), r"\d{4}-\d{2}-\d{2}")
         for rel, heading in (("README.md", "## Current version"),
                              ("README.zh-CN.md", "## 当前版本")):
             text = read(rel)

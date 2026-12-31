@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十一轮：v0.4.0 正式发布与 Windows 安装包（2026-12-31）
+
+**发布内容**：将 `hcb.py:__version__` 升级为 `0.4.0`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `Cargo.lock` 为 `0.4.0`；`CHANGELOG.md` 将 Unreleased 定版为 `## [0.4.0] - 2026-12-31`，涵盖 Linear/Slack/Raycast 风格监控台交互大升级（`Ctrl+K` 命令面板、`@` 提及自动补全、悬停引用回复/复制/只看 TA、零 CDN Markdown 渲染、左侧未读红点与 `cleanCwd` 路径清洗）以及全新 **Tauri v2 + Rust 原生桌面客户端**（系统托盘、自动托管本机后台服务与 `kill()+wait()` 回收、Windows 安装包）。双语 README 徽章、当前版本、升级标签（`git checkout v0.4.0`）、测试数（457）与「Windows 安装包（Tauri v2 桌面客户端）」下载指引同步；`tests/test_version.py` 与 `tests/test_docs_contract.py` 放宽 CHANGELOG 标题契约以同时接受 `## [0.4.0]` 与 `## v0.4.0` 两种写法，`tests/test_desktop.py` 版本断言改为动态读取 `hcb.py:__version__`；`skill/SKILL*.md` 补充桌面客户端与安装包说明并用 `python scripts/install-skills.py` 同步 11 个本地技能目录。
+
+**Windows 安装包构建**：在 `desktop/` 下经 MSVC `vcvars64.bat` 与 `%USERPROFILE%\.cargo\bin` 环境执行 `npx --yes @tauri-apps/cli@2 build --bundles nsis,msi`（tauri-cli 2.13.1，自动下载 NSIS 3.13 与 WiX 3.14 工具链）成功产出：NSIS 安装包 `desktop/src-tauri/target/release/bundle/nsis/Patchbay_0.4.0_x64-setup.exe`（2,047,079 字节 / 1.95 MiB）、MSI 安装包 `desktop/src-tauri/target/release/bundle/msi/Patchbay_0.4.0_x64_en-US.msi`（3,125,248 字节 / 2.98 MiB），并保留便携版 `desktop/src-tauri/target/release/patchbay-desktop.exe`（9,217,024 字节）。三类构建产物均位于被 `.gitignore` 忽略的 `target/` 下，不入库，仅作为 GitHub Release `v0.4.0` 附件上传。
+
+**验证**：`python -m unittest discover -s tests` 457 项通过（含 `test_version`、`test_docs_contract`、`test_desktop`）；`cargo test`（`desktop/src-tauri`）8 项通过；`python hcb.py --version` 输出 `hcb 0.4.0`；`python scripts/install-skills.py` 11 个目标同步（复跑 up-to-date=11）；`git diff --check` 通过；`gh auth status` 已登录 `chenyuyu6666`。
+
+**发布**：发布分支 `release/v0.4.0` 以 `release(version): bump to v0.4.0` 提交，经 `--no-ff` 合并回 `main`（`merge(release): release/v0.4.0 → main`）并删除分支；创建 annotated tag `v0.4.0`，推送 `main` 与标签到 GitHub，随后通过 `gh release create v0.4.0` 创建 GitHub Release 并上传 NSIS 安装包、MSI 安装包与便携版 `patchbay-desktop.exe` 附件。`stash@{0}` 按用户明确要求保留不删。
+
 ## 第三十轮：Tauri v2（Rust）原生桌面客户端壳（2026-12-31，未发布，留在 main）
 
 **现场记录**：双轨重构第二阶段要求在 `desktop/` 搭建 Tauri v2 + Rust 原生桌面客户端外壳，100% 复用刚升级完的监控台页面，同时绝不能破坏纯 Python CLI 的零依赖测试。本机 Rust 工具链 `rustc 1.101.0` / `cargo 1.101.0` 位于 `%USERPROFILE%\.cargo\bin`，MSVC Build Tools 位于 `D:\AIWorkspace\Tools\vs-buildtools`。

@@ -4,11 +4,14 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased — 2026-12-31
+## [0.4.0] - 2026-12-31
 
-Room UI interaction upgrade (Linear / Slack style): global command palette, message hover
-actions with reply-to, `@` mention autocomplete, zero-CDN Markdown rendering, left-rail
-unread badges and cleaned member working directories.
+The native desktop and interaction release: a Linear / Slack / Raycast-style room UI upgrade
+(global `Ctrl+K` command palette, `@` mention autocomplete, hover reply-to / copy / only-TA
+actions, zero-CDN Markdown rendering, unread badges and cleaned working directories) plus the
+first **Tauri v2 + Rust native desktop client** for Windows with a system tray, a supervised
+background service (spawn, `/api/rooms` readiness probe, `kill()` + `wait()` cleanup) and a
+Windows installer published as a GitHub Release asset.
 
 ### Added
 
@@ -41,7 +44,7 @@ unread badges and cleaned member working directories.
 - Message bodies render through `renderMarkdown()` instead of the previous inline code
   replacement.
 
-### Desktop shell (Tauri v2, optional)
+### Native desktop client (Tauri v2 + Rust)
 
 - New optional `desktop/` Tauri v2 + Rust desktop shell (`patchbay-desktop.exe`) that wraps the
   local room console in a native WebView2 window without changing the zero-dependency Python core.
@@ -62,6 +65,10 @@ unread badges and cleaned member working directories.
 - `tests/test_desktop.py` adds 9 stdlib-only contract tests for the scaffold, config identity,
   Rust safety contracts, icons and `.gitignore`; `.gitignore` now excludes
   `desktop/src-tauri/target/`, `desktop/src-tauri/gen/` and `desktop/node_modules/`.
+- **Windows installer**: the Tauri v2 bundler produces the NSIS installer
+  `Patchbay_0.4.0_x64-setup.exe` and the MSI package `Patchbay_0.4.0_x64_en-US.msi` alongside the
+  portable `patchbay-desktop.exe`. All three are attached to GitHub Release `v0.4.0` as assets;
+  binaries stay out of Git (only the sources and `Cargo.lock` are tracked).
 
 ## v0.3.5 — 2026-12-31
 
