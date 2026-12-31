@@ -167,6 +167,16 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .composer-options select{max-width:230px}
 .composer-options input[type="text"]{width:120px}
 .composer-check{display:inline-flex;align-items:center;gap:4px}
+.composer-targets{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.target-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:2px 8px;font-size:11px;color:var(--text);cursor:pointer}
+.target-chip:hover{border-color:var(--acc)}
+.target-chip.selected{border-color:var(--acc);background:var(--panel2)}
+.target-chip input{margin:0}
+.target-chip.all{font-weight:700}
+.target-chip .role-badge{padding:1px 6px;font-size:11px;border-radius:6px}
+.target-tool{color:var(--muted);font-size:11px}
+.composer-target-count{color:var(--muted);font-size:11px;margin-left:2px}
+.composer-hint{color:var(--dim);font-size:10px}
 .composer-status{margin-left:auto;color:var(--muted);font-size:11px}
 .composer-status.ok{color:var(--ok)}
 .composer-status.error{color:var(--err)}
@@ -251,10 +261,13 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
     <div class="timeline" id="timeline"><div class="empty">正在加载…</div></div>
     <div class="composer" id="composer">
       <textarea id="composerBody" placeholder="输入消息正文…（Ctrl+Enter 发送）" aria-label="消息正文"></textarea>
+      <div class="composer-targets" id="composerTargets" aria-label="收件人（可多选，未选=全体广播）"></div>
       <div class="composer-options">
-        <label>收件人 <select id="composerTo"><option value="">全体成员（广播）</option></select></label>
-        <label>角色 <input id="composerRole" type="text" maxlength="40" placeholder="可选"></label>
-        <label class="composer-check"><input type="checkbox" id="composerNoPush" checked> 仅落盘不推送（安全）</label>
+        <label>我的署名 <input id="composerRole" type="text" maxlength="40" placeholder="默认: 人类指挥官"></label>
+        <label class="composer-check"><input type="checkbox" id="composerLive" checked> 实时推送给在线成员</label>
+        <span class="composer-hint hidden" id="composerLiveHint">仅记录到群聊，不通知任何 AI</span>
+        <label class="composer-check"><input type="checkbox" id="composerResume"> 唤醒离线成员 (WorkBuddy/冷Codex)</label>
+        <span class="composer-hint" id="composerResumeHint">将冷唤醒已开启“允许冷唤醒”权限的离线成员</span>
         <span class="composer-status" id="composerStatus"></span>
         <button class="btn small" id="sendBtn" type="button">发送</button>
       </div>
@@ -326,7 +339,7 @@ var state={
   activeFilters:{}, loadedLimit:{}, pollTimer:null, lastTsByMember:{},
   traceCache:{}, roomToken:0, search:"", narrow:false, roleFilter:"",
   msgQuery:"", sending:false, catalog:[], newRoomSelected:{},
-  addMemberSelected:{}
+  addMemberSelected:{}, composerAll:true, composerSelected:{}
 };
 var PLAT={agy:"Antigravity",claude:"Claude Code",codex:"Codex",zcode:"ZCode",
   dsh:"DeepSeek Harness (DSH)",minimax:"MiniMax",opencode:"OpenCode",
@@ -840,17 +853,57 @@ function appendEvent(e){
   applyRoleFilter();
 }
 
-function renderComposerTargets(){
-  var sel=$("composerTo");if(!sel)return;
-  var current=sel.value||"";
-  var html='<option value="">全体成员（广播）</option>';
+function composerTargetChipHtml(m,checked){
+  var key=(m&&m["key"])||"";
+  var role=resolveMemberRole(m);
+  var platformName=(m&&m.platformLabel)||platLabel((m&&m.platform)||platOf(key));
+  return '<label class="target-chip'+(checked?' selected':'')+'" title="'+esc((m&&m.title)||key)+'">'+
+    '<input type="checkbox" class="composer-target-check" data-member="'+esc(key)+'"'+(checked?' checked':'')+'>'+
+    roleBadgeHtml(role)+'<span class="target-tool">· '+esc(platformName)+'</span></label>';
+}
+function composerSelectedKeys(){
+  var keys=[];
   (state.members||[]).forEach(function(m){
-    var key=m["key"]||"";if(!key)return;
-    var label=(m.platformLabel||platLabel(m.platform||platOf(key)))+" · "+(m.title||shortId(m.id||sidOf(key)));
-    html+='<option value="'+esc(key)+'">'+esc(label)+'</option>';
+    var key=(m&&m["key"])||"";
+    if(key&&state.composerSelected[key])keys.push(key);
   });
-  sel.innerHTML=html;
-  if(current&&(state.members||[]).some(function(m){return m["key"]===current;}))sel.value=current;
+  return keys;
+}
+function composerTargetsSummary(){
+  if(state.composerAll)return "全体成员（广播）";
+  var keys=composerSelectedKeys();
+  if(!keys.length)return "未选单项=全体广播";
+  return "已选 "+keys.length+" 人";
+}
+function updateComposerWakeState(){
+  var liveEl=$("composerLive"),resumeEl=$("composerResume");
+  var liveOn=liveEl?!!liveEl.checked:true;
+  if(resumeEl){
+    resumeEl.disabled=!liveOn;
+    if(!liveOn)resumeEl.checked=false;
+  }
+  var liveHint=$("composerLiveHint");
+  if(liveHint&&liveHint.classList)liveHint.classList.toggle("hidden",liveOn);
+  var resumeHint=$("composerResumeHint");
+  if(resumeHint&&resumeHint.classList)resumeHint.classList.toggle("hidden",!liveOn);
+}
+function renderComposerTargets(){
+  var box=$("composerTargets");if(!box)return;
+  var selected={};
+  (state.members||[]).forEach(function(m){
+    var key=(m&&m["key"])||"";
+    if(key&&state.composerSelected[key])selected[key]=true;
+  });
+  state.composerSelected=state.composerAll?{}:selected;
+  var html='<label class="target-chip all'+(state.composerAll?' selected':'')+'">'+
+    '<input type="checkbox" id="composerAll"'+(state.composerAll?' checked':'')+'> 全体成员（广播）</label>';
+  (state.members||[]).forEach(function(m){
+    var key=(m&&m["key"])||"";if(!key)return;
+    html+=composerTargetChipHtml(m,!!state.composerSelected[key]);
+  });
+  html+='<span class="composer-target-count" id="composerTargetCount">'+esc(composerTargetsSummary())+'</span>';
+  box.innerHTML=html;
+  updateComposerWakeState();
 }
 
 async function sendComposerMessage(){
@@ -863,10 +916,16 @@ async function sendComposerMessage(){
     if(statusEl){statusEl.textContent="请输入消息正文";statusEl.className="composer-status error";}
     return;
   }
-  var toSel=$("composerTo");
-  var to=toSel&&toSel.value?[toSel.value]:null;
-  var noPushEl=$("composerNoPush");
-  var noPush=noPushEl?!!noPushEl.checked:true;
+  var to=null;
+  if(!state.composerAll){
+    var selected=composerSelectedKeys();
+    if(selected.length)to=selected;
+  }
+  var liveEl=$("composerLive");
+  var live=liveEl?!!liveEl.checked:true;
+  var noPush=!live;
+  var resumeEl=$("composerResume");
+  var resume=noPush?false:(resumeEl?!!resumeEl.checked:false);
   var roleEl=$("composerRole");
   var role=roleEl&&String(roleEl.value||"").trim()?String(roleEl.value).trim():null;
   state.sending=true;
@@ -875,7 +934,7 @@ async function sendComposerMessage(){
   try{
     var res=await fetch("/api/rooms/"+encodeURIComponent(state.room)+"/send",{
       method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({body:body,to:to,noPush:noPush,role:role})
+      body:JSON.stringify({body:body,to:to,noPush:noPush,resume:resume,role:role})
     });
     var data=null;try{data=await res.json();}catch(e){}
     if(!res.ok||!data||data.ok===false){
@@ -891,7 +950,11 @@ async function sendComposerMessage(){
       updateRoomItem(state.room,state.lastSeq);
       var tl=$("timeline");if(tl)tl.scrollTop=tl.scrollHeight;
     }
-    if(statusEl){statusEl.textContent=noPush?"已发送（仅落盘）":"已发送";statusEl.className="composer-status ok";}
+    if(statusEl){
+      statusEl.textContent=noPush?"已发送（仅记录到群聊，不通知 AI）":
+        (resume?"已发送（已请求唤醒离线成员）":"已发送");
+      statusEl.className="composer-status ok";
+    }
   }catch(e){
     if(statusEl){statusEl.textContent="发送失败："+e.message;statusEl.className="composer-status error";}
   }finally{
@@ -1042,6 +1105,7 @@ async function selectRoom(room){
   state.lastSeq=0;state.eventsRef=[];state.lastTsByMember={};
   state.traceCache={};state.activeFilters={};state.loadedLimit={};
   state.roleFilter="";state.msgQuery="";
+  state.composerAll=true;state.composerSelected={};
   var msgSearch=$("msgSearch");if(msgSearch)msgSearch.value="";
   history.replaceState(null,"","?room="+encodeURIComponent(room));
   $("timeline").innerHTML='<div class="empty">正在加载完整历史记录…</div>';
@@ -1544,6 +1608,28 @@ function bindEvents(){
     applyRoleFilter();
   });
   $("sendBtn").addEventListener("click",sendComposerMessage);
+  $("composerLive").addEventListener("change",updateComposerWakeState);
+  $("composerResume").addEventListener("change",updateComposerWakeState);
+  $("composerTargets").addEventListener("change",function(ev){
+    var t=ev.target;
+    if(t&&t.id==="composerAll"){
+      state.composerAll=!!t.checked;
+      if(state.composerAll)state.composerSelected={};
+      renderComposerTargets();
+      return;
+    }
+    if(t&&t.classList&&t.classList.contains("composer-target-check")){
+      var key=t.getAttribute("data-member")||"";
+      if(t.checked){
+        state.composerAll=false;
+        if(key)state.composerSelected[key]=true;
+      }else if(key){
+        delete state.composerSelected[key];
+      }
+      renderComposerTargets();
+    }
+  });
+  updateComposerWakeState();
   $("composerBody").addEventListener("keydown",function(ev){
     if((ev.ctrlKey||ev.metaKey)&&ev.key==="Enter"){
       ev.preventDefault();

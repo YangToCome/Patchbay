@@ -1148,6 +1148,10 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         if not isinstance(no_push, bool):
             return self._send_json(400, {
                 "ok": False, "error": "invalid_no_push"})
+        resume = data.get("resume", False)
+        if not isinstance(resume, bool) or (resume and no_push):
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_resume"})
         member_keys = {
             m.get("key") or room_mod.member_key(m.get("platform"), m.get("id"))
             for m in meta.get("members") or []}
@@ -1181,11 +1185,11 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         except room_mod.RoomError as exc:
             return self._send_json(400, {
                 "ok": False, "error": "invalid_role", "detail": str(exc)})
-        # 安全红线：网页发送永远不触发冷唤醒。
+        # 仅在实时推送且目标成员 allowResume=true 时才允许冷唤醒离线成员。
         verdict = room_mod.send_event(
             room, body, sender=UI_SENDER, to=targets, no_push=no_push,
-            resume=False, pusher=getattr(self.server, "pusher", None),
-            role=role)
+            resume=resume, pusher=getattr(self.server, "pusher", None),
+            role=role, force_resume=False)
         if not verdict.get("ok"):
             return self._send_json(400, {
                 "ok": False, "error": "send_failed",
@@ -1199,7 +1203,7 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             "room": room, "seq": seq, "eventId": verdict.get("eventId"),
             "deliveries": verdict.get("deliveries") or [],
             "event": event,
-            "detail": {"noPush": no_push, "to": targets, "resume": False,
+            "detail": {"noPush": no_push, "to": targets, "resume": resume,
                        "role": role, "hop": detail.get("hop"),
                        "maxHops": detail.get("maxHops")},
         })
