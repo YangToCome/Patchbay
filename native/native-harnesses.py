@@ -1168,9 +1168,54 @@ def _zcode_provider_env():
     return env
 
 
+def _workbuddy_session_files(sid):
+    """WORKBUDDY_DIRS/projects/**/<sid>.jsonl 的全部现存路径。"""
+    paths = []
+    for base in WORKBUDDY_DIRS:
+        projects = os.path.join(base, "projects")
+        if not os.path.isdir(projects):
+            continue
+        for root, _dirs, files in os.walk(projects):
+            if "%s.jsonl" % sid in files:
+                paths.append(os.path.join(root, "%s.jsonl" % sid))
+    return paths
+
+
+def _workbuddy_session_snapshot(sid):
+    """{path: (mtime_ns, size)}：判定冷唤醒是否真的写入了会话。
+
+    对照 Codex rollout 增长检测（native-send.py::_rollout_snapshot）。
+    """
+    snap = {}
+    for path in _workbuddy_session_files(sid):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        snap[path] = (st.st_mtime_ns, st.st_size)
+    return snap
+
+
+def _workbuddy_session_grew(before, after):
+    """出现新的会话文件，或任一文件 mtime/size 增长 -> 会话被写入。"""
+    for path, sig in after.items():
+        old = before.get(path)
+        if old is None:
+            return True
+        if sig[0] > old[0] or sig[1] > old[1]:
+            return True
+    return False
+
+
 def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
                    timeout=SEND_TIMEOUT, cwd=None):
-    """WorkBuddy：只有冷唤醒（--resume）通道，无鉴权时绝不直投。"""
+    """WorkBuddy：只有冷唤醒（--resume）通道，无鉴权时绝不直投。
+
+    正文走 `--` 之后的位置参数：lite CLI 读 stdin 首字节只有 500ms 超时，
+    冷启动稍慢就读不到（hasPrompt=false），CLI 只回放旧历史并 exit 0
+    （2026-12-31 实测）。调用前后对会话 .jsonl 做大小/mtime 快照：退出码 0
+    但会话完全没有增长时绝不报 sent，按 failed 处理。
+    """
     channel = _CHANNEL["workbuddy"]
     if not resume:
         return _needs_resume("workbuddy", sid)
@@ -1184,13 +1229,27 @@ def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
                              "codebuddy-lite-wb.mjs")
     resolved = canonical_id("workbuddy", sid)
     sid = resolved or sid
-    cmd = [node, script, "-p", "--resume", sid, "--output-format", "json"]
+    cmd = [node, script, "-p", "--resume", sid, "--output-format", "json",
+           "--", body or ""]
     workdir = cwd or (find_session("workbuddy", sid) or {}).get("cwd")
     config_dir = _workbuddy_config_dir(sid)
     env = {"CODEBUDDY_SESSION_ID": sid} if resolved else {}
     if config_dir:
         env["CODEBUDDY_CONFIG_DIR"] = config_dir
-    return _run_cli(cmd, body, timeout, channel, env=env, cwd=workdir)
+    before = _workbuddy_session_snapshot(sid)
+    verdict = _run_cli(cmd, None, timeout, channel, env=env, cwd=workdir)
+    if verdict.get("status") != "sent":
+        return verdict
+    after = _workbuddy_session_snapshot(sid)
+    if _workbuddy_session_grew(before, after):
+        return verdict
+    detail = dict(verdict.get("detail") or {})
+    detail.pop("visibleInDesktop", None)
+    detail["reason"] = "workbuddy_resume_no_session_growth"
+    detail["note"] = ("CLI 退出码为 0，但目标会话的 .jsonl 没有任何增长——"
+                      "本次冷唤醒没有写入新回合（CLI 可能只回放了旧历史），"
+                      "按未投递处理")
+    return _verdict("failed", channel, **detail)
 
 
 def send_dsh(sid, body, resume=False, bypass_sandbox=False,

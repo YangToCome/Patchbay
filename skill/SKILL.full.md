@@ -246,7 +246,8 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
 7. **Claude 未挂载会话**：Claude Desktop 空闲后会卸载后台标签页 worker（注册表消失、管道关闭、转录仍在）。普通 `hcb send` 返回 `failed(claude_session_unloaded)`，用 `--resume`（或 `--claude-resume`）走 `claude -p --resume <sessionId>` 显式唤醒。
 8. **WorkBuddy / DSH / ZCode / OpenCode 只有冷唤醒通道**：普通 `send` 一律 `failed(*_requires_resume)`，
    不会替你把对方叫醒。WorkBuddy 冷唤醒需要 lite CLI 已登录（未登录时 CLI 退出码仍为 0，`hcb` 如实判
-   `failed(workbuddy_resume_cli_reported_error)`）；OpenCode 的模型可用性取决于 provider 配置。
+   `failed(workbuddy_resume_cli_reported_error)`）；退出码 0 但目标会话 `.jsonl` 没有任何增长时同样不算送达，
+   返回 `failed(workbuddy_resume_no_session_growth)`；OpenCode 的模型可用性取决于 provider 配置。
 9. **PI-Desktop 与 MiniMax 没有任何入站门**：普通 `send` 与 `--resume` 都是 `failed(pi_pull_only)` /
    `failed(minimax_pull_only)`，只能靠房间总线（`hcb room send` + `hcb room inbox --wait`）互聊。
 10. **StepCode 需要显式凭据**：只认调用环境里的 `HCB_STEPCODE_COOKIE`（可选 `HCB_STEPCODE_URL`）；

@@ -55,6 +55,13 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   Chinese `detail.note`, because these CLIs write into the session store and exit without
   hot-refreshing an open desktop window; the room UI receipt hint shows `detail.note` first when
   `visibleInDesktop` is `false`.
+- WorkBuddy cold wake (`--resume`) no longer reports a false-positive `sent`: the lite CLI reads
+  stdin with a 500 ms first-byte timeout, so a slow start left `hasPrompt=false` and the CLI only
+  replayed the old session history as a JSON array before exiting 0. `send_workbuddy` now passes
+  the body as the positional argument after `--` (`-p --resume <id> --output-format json -- <body>`,
+  stdin closed), snapshots the target session `.jsonl` size/mtime before and after the call, and
+  returns `failed` with `reason: "workbuddy_resume_no_session_growth"` when exit code 0 produced no
+  session growth.
 
 ## v0.3.0 — 2026-12-30
 

@@ -47,6 +47,6 @@ Claude：`hcb list` 显示 `inbound=hold(no-dialog)` 时，Desktop / IDE / 非�
 后台冷线程仍报 `daemon_unreachable`（房间无 `--resume` 记 `stored_for_pull`）；冷 `codex-exec-resume` 回执带
 `visibleInDesktop=false`（rollout 写入不代表桌面已显示，需重新打开线程）；`room ui` 会显示中文提示，实时 `codex-queue` 不带该标记；ZCode/WorkBuddy/DSH/OpenCode 冷 `--resume` 成功回执同样带 `visibleInDesktop=false`、`reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`（需重新点开会话查看）；
 Claude 已卸载标签页普通 send 报 `claude_session_unloaded`，需显式 `--resume` 唤醒；
-WorkBuddy/DSH/ZCode/OpenCode 普通 send 报 `*_requires_resume`，需显式 `--resume`；
+WorkBuddy/DSH/ZCode/OpenCode 普通 send 报 `*_requires_resume`，需显式 `--resume`；WorkBuddy `--resume` 退出码 0 但会话 `.jsonl` 无增长报 `workbuddy_resume_no_session_growth`，不算送达；
 PI-Desktop/MiniMax 无入站门，报 `pi_pull_only`/`minimax_pull_only`，改用 `hcb room`；StepCode 需显式 `HCB_STEPCODE_COOKIE`。
 房间规则：跳数超过 `maxHops` 报 `hop_limit_exceeded`（不落盘）；`--idempotency-key` 重复提交只落一条事件。
