@@ -66,6 +66,12 @@ class _StepCodeHandler(BaseHTTPRequestHandler):
 
 class _TempCase(unittest.TestCase):
     def setUp(self):
+        provider_env = mock.patch.dict(os.environ)
+        provider_env.start()
+        self.addCleanup(provider_env.stop)
+        for key in ("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+                    "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"):
+            os.environ.pop(key, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = self.tmp.name
         self.addCleanup(self.tmp.cleanup)
