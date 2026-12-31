@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -227,6 +228,10 @@ class _UICase(unittest.TestCase):
             "if(typeof fmtClock==='function')globalThis.__ui.fmtClock=fmtClock;"
             "if(typeof updateMemberStrip==='function')globalThis.__ui.updateMemberStrip=updateMemberStrip;"
             "if(typeof focusMemberCard==='function')globalThis.__ui.focusMemberCard=focusMemberCard;"
+            "if(typeof loadModels==='function')globalThis.__ui.loadModels=loadModels;"
+            "if(typeof memberModelOptions==='function')globalThis.__ui.memberModelOptions=memberModelOptions;"
+            "if(typeof modelPickerHtml==='function')globalThis.__ui.modelPickerHtml=modelPickerHtml;"
+            "if(typeof refreshModelPickers==='function')globalThis.__ui.refreshModelPickers=refreshModelPickers;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -2868,6 +2873,175 @@ const item = ui.catalogItemHtml({key:"codex:t1", platform:"codex",
 if(item.indexOf("checked") < 0 || item.indexOf("任务") < 0 ||
    item.indexOf("gpt-5.4") < 0) throw new Error("catalog item wrong: " + item);
 console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+
+class ModelDiscoveryTests(unittest.TestCase):
+    """Read-only local model discovery backed by /api/models."""
+
+    def setUp(self):
+        self.ui = support.load("room_ui")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.codex = os.path.join(self.root, "codex", "config.toml")
+        self.claude = os.path.join(self.root, "claude", "settings.json")
+        self.zcode = os.path.join(self.root, "zcode", "cli", "db", "db.sqlite")
+        for attr, val in (("CODEX_CONFIG_PATH", self.codex),
+                          ("CLAUDE_SETTINGS_PATH", self.claude),
+                          ("ZCODE_DB_PATH", self.zcode)):
+            patcher = mock.patch.object(self.ui, attr, val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+    def _write_zcode(self, rows):
+        os.makedirs(os.path.dirname(self.zcode), exist_ok=True)
+        con = sqlite3.connect(self.zcode)
+        try:
+            con.execute(
+                "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT, "
+                "time_created INTEGER)")
+            for idx, (data, ts) in enumerate(rows):
+                con.execute(
+                    "INSERT INTO message VALUES (?,?,?,?)",
+                    ("m%d" % idx, "s1", data, ts))
+            con.commit()
+        finally:
+            con.close()
+
+    def test_discover_models_merges_catalog_and_read_only_local_configs(self):
+        self._write(self.codex,
+                    'model = "gpt-5.4"\n# model = "commented-model"\n'
+                    '[profiles.fast]\nmodel = "gpt-5.3-codex"\n')
+        self._write(self.claude, json.dumps({
+            "model": "claude-opus-4-6",
+            "env": {"ANTHROPIC_TOKEN": "must-not-leak-secret",
+                    "model": "nested-must-not-appear"}}))
+        self._write_zcode([
+            (json.dumps({"role": "assistant", "modelID": "glm-5"}), 2000),
+            (json.dumps({"role": "assistant", "model": {"id": "glm-4.6"}}), 1000),
+            ("not-json", 1500),
+        ])
+        catalog = {
+            "codex:t1": {"platform": "codex", "model": "gpt-5.4"},
+            "codex:t2": {"platform": "codex", "model": "gpt-5.4"},
+            "codex:t3": {"platform": "codex", "model": "  "},
+            "claude:c1": {"platform": "claude", "model": "claude-sonnet-4-6"},
+            "workbuddy:w1": {"platform": "workbuddy", "model": "glm-5"},
+        }
+        with mock.patch.object(self.ui, "get_catalog", return_value=catalog):
+            res = self.ui.discover_models()
+        self.assertEqual(set(res["byPlatform"]["codex"]),
+                         {"gpt-5.4", "gpt-5.3-codex"})
+        self.assertEqual(len(res["byPlatform"]["codex"]), 2)
+        self.assertEqual(set(res["byPlatform"]["claude"]),
+                         {"claude-opus-4-6", "claude-sonnet-4-6"})
+        self.assertEqual(res["byPlatform"]["workbuddy"], ["glm-5"])
+        self.assertIn("glm-5", res["byPlatform"]["zcode"])
+        self.assertIn("glm-4.6", res["byPlatform"]["zcode"])
+        self.assertEqual(set(res["all"]), {
+            "gpt-5.4", "gpt-5.3-codex", "claude-opus-4-6",
+            "claude-sonnet-4-6", "glm-5", "glm-4.6"})
+        dumped = json.dumps(res, ensure_ascii=False)
+        self.assertNotIn("commented-model", dumped)
+        self.assertNotIn("must-not-leak-secret", dumped)
+        self.assertNotIn("nested-must-not-appear", dumped)
+
+    def test_discover_models_degrades_silently_when_sources_fail(self):
+        self._write(self.codex, "not valid toml [[[ model = ???\n")
+        self._write(self.claude, "{broken json")
+        os.makedirs(os.path.dirname(self.zcode), exist_ok=True)
+        with open(self.zcode, "wb") as fh:
+            fh.write(b"not a sqlite database")
+        with mock.patch.object(self.ui, "get_catalog",
+                               side_effect=RuntimeError("boom")):
+            res = self.ui.discover_models()
+        self.assertEqual(res, {"byPlatform": {}, "all": []})
+
+
+class ModelDiscoveryApiTests(_UICase):
+    def test_api_models_returns_platform_groups_and_all(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        codex = os.path.join(tmp.name, "config.toml")
+        claude = os.path.join(tmp.name, "settings.json")
+        zcode = os.path.join(tmp.name, "db.sqlite")
+        with open(codex, "w", encoding="utf-8") as fh:
+            fh.write('model = "gpt-5.4"\n')
+        with open(claude, "w", encoding="utf-8") as fh:
+            fh.write('{"model":"claude-opus-4-6"}\n')
+        with mock.patch.object(self.ui, "CODEX_CONFIG_PATH", codex), \
+                mock.patch.object(self.ui, "CLAUDE_SETTINGS_PATH", claude), \
+                mock.patch.object(self.ui, "ZCODE_DB_PATH", zcode), \
+                mock.patch.object(self.ui, "get_catalog", return_value={
+                    "codex:t1": {"platform": "codex", "model": "gpt-5.3-codex"}}):
+            status, data = self.get_json("/api/models")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertIsInstance(data["byPlatform"], dict)
+        self.assertEqual(data["byPlatform"]["codex"],
+                         ["gpt-5.3-codex", "gpt-5.4"])
+        self.assertEqual(data["byPlatform"]["claude"], ["claude-opus-4-6"])
+        self.assertIn("gpt-5.4", data["all"])
+        self.assertIn("claude-opus-4-6", data["all"])
+
+
+class DynamicModelUiTests(_UICase):
+    def test_ui_has_no_hardcoded_model_presets_and_uses_models_api(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for fake in ("gpt-5.4", "gpt-5.3-codex", "claude-opus-4-6",
+                     "claude-sonnet-4-6", "MODEL_PRESETS"):
+            self.assertNotIn(fake, html)
+        for token in ("/api/models", "未探测到该工具的本地模型，可直接手动输入",
+                      "model-preset-select", "model-preset", "loadModels",
+                      "memberModelOptions", "refreshModelPickers"):
+            self.assertIn(token, html, "dynamic model token missing: %s" % token)
+
+    def test_ui_models_api_renders_platform_models_with_cache_and_fallback(self):
+        probe = r"""
+(async function(){
+const ui = globalThis.__ui;
+if(typeof ui.loadModels !== "function" || typeof ui.memberModelOptions !== "function" ||
+   typeof ui.refreshModelPickers !== "function") throw new Error("model helpers not exported");
+let calls = [];
+globalThis.fetch = async function(url){
+  calls.push(url);
+  if(url === "/api/models") return {ok:true, status:200, json:async function(){
+    return {ok:true, byPlatform:{codex:["gpt-5.4","gpt-5.3-codex"],claude:["claude-opus-4-6"]},
+      all:["gpt-5.4","gpt-5.3-codex","claude-opus-4-6"]};
+  }};
+  throw new Error("unexpected fetch " + url);
+};
+ui.state.models = {byPlatform:{}, all:[], loaded:false};
+await ui.loadModels(false);
+if(calls.length !== 1 || calls[0] !== "/api/models") throw new Error("models api not fetched: " + JSON.stringify(calls));
+const codexCard = ui.memberCardHtml({key:"codex:t1",platform:"codex",id:"t1",
+  title:"任务",role:"member",state:"idle",model:"gpt-5.4",configuredModel:"gpt-5.4"});
+if(codexCard.indexOf('class="model-preset-select"') < 0) throw new Error("missing model select");
+if(codexCard.indexOf("gpt-5.4") < 0 || codexCard.indexOf("gpt-5.3-codex") < 0) throw new Error("codex models not rendered: " + codexCard);
+if(codexCard.indexOf("claude-opus-4-6") >= 0) throw new Error("cross-platform models leaked: " + codexCard);
+const claudeCard = ui.memberCardHtml({key:"claude:c1",platform:"claude",id:"c1",
+  title:"Claude",role:"member",state:"idle",model:"claude-custom-local"});
+if(claudeCard.indexOf("claude-opus-4-6") < 0 || claudeCard.indexOf("claude-custom-local") < 0) throw new Error("configured model not included: " + claudeCard);
+if((claudeCard.match(/class="btn small model-preset"/g) || []).length !== 2) throw new Error("quick model chips not dynamic: " + claudeCard);
+await ui.loadModels(false);
+if(calls.length !== 1) throw new Error("models cache not used: " + JSON.stringify(calls));
+await ui.loadModels(true);
+if(calls.length !== 2) throw new Error("force refresh not fetched: " + JSON.stringify(calls));
+ui.state.models = {byPlatform:{}, all:[], loaded:true};
+const emptyCard = ui.memberCardHtml({key:"agy:a1",platform:"agy",id:"a1",
+  title:"Antigravity",role:"member",state:"idle"});
+if(emptyCard.indexOf("未探测到该工具的本地模型，可直接手动输入") < 0) throw new Error("empty platform hint missing: " + emptyCard);
+if(emptyCard.indexOf("model-input") < 0) throw new Error("manual model input missing: " + emptyCard);
+console.log("OK");
+})().catch(function(e){ console.error(e); process.exit(1); });
 """
         self.run_ui_probe(probe)
 

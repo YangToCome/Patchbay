@@ -270,5 +270,88 @@ class DesktopPathDiscoveryTests(unittest.TestCase):
             self.assertEqual(Path(data["repoRoot"]).resolve(), ROOT.resolve())
 
 
+class CrossPlatformDesktopTests(unittest.TestCase):
+    def test_rust_lib_uses_platform_guards_and_posix_python3_fallback(self):
+        lib = _read(SRC_TAURI / "src" / "lib.rs")
+        self.assertIn("#[cfg(windows)]\nuse std::os::windows::process::CommandExt;", lib)
+        self.assertIn("#[cfg(windows)]\nconst CREATE_NO_WINDOW", lib)
+        self.assertIn("#[cfg(not(windows))]", lib)
+        self.assertIn("python3", lib)
+        self.assertIn("USERPROFILE", lib)
+        self.assertIn("HOME", lib)
+        self.assertIn("pub fn home_dir", lib)
+        self.assertIn("pub fn python_binary_candidates", lib)
+        self.assertIn("pick_python_from_path", lib)
+        # creation_flags must be compiled only inside #[cfg(windows)].
+        marker = "command.creation_flags(CREATE_NO_WINDOW);"
+        idx = lib.index(marker)
+        before = lib[:idx]
+        self.assertGreater(before.rfind("#[cfg(windows)]"), before.rfind("#[cfg(not(windows))]"))
+
+    def test_find_app_browser_supports_macos_and_linux(self):
+        ui = support.load("room_ui")
+        chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        edge = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+        with mock.patch.dict(os.environ, {"HCB_UI_BROWSER": ""}, clear=False):
+            found = ui._find_app_browser(
+                platform="darwin", isfile=lambda path: path == chrome,
+                which=lambda name: None)
+            self.assertEqual(found, chrome)
+            found_edge = ui._find_app_browser(
+                platform="darwin", isfile=lambda path: path == edge,
+                which=lambda name: None)
+            self.assertEqual(found_edge, edge)
+            found_linux = ui._find_app_browser(
+                platform="linux", isfile=lambda path: False,
+                which=lambda name: ("/usr/bin/" + name)
+                if name in ("google-chrome", "chromium") else None)
+            self.assertEqual(found_linux, "/usr/bin/google-chrome")
+            found_chromium = ui._find_app_browser(
+                platform="linux", isfile=lambda path: False,
+                which=lambda name: "/snap/bin/chromium"
+                if name == "chromium" else None)
+            self.assertEqual(found_chromium, "/snap/bin/chromium")
+            found_edge_linux = ui._find_app_browser(
+                platform="linux", isfile=lambda path: False,
+                which=lambda name: "/usr/bin/microsoft-edge"
+                if name == "microsoft-edge" else None)
+            self.assertEqual(found_edge_linux, "/usr/bin/microsoft-edge")
+            self.assertIsNone(ui._find_app_browser(
+                platform="linux", isfile=lambda path: False,
+                which=lambda name: None))
+
+    def test_tauri_bundle_targets_cover_three_platforms(self):
+        base = json.loads(_read(SRC_TAURI / "tauri.conf.json"))
+        self.assertTrue(base["bundle"]["active"])
+        self.assertEqual(base["bundle"]["targets"], "all")
+        expected = {
+            "windows": {"nsis", "msi"},
+            "macos": {"dmg", "app"},
+            "linux": {"deb", "appimage"},
+        }
+        for platform, targets in expected.items():
+            path = SRC_TAURI / ("tauri.%s.conf.json" % platform)
+            self.assertTrue(path.is_file(),
+                            "missing platform bundle config: %s" % path.name)
+            conf = json.loads(_read(path))
+            self.assertEqual(set(conf["bundle"]["targets"]), targets)
+
+    def test_release_workflow_covers_tests_three_platform_builds_and_upload(self):
+        path = ROOT / ".github" / "workflows" / "release-desktop.yml"
+        self.assertTrue(path.is_file(), "missing GitHub Actions workflow")
+        text = _read(path)
+        for token in (
+                "push:", "tags:", "- \"v*\"", "workflow_dispatch:",
+                "permissions:", "contents: write",
+                "ubuntu-latest", "macos-latest", "windows-latest",
+                "python -m unittest discover -s tests", "cargo test",
+                "libwebkit2gtk-4.1-dev", "libayatana-appindicator3-dev",
+                "aarch64-apple-darwin", "x86_64-apple-darwin",
+                "nsis", "msi", "dmg", "deb", "appimage",
+                "tauri-apps/tauri-action@v0", "GITHUB_TOKEN",
+                "test:", "build-desktop:"):
+            self.assertIn(token, text, "release workflow missing %s" % token)
+
+
 if __name__ == "__main__":
     unittest.main()
