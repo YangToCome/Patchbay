@@ -187,7 +187,12 @@ class _UICase(unittest.TestCase):
             "memberPermissions:memberPermissions,"
             "permBadgeHtml:permBadgeHtml,"
             "modelLabel:modelLabel,"
-            "catalogItemHtml:catalogItemHtml};"
+            "catalogItemHtml:catalogItemHtml,"
+            "renderComposerTargets:renderComposerTargets,"
+            "composerTargetChipHtml:composerTargetChipHtml,"
+            "composerSelectedKeys:composerSelectedKeys,"
+            "composerTargetsSummary:composerTargetsSummary,"
+            "updateComposerWakeState:updateComposerWakeState};"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -540,12 +545,13 @@ class ComposerSendTests(_UICase):
         self.assertEqual(evt["platformLabel"], "Web 监控台")
         self.assertEqual(evt["seq"], 3)
         self.assertEqual(calls, [])
+        self.assertIs(data["detail"]["resume"], False)
         self.assertTrue(all(
             d["delivery"] in ("stored_pull_only", "stored_for_pull")
             for d in evt["deliveries"]))
         self.assertEqual(self.room.read_events("demo")[-1]["from"], "user:ui")
 
-    def test_post_send_no_push_false_never_resumes_and_targets_member(self):
+    def test_post_send_no_push_false_resume_true_targets_member(self):
         calls = []
 
         def pusher(member, payload):
@@ -556,6 +562,8 @@ class ComposerSendTests(_UICase):
 
         self.httpd.pusher = pusher
         target = "claude:" + self.claude_sid
+        self.room.set_member_config(
+            "demo", target, permissions={"accessLevel": "admin"})
         status, data = self.post_json(
             "/api/rooms/demo/send",
             {"body": "定向指令", "to": [target], "noPush": False,
@@ -563,13 +571,65 @@ class ComposerSendTests(_UICase):
             {"Origin": self._origin()})
         self.assertEqual(status, 200, data)
         self.assertEqual(data["status"], "sent")
+        self.assertIs(data["detail"]["resume"], True)
         evt = data["event"]
         self.assertEqual(evt["to"], [target])
         self.assertEqual(evt["displayRole"], "主控")
         self.assertEqual(evt["explicitRole"], "主控")
         self.assertEqual([c["key"] for c in calls], [target])
-        self.assertIs(calls[0]["resume"], False)
+        self.assertIs(calls[0]["resume"], True)
         self.assertIn("定向指令", calls[0]["body"])
+
+    def test_post_send_resume_respects_allow_resume_permission(self):
+        calls = []
+
+        def pusher(member, payload):
+            calls.append({"key": member["key"],
+                          "resume": payload.get("resume")})
+            return {"delivery": "sent", "channel": "fake-channel"}
+
+        self.httpd.pusher = pusher
+        allowed = "claude:" + self.claude_sid
+        denied = "agy:" + self.agy_sid
+        self.room.set_member_config(
+            "demo", allowed, permissions={"accessLevel": "admin"})
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "唤醒检查", "to": [denied], "noPush": False,
+             "resume": True}, {"Origin": self._origin()})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(calls[0]["key"], denied)
+        self.assertIs(calls[0]["resume"], False)
+        calls.clear()
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "唤醒检查", "to": [allowed], "noPush": False,
+             "resume": True}, {"Origin": self._origin()})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(calls[0]["key"], allowed)
+        self.assertIs(calls[0]["resume"], True)
+
+    def test_post_send_resume_respects_legacy_member_default_permissions(self):
+        calls = []
+
+        def pusher(member, payload):
+            calls.append({"key": member["key"],
+                          "resume": payload.get("resume")})
+            return {"delivery": "sent", "channel": "fake-channel"}
+
+        meta = self.room.read_meta("demo")
+        for member in meta["members"]:
+            member.pop("permissions", None)
+        self.room.write_meta("demo", meta)
+        self.httpd.pusher = pusher
+        target = "agy:" + self.agy_sid
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "旧成员唤醒检查", "to": [target], "noPush": False,
+             "resume": True}, {"Origin": self._origin()})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(calls[0]["key"], target)
+        self.assertIs(calls[0]["resume"], False)
 
     def test_post_send_rejects_unsafe_or_invalid_requests(self):
         origin = self._origin()
@@ -598,7 +658,11 @@ class ComposerSendTests(_UICase):
                 ({"body": "x", "role": 123}, "invalid_role"),
                 ({"body": "x", "role": "超" * 41}, "invalid_role"),
                 ({"body": "x", "from": "claude:spoof"}, "invalid_from"),
-                ({"body": "x", "noPush": "false"}, "invalid_no_push")):
+                ({"body": "x", "noPush": "false"}, "invalid_no_push"),
+                ({"body": "x", "resume": "yes"}, "invalid_resume"),
+                ({"body": "x", "resume": 1}, "invalid_resume"),
+                ({"body": "x", "noPush": True, "resume": True},
+                 "invalid_resume")):
             status, data = self.post_json(
                 "/api/rooms/demo/send", payload, {"Origin": origin})
             self.assertEqual(status, 400, (payload, data))
@@ -1132,8 +1196,13 @@ class ComposerUiTests(_UICase):
     def test_ui_exposes_composer_search_and_export_controls(self):
         status, html = self.get("/")
         self.assertEqual(status, 200)
-        for token in ('id="composerBody"', 'id="composerNoPush" checked',
-                      "仅落盘不推送（安全）", 'id="msgSearch"',
+        for token in ('id="composerBody"', 'id="composerTargets"',
+                      'id="composerLive" checked', "实时推送给在线成员",
+                      "仅记录到群聊，不通知任何 AI", 'id="composerResume"',
+                      "唤醒离线成员 (WorkBuddy/冷Codex)",
+                      "将冷唤醒已开启“允许冷唤醒”权限的离线成员",
+                      "我的署名", 'placeholder="默认: 人类指挥官"',
+                      "全体成员（广播）", 'id="msgSearch"',
                       "搜索消息正文…", 'id="exportMdBtn"', "导出 MD",
                       "/send", "new Blob", "URL.createObjectURL",
                       "user:ui", "人类指挥官", "Web 监控台"):
@@ -1220,7 +1289,7 @@ console.log("OK");
 """
         self.run_ui_probe(probe)
 
-    def test_ui_composer_posts_no_push_by_default_and_appends_incrementally(self):
+    def test_ui_composer_live_push_defaults_and_multiselect_targets(self):
         probe = r"""
 (async function(){
 const ui = globalThis.__ui;
@@ -1231,8 +1300,8 @@ function el(extra){
     extra||{});
 }
 els["composerBody"] = el({value:"网页消息"});
-els["composerTo"] = el({value:""});
-els["composerNoPush"] = el({checked:true});
+els["composerLive"] = el({checked:true});
+els["composerResume"] = el({checked:false});
 els["composerRole"] = el({value:""});
 els["composerStatus"] = el({textContent:""});
 els["sendBtn"] = el({disabled:false});
@@ -1263,12 +1332,18 @@ ui.state.rooms = [{room:"demo", topic:"t", members:1, lastSeq:1}];
 ui.state.eventsRef = [{seq:1, from:"claude:s1", tsMs:1798514188000,
   body:"old", displayRole:"主控", explicitRole:"主控",
   platformLabel:"Claude Code", deliveries:[]}];
+ui.state.composerAll = true;
+ui.state.composerSelected = {};
 let captured = null;
+let nextSeq = 1;
 globalThis.fetch = async function(url, opts){
   captured = {url:url, opts:opts};
+  nextSeq += 1;
+  const seq = nextSeq;
+  const bodyText = JSON.parse(opts.body).body;
   return {ok:true, status:200, json:async function(){
-    return {ok:true, action:"room", status:"queued", room:"demo", seq:2,
-      event:{seq:2, from:"user:ui", tsMs:1798514189000, body:"网页消息",
+    return {ok:true, action:"room", status:"queued", room:"demo", seq:seq,
+      event:{seq:seq, from:"user:ui", tsMs:1798514189000, body:bodyText,
         displayRole:"人类指挥官", explicitRole:"",
         platformLabel:"Web 监控台", deliveries:[], to:null}};
   }};
@@ -1276,11 +1351,11 @@ globalThis.fetch = async function(url, opts){
 await ui.sendComposerMessage();
 if(!captured || captured.url !== "/api/rooms/demo/send") throw new Error("wrong send url");
 if(captured.opts.method !== "POST") throw new Error("must POST");
-const sentBody = JSON.parse(captured.opts.body);
+let sentBody = JSON.parse(captured.opts.body);
 if(sentBody.body !== "网页消息") throw new Error("body missing");
-if(sentBody.noPush !== true) throw new Error("default must be no-push");
+if(sentBody.noPush !== false) throw new Error("default live push must send noPush=false");
+if(sentBody.resume !== false) throw new Error("default resume must be false");
 if(sentBody.to !== null) throw new Error("default broadcast to must be null");
-if(Object.prototype.hasOwnProperty.call(sentBody, "resume")) throw new Error("frontend must not send resume");
 if(inserted.length !== 1 || inserted[0].pos !== "beforeend") throw new Error("new message not appended incrementally");
 if(inserted[0].html.indexOf("人类指挥官") < 0 ||
    inserted[0].html.indexOf("Web 监控台") < 0){
@@ -1288,10 +1363,76 @@ if(inserted[0].html.indexOf("人类指挥官") < 0 ||
 }
 if(existingDetails.open !== true) throw new Error("open details was closed");
 if(resets !== 0) throw new Error("timeline was reset");
-if(ui.state.eventsRef.length !== 2 || ui.state.lastSeq !== 2) throw new Error("state not incremented");
+
+// Multi-select member targets + explicit offline wake.
+els["composerBody"].value = "定向唤醒";
+els["composerResume"].checked = true;
+ui.state.composerAll = false;
+ui.state.composerSelected = {"claude:s1":true};
+captured = null;
+await ui.sendComposerMessage();
+sentBody = JSON.parse(captured.opts.body);
+if(JSON.stringify(sentBody.to) !== JSON.stringify(["claude:s1"])) throw new Error("targets not sent: " + JSON.stringify(sentBody));
+if(sentBody.noPush !== false) throw new Error("live push expected");
+if(sentBody.resume !== true) throw new Error("resume flag not forwarded");
+if(els["composerResume"].disabled) throw new Error("resume should be enabled while live push is on");
+
+// Unchecked live push must disable wake and always send resume=false.
+els["composerBody"].value = "仅记录";
+els["composerLive"].checked = false;
+els["composerResume"].checked = true;
+captured = null;
+await ui.sendComposerMessage();
+sentBody = JSON.parse(captured.opts.body);
+if(sentBody.noPush !== true) throw new Error("unchecked live push must send noPush=true");
+if(sentBody.resume !== false) throw new Error("noPush must force resume=false");
+if(Object.prototype.hasOwnProperty.call(sentBody, "resume") === false) throw new Error("resume field missing");
+if(ui.state.eventsRef.length !== 4 || ui.state.lastSeq !== 4) throw new Error("state not incremented");
 if(els["composerBody"].value !== "") throw new Error("composer not cleared");
 console.log("OK");
 })().catch(function(e){ console.error(e); process.exit(1); });
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_composer_target_chips_show_roles_and_tools(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+const box = {innerHTML:""};
+els["composerTargets"] = box;
+ui.state.members = [
+  {key:"claude:s1", platform:"claude", id:"s1", title:"主控会话",
+   role:"首相", displayRole:"首相", platformLabel:"Claude Code",
+   push:true, state:"live"},
+  {key:"codex:t2", platform:"codex", id:"t2", title:"协作会话",
+   role:"member", displayRole:"协作成员", platformLabel:"Codex",
+   push:true, state:"idle"}
+];
+ui.state.composerAll = false;
+ui.state.composerSelected = {"claude:s1":true};
+ui.renderComposerTargets();
+if(box.innerHTML.indexOf('id="composerAll"') < 0) throw new Error("missing broadcast checkbox");
+if(box.innerHTML.indexOf("全体成员（广播）") < 0) throw new Error("missing broadcast label");
+if(box.innerHTML.indexOf('data-member="claude:s1"') < 0 ||
+   box.innerHTML.indexOf("首相") < 0 ||
+   box.innerHTML.indexOf("Claude Code") < 0){
+  throw new Error("missing selected member chip: " + box.innerHTML);
+}
+if(box.innerHTML.indexOf('data-member="codex:t2"') < 0 ||
+   box.innerHTML.indexOf("协作成员") < 0 ||
+   box.innerHTML.indexOf("Codex") < 0){
+  throw new Error("missing second member chip: " + box.innerHTML);
+}
+if(box.innerHTML.indexOf("已选 1 人") < 0) throw new Error("missing selected count");
+const keys = ui.composerSelectedKeys();
+if(JSON.stringify(keys) !== JSON.stringify(["claude:s1"])) throw new Error("selected keys wrong: " + JSON.stringify(keys));
+if(ui.composerTargetsSummary() !== "已选 1 人") throw new Error("summary wrong");
+ui.state.composerAll = true;
+if(ui.composerTargetsSummary() !== "全体成员（广播）") throw new Error("broadcast summary wrong");
+ui.state.composerAll = false;
+ui.state.composerSelected = {};
+if(ui.composerTargetsSummary() !== "未选单项=全体广播") throw new Error("empty summary wrong");
+console.log("OK");
 """
         self.run_ui_probe(probe)
 

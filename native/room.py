@@ -277,6 +277,13 @@ def read_meta(name):
         return None
     meta.setdefault("members", [])
     meta.setdefault("maxHops", DEFAULT_MAX_HOPS)
+    for member in meta.get("members") or []:
+        if not isinstance(member, dict):
+            continue
+        if not isinstance(member.get("permissions"), dict):
+            member["permissions"] = dict(DEFAULT_PERMISSIONS)
+        if "model" not in member:
+            member["model"] = ""
     return meta
 
 

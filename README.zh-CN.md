@@ -108,7 +108,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 8,746 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 8,757 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -117,8 +117,9 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 `python hcb.py --version` 输出 `hcb 0.3.0`。本版本新增独立群聊监控台（`hcb room ui`，含角色徽章、
 关键词搜索、Markdown 导出与回环人类发言框）、Codex Desktop 实时 `codex queue` 通道、房间角色体系与
 在线设角色、Codex 冷唤醒桌面可见性提示，并包含十工具路由与身份隔离修复。`main` 上另有一项未发布的
-房间治理增强：窗口内新建/管理房间、成员模型与权限配置（见 [CHANGELOG.md](CHANGELOG.md) 的
-`Unreleased` 章节）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
+房间治理增强：窗口内新建/管理房间、成员模型与权限配置，以及发言框多选收件人与离线唤醒开关（见
+[CHANGELOG.md](CHANGELOG.md) 的 `Unreleased` 章节）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+项目未配置 CI。
 
 ## 运行环境
 
@@ -344,8 +345,13 @@ hcb room history demo --limit 20
 `/member-config`，旧 `/member-role` 保持兼容；`send_event` 会拦截禁言成员的发言与未授权全员广播，
 `fan_out` 不会冷唤醒 `allowResume=false` 的成员。底部发言框以 `user:ui`（显示为 `👤 人类指挥官` / `Web 监控台`）
 调用仅限回环的 `POST /api/rooms/<room>/send`，校验房间、非空且不超过 32 KiB 的正文、房间成员目标、
-角色与 JSON 类型；默认勾选 `仅落盘不推送（安全）`，即使显式取消勾选，后端也始终传 `resume=False`，
-网页按钮绝不冷唤醒会话。发送成功只增量追加新消息，不关闭已展开的折叠框。角色胶囊旁的
+角色与 JSON 类型。收件人区域（`#composerTargets`）是可视化复选框芯片组：`全体成员（广播）` 默认勾选，
+其后列出所有已加入成员的复选框并同时显示角色徽章与工具全称；勾选任意成员会自动取消全体，勾选全体会
+清空单项，不选任何项也按全体广播处理。署名字段改名为 `我的署名`（`默认: 人类指挥官`）。原来易误解的
+“仅落盘不推送”改为两个显式开关：`实时推送给在线成员`（默认勾选，取消后 `noPush=true` 并显示灰字
+`仅记录到群聊，不通知任何 AI`）与 `唤醒离线成员 (WorkBuddy/冷Codex)`（默认不勾选，仅在实时推送开启时
+可用）；勾选唤醒会发送 `resume=true`，后端仅在 `noPush=false` 时接受，`fan_out` 仍只冷唤醒已开启
+`allowResume` 权限的成员。发送成功只增量追加新消息，不关闭已展开的折叠框。角色胶囊旁的
 关键词搜索框与角色筛选叠加，匹配正文、发件人名称或角色；顶栏 `导出 MD` 用浏览器 `Blob` 与
 `URL.createObjectURL` 将当前房间（房间名、Topic、所有消息的 `#seq`、角色、工具全称、时间、正文）
 纯前端导出为 Markdown，零后端写盘。

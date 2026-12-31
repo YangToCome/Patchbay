@@ -215,8 +215,12 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `GET /api/catalog`、`POST /api/rooms`、`/config`、`/delete`、`/members`、`/member-config`，旧
   `/member-role` 保持兼容。Codex 冷唤醒会透传成员配置的 `--codex-model`。`room ui` 仍以角色徽章加
   工具全称展示每条消息，顶部可按角色筛选并与关键词搜索叠加；底部发言框以 `user:ui` 发送（显示
-  “👤 人类指挥官 / Web 监控台”），默认仅落盘不推送，取消勾选也只推在线成员且后端强制
-  `resume=False`，发送成功增量追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。
+  “👤 人类指挥官 / Web 监控台”），收件人区域 `#composerTargets` 是已加入成员的复选框芯片组
+  （默认勾选 `全体成员（广播）`，成员项显示角色徽章与工具全称，可多选定向），`我的署名` 默认为
+  “人类指挥官”。`实时推送给在线成员` 默认勾选（取消则 `noPush=true`，仅记录到群聊不通知任何 AI）；
+  `唤醒离线成员 (WorkBuddy/冷Codex)` 默认不勾选且仅在实时推送时可用，勾选后发送 `resume=true`，
+  但后端仅在 `noPush=false` 时接受，并仍按成员 `allowResume` 权限决定是否真正冷唤醒。发送成功增量
+  追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 

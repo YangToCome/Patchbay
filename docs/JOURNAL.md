@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十四轮：发言框多选收件人与离线唤醒开关（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户在 `quad-demo` 实测监控台发言后反馈：单选 `收件人` 下拉加手填 `角色` 难以直接选择房间内成员与角色；`仅落盘不推送（安全）` 文案不够直白；取消勾选后 Antigravity 与 Claude 立即回复，但 WorkBuddy 与未打开 Codex 未回复，因为 `/api/rooms/<room>/send` 写死了 `resume=False`。
+
+**实现**：`native/room_ui_page.html` 的底部发言框改为 `#composerTargets` 多选复选框芯片组：`全体成员（广播）` 默认勾选，成员项同时展示角色徽章与工具全称，勾选成员自动取消全体、勾选全体清空单项，不选单项也按全体广播；新增已选数量提示，`角色` 改名 `我的署名`（placeholder `默认: 人类指挥官`）。原安全勾选改为两个显式开关：`实时推送给在线成员` 默认勾选（取消则 `noPush=true` 并显示 `仅记录到群聊，不通知任何 AI`）与 `唤醒离线成员 (WorkBuddy/冷Codex)` 默认不勾选且仅在实时推送开启时可用，旁注 `将冷唤醒已开启“允许冷唤醒”权限的离线成员`。`native/room_ui.py` 的 `/send` 接收严格布尔 `resume`，仅在 `noPush=false` 时允许并透传 `send_event(..., resume=resume, force_resume=False)`；`noPush=true` 搭配 `resume=true` 或非布尔值返回 `invalid_resume`。`native/room.py` 的 `read_meta` 为缺少 `permissions` 的旧成员回填 `DEFAULT_PERMISSIONS`（`allowResume=false`），使旧房间成员同样受权限守卫保护且不会默认被冷唤醒。
+
+**验证**：`python -m unittest discover -s tests` 417 项通过；ComposerSendTests、ComposerUiTests、RoomGovernanceTests 定向通过；抽取页面脚本 `node --check`、`python -m py_compile hcb.py native/room.py native/room_ui.py`、`git diff --check` 通过。测试全部使用隔离临时目录、mock 与 Node 探针，未启动真实模型回合。
+
+**范围**：工作分支 `fix/room-ui-composer-targets-and-wake` 按 `test(room)` → `fix(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.0`，未推送、未打标签。
+
 ## 第二十三轮：群聊控制台房间与成员治理（2026-12-31，未发布，留在 main）
 
 **现场记录**：`hcb room ui` 此前只能查看已有房间、角色与轨迹，无法在窗口内新建/管理/删除房间，也无法从本机十工具会话目录拉人/踢人、配置成员模型或设置权限。方案文档 `Doc/Patchbay_群聊控制台房间与成员治理方案.md` 明确要求权限必须在后端真实拦截，而不是只做 UI 展示。
