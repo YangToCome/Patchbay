@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十三轮：群聊控制台房间与成员治理（2026-12-31，未发布，留在 main）
+
+**现场记录**：`hcb room ui` 此前只能查看已有房间、角色与轨迹，无法在窗口内新建/管理/删除房间，也无法从本机十工具会话目录拉人/踢人、配置成员模型或设置权限。方案文档 `Doc/Patchbay_群聊控制台房间与成员治理方案.md` 明确要求权限必须在后端真实拦截，而不是只做 UI 展示。
+
+**实现**：`native/room.py` 新增 `update_room`、白名单限定的 `delete_room`、`set_member_config`（role/model/push/permissions）、`DEFAULT_PERMISSIONS` 与 `admin`/`member`/`observer` 预设；`send_event` 对 `canSend=false` 返回 `member_send_forbidden`，对 `canMentionAll=false` 的全员广播返回 `member_broadcast_forbidden`；`fan_out` 尊重 `allowResume`，显式强制才可绕过。`hcb.py` 在 Codex `--codex-resume` 时透传成员 `model` 为 `--codex-model`。`native/room_ui.py` 新增 `GET /api/catalog`、`POST /api/rooms`、`/config`、`/delete`、`/members`、`/member-config`，全部写接口校验本机回环 Origin/Host；`native/room_ui_page.html` 增加 `+ 新建房间`、`⚙️ 管理房间`、`+ 拉人入群` 与成员 `⚙️ 配置`（角色、模型、权限开关、移出房间），所有更新原地进行，不关闭已展开的 `<details>`。
+
+**验证**：`python -m unittest discover -s tests` 413 项通过；抽取页面脚本 `node --check`、`python -m py_compile hcb.py native/room.py native/room_ui.py`、`git diff --check` 通过。所有测试在隔离临时目录与 mock/Node 探针中执行，未启动真实模型回合。
+
+**范围**：工作分支 `feature/room-ui-governance-and-mgmt` 按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.3.0`，未推送、未打标签。
+
 ## 第二十二轮：v0.3.0 正式发布（2026-12-30）
 
 **发布内容**：将 `hcb.py:__version__` 升级为 `0.3.0`，CHANGELOG 定版 `v0.3.0 — 2026-12-30`，覆盖房间混合路由与身份隔离、Codex Desktop 实时 `codex queue`、独立群聊监控台与十工具折叠执行透视、成员角色体系与在线设角色、Codex 冷唤醒桌面可见性提示、监控台发言框/关键词搜索/Markdown 导出/静态模板拆分。

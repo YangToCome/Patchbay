@@ -205,12 +205,18 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
 - **回信**：房间消息的信封形如
   `[hcb room=demo seq=3 from=claude:<id> hop=1/4 reply="hcb room send demo --from codex:<id> --reply-to evt_xxxx \"...\""]`，
   按它回即可保持链路。
-- **角色**：`room create --members "<platform>:<id>@<角色>"`、`join --role`、`send --role` 与
-  `room role` 写入 `meta.json` 成员角色；重入成员未传角色时保留既有角色。`room ui` 以角色徽章加
+- **角色与房间治理**：`room create --members "<platform>:<id>@<角色>"`、`join --role`、`send --role` 与
+  `room role` 写入 `meta.json` 成员角色；重入成员未传角色时保留既有角色。`room ui` 支持窗口内
+  `+ 新建房间`（本机十工具会话勾选）、`⚙️ 管理房间`（Topic/maxHops 与输入房间名二次确认删除）和
+  `+ 拉人入群`；成员卡 `⚙️ 配置` 可改角色、模型、推送与权限。后端 `send_event` 对 `canSend=false`
+  的成员返回 `member_send_forbidden`，对 `canMentionAll=false` 的全员广播返回
+  `member_broadcast_forbidden`；`fan_out` 不会把 `allowResume=false` 的成员放入冷唤醒路径。
+  `admin`/`member`/`observer` 是权限预设，`permissions` 仍可细粒度覆盖。对应回环 API 为
+  `GET /api/catalog`、`POST /api/rooms`、`/config`、`/delete`、`/members`、`/member-config`，旧
+  `/member-role` 保持兼容。Codex 冷唤醒会透传成员配置的 `--codex-model`。`room ui` 仍以角色徽章加
   工具全称展示每条消息，顶部可按角色筛选并与关键词搜索叠加；底部发言框以 `user:ui` 发送（显示
   “👤 人类指挥官 / Web 监控台”），默认仅落盘不推送，取消勾选也只推在线成员且后端强制
-  `resume=False`，发送成功增量追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。右侧成员卡
-  `✏️ 设角色` 通过仅限本机的 `POST /api/rooms/<room>/member-role` 原子更新角色并实时刷新徽章。
+  `resume=False`，发送成功增量追加不关闭折叠框；顶栏 `导出 MD` 纯前端导出当前房间。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 

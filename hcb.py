@@ -1292,8 +1292,11 @@ def _room_pusher(member, payload):
         if (resume and result.get("status") == "failed" and isinstance(detail, dict)
                 and detail.get("reason") in ("daemon_unreachable", "no root codex session",
                                              "daemon does not know this thread")):
-            result = _room_run_child(cmd[:2] + ["--codex-resume", sid, "--stdin"],
-                                     body, timeout=330)
+            resume_cmd = cmd[:2] + ["--codex-resume", sid, "--stdin"]
+            model = str(member.get("model") or "").strip()
+            if model:
+                resume_cmd += ["--codex-model", model]
+            result = _room_run_child(resume_cmd, body, timeout=330)
         return _delivery_from_verdict(result)
     return {"delivery": "stored_for_pull",
             "detail": {"reason": "no_live_channel", "platform": platform}}
@@ -1453,7 +1456,8 @@ def _room_send(room_mod, args):
                                   idempotency_key=args.idempotency_key,
                                   no_push=args.no_push, resume=args.resume,
                                   pusher=_room_pusher,
-                                  role=getattr(args, "role", None))
+                                  role=getattr(args, "role", None),
+                                  force_resume=bool(args.resume))
     print(json.dumps(verdict, ensure_ascii=False))
     return {"sent": 0, "queued": 0, "failed": 2, "unknown": 3}.get(
         verdict.get("status"), 2)

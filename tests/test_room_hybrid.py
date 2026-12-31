@@ -82,6 +82,32 @@ class HybridRoomTests(unittest.TestCase):
                 self.assertEqual([c.args[0][2] for c in run.call_args_list],
                                  ['--codex'] + (['--codex-resume'] if retry else []))
 
+    def test_codex_resume_passes_configured_model(self):
+        calls = []
+
+        def run(cmd, body, **kwargs):
+            calls.append(cmd)
+            if '--codex-resume' in cmd:
+                return dict(status='sent', channel='codex-exec-resume')
+            return dict(status='failed', detail=dict(reason='daemon_unreachable'))
+
+        with mock.patch.object(self.hcb, '_room_run_child', side_effect=run):
+            result = self.hcb._room_pusher(
+                dict(platform='codex', id='abc', model='gpt-5.4'),
+                dict(resume=True, body='hi'))
+        self.assertEqual(result['delivery'], 'sent')
+        self.assertEqual(len(calls), 2)
+        resume = calls[1]
+        self.assertIn('--codex-resume', resume)
+        self.assertIn('--codex-model', resume)
+        self.assertEqual(resume[resume.index('--codex-model') + 1], 'gpt-5.4')
+
+        calls.clear()
+        with mock.patch.object(self.hcb, '_room_run_child', side_effect=run):
+            self.hcb._room_pusher(dict(platform='codex', id='abc'),
+                                  dict(resume=True, body='hi'))
+        self.assertNotIn('--codex-model', calls[1])
+
     def test_room_send_exposes_cold_codex_visibility_note(self):
         import contextlib
         import io

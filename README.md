@@ -112,14 +112,19 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **A room bus for many agents**: `hcb room` stores every message in an append-only log, fans it out
   to members that can be pushed and leaves the rest for `--wait` polling, and stops reply loops with
   a hop budget and an idempotency key.
+- **Room governance in the monitor**: `hcb room ui` can create, configure and delete rooms in the
+  window, pull local ten-tool sessions in or out, and configure each member's role, model and push
+  mode. Permission presets (`admin` / `member` / `observer`) plus fine-grained `canSend`,
+  `canMentionAll` and `allowResume` switches are enforced by the backend, not just displayed; a
+  configured Codex model is forwarded as `--codex-model` on explicit cold resume.
 - **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
   `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
   the receiver can answer directly (plain terminals are left untouched).
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 8,053 lines of standard-library Python across `hcb.py` and
-  `native/*.py` (counted 2026-12-30 with `wc -l hcb.py native/*.py`).
+  packages. The working tree contains 8,746 lines of standard-library Python across `hcb.py` and
+  `native/*.py` (counted 2026-12-31 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
@@ -128,7 +133,9 @@ sandbox policy. It does not verify that a peer read or answered a message.
 `python hcb.py --version` prints `hcb 0.3.0`. This minor release adds the standalone room monitor
 (`hcb room ui`) with role badges, keyword search, Markdown export and a loopback human composer,
 the Codex Desktop live `codex queue` channel, room role management, and honest cold-wake desktop
-visibility hints, together with ten-harness routing and identity-isolation fixes. See
+visibility hints, together with ten-harness routing and identity-isolation fixes. An unreleased
+follow-up on `main` adds in-window room creation/management and member model/permission governance
+(see the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md)). See
 [CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
 
 ## Requirements
@@ -361,9 +368,16 @@ name (`Antigravity`, `Claude Code`, `Codex`, `WorkBuddy`, …), with the session
 timing demoted to a secondary row. When a member has no explicit role, the UI derives one from the
 room's first broadcast (`发起人 / 主控`), built-in `roles/huanguan` / `roles/shouxiang` protocol
 markers, or its push mode (`协作成员` / `拉取成员`). The top role filter pills narrow the timeline to
-one role, and each member card in the right drawer has a `✏️ 设角色` button that posts to the
-local-only `POST /api/rooms/<room>/member-role` endpoint (Origin/Host restricted to loopback),
-updating `meta.json` atomically and refreshing role badges live without closing open folds.
+one role. The left rail adds `+ 新建房间` with a filtered local ten-tool session picker; the room
+header adds `⚙️ 管理房间` for Topic/maxHops and a typed-name deletion danger zone; the member drawer
+adds `+ 拉人入群` and each member card shows a role badge, a permission-tier badge (`👑 主控` /
+`🤝 协作` / `👁️ 只读`) and a model tag (`🧠 gpt-5.4` or `🧠 客户端默认`). Its `⚙️ 配置` drawer edits
+role, model, push and the four permission switches; `保存配置` / `移出房间` update in place without
+closing open folds. The loopback API adds `GET /api/catalog` (a credential-free local session
+whitelist) plus `POST /api/rooms`, `/config`, `/delete` (typed `confirm`), `/members`
+(`add` / `remove`) and `/member-config`; the original `/member-role` remains compatible.
+`send_event` rejects silenced senders and unauthorized broadcasts, and `fan_out` refuses to
+cold-wake members whose `allowResume` is off.
 The bottom composer posts human messages as `user:ui` (shown as `👤 人类指挥官` / `Web 监控台`)
 through the loopback-only `POST /api/rooms/<room>/send` endpoint. It validates the room, a non-empty
 body capped at 32 KiB, member-only targets, role and JSON types; `仅落盘不推送（安全）` is checked

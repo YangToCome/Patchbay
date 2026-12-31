@@ -183,7 +183,11 @@ class _UICase(unittest.TestCase):
             "eventHtml:eventHtml,"
             "fmtTime:fmtTime,"
             "buildMarkdown:buildMarkdown,"
-            "sendComposerMessage:sendComposerMessage};"
+            "sendComposerMessage:sendComposerMessage,"
+            "memberPermissions:memberPermissions,"
+            "permBadgeHtml:permBadgeHtml,"
+            "modelLabel:modelLabel,"
+            "catalogItemHtml:catalogItemHtml};"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -1403,6 +1407,343 @@ class CliTests(unittest.TestCase):
         for forbidden in ("opencode.db", "auth.json", "web-auth-secret",
                           ".key", "ticket"):
             self.assertNotIn(forbidden, source)
+
+
+class GovernanceApiTests(_UICase):
+    def _origin(self):
+        return "http://127.0.0.1:%d" % self.port
+
+    def test_catalog_endpoint_is_read_only_and_whitelisted(self):
+        secret_catalog = {
+            "codex:t1": {
+                "key": "codex:t1", "platform": "codex", "id": "t1",
+                "title": "Codex 会话", "cwd": "C:/work/codex",
+                "state": "idle", "model": "gpt-5.4", "status": "running",
+                "entrypoint": "desktop", "apiKey": "SECRET",
+                "token": "tok", "activeInWindow": True,
+            },
+            "claude:c1": {
+                "title": "Claude 会话", "cwd": "C:/work/claude",
+                "status": "running", "state": "live",
+                "entrypoint": "claude-desktop", "lastActivity": "now",
+                "secret": "nope",
+            },
+        }
+        with mock.patch.object(self.ui, "refresh_catalog_sync",
+                               return_value=secret_catalog) as refresh:
+            status, data = self.get_json("/api/catalog?refresh=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(refresh.called)
+        sessions = data["sessions"]
+        self.assertEqual(len(sessions), 2)
+        allowed = {"key", "platform", "platformLabel", "id", "title",
+                   "cwd", "state", "model"}
+        for item in sessions:
+            self.assertEqual(set(item.keys()), allowed)
+        by_key = {item["key"]: item for item in sessions}
+        self.assertEqual(by_key["claude:c1"]["platformLabel"],
+                         "Claude Desktop")
+        self.assertEqual(by_key["codex:t1"]["platformLabel"], "Codex")
+        self.assertEqual(by_key["codex:t1"]["model"], "gpt-5.4")
+        raw = json.dumps(data, ensure_ascii=False)
+        for forbidden in ("SECRET", "apiKey", "token", "entrypoint",
+                          "lastActivity", "activeInWindow", "secret"):
+            self.assertNotIn(forbidden, raw)
+        for item in sessions:
+            self.assertNotIn("status", item)
+            self.assertNotIn("secret", item)
+        # The default path reads the cached catalog.
+        status, data = self.get_json("/api/catalog")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["sessions"]), 2)
+
+    def test_create_room_endpoint(self):
+        origin = self._origin()
+        payload = {
+            "room": "team", "topic": "协作房间", "maxHops": 5,
+            "members": [
+                {"key": "codex:t1", "platform": "codex", "id": "t1",
+                 "model": "gpt-5.4", "role": "执行",
+                 "permissions": {"accessLevel": "admin"}},
+                {"platform": "claude", "id": "c1", "push": False,
+                 "role": "观察"},
+            ],
+        }
+        status, data = self.post_json("/api/rooms", payload,
+                                      {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["action"], "room")
+        self.assertEqual(data["room"], "team")
+        meta = data["meta"]
+        self.assertEqual(meta["topic"], "协作房间")
+        self.assertEqual(meta["maxHops"], 5)
+        by_key = {m["key"]: m for m in meta["members"]}
+        self.assertEqual(by_key["codex:t1"]["model"], "gpt-5.4")
+        self.assertTrue(by_key["codex:t1"]["permissions"]["allowResume"])
+        self.assertFalse(by_key["claude:c1"]["push"])
+        self.assertEqual(by_key["claude:c1"]["permissions"],
+                         self.room.DEFAULT_PERMISSIONS)
+        status, detail = self.get_json("/api/rooms/team")
+        self.assertEqual(status, 200)
+        members = {m["key"]: m for m in detail["members"]}
+        self.assertEqual(members["codex:t1"]["model"], "gpt-5.4")
+        self.assertEqual(members["codex:t1"]["permissions"]["accessLevel"],
+                         "admin")
+        self.assertEqual(members["claude:c1"]["permissions"]["accessLevel"],
+                         "member")
+
+        status, _ = self.post_json("/api/rooms", {"room": "x"},
+                                   {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        bad_payloads = (
+            {"room": "../evil"},
+            {"room": "bad", "maxHops": 0},
+            {"room": "bad", "maxHops": "many"},
+            {"room": "bad", "topic": 123},
+            {"room": "bad", "members": "codex:t1"},
+            {"room": "bad", "members": [{"platform": "codex"}]},
+            {"room": "bad", "members": [{"platform": "codex", "id": "t1",
+                                         "model": "x" * 81}]},
+            {"room": "bad", "members": [{"platform": "codex", "id": "t1",
+                                         "permissions": "admin"}]},
+        )
+        for bad in bad_payloads:
+            with self.subTest(bad=bad):
+                status, data = self.post_json("/api/rooms", bad,
+                                              {"Origin": origin})
+                self.assertEqual(status, 400, (bad, data))
+
+    def test_room_config_endpoint(self):
+        self.room.create_room("team", topic="old", max_hops=3)
+        origin = self._origin()
+        status, data = self.post_json(
+            "/api/rooms/team/config",
+            {"topic": "new topic", "maxHops": 7}, {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["meta"]["topic"], "new topic")
+        self.assertEqual(data["meta"]["maxHops"], 7)
+        meta = self.room.read_meta("team")
+        self.assertEqual(meta["topic"], "new topic")
+        self.assertEqual(meta["maxHops"], 7)
+        status, _ = self.post_json(
+            "/api/rooms/team/config", {"topic": "x"},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.post_json(
+            "/api/rooms/missing/config", {"topic": "x"},
+            {"Origin": origin})
+        self.assertEqual(status, 404)
+        status, _ = self.post_json(
+            "/api/rooms/..%2fevil/config", {"topic": "x"},
+            {"Origin": origin})
+        self.assertIn(status, (400, 403, 404))
+        for bad in ({"topic": 123}, {"maxHops": 0}, {"maxHops": "x"}, {}):
+            with self.subTest(bad=bad):
+                status, data = self.post_json(
+                    "/api/rooms/team/config", bad, {"Origin": origin})
+                self.assertEqual(status, 400, (bad, data))
+        self.assertEqual(self.room.read_meta("team")["topic"], "new topic")
+
+    def test_room_delete_endpoint(self):
+        self.room.create_room("doomed")
+        origin = self._origin()
+        room_dir = os.path.join(self.home, "rooms", "doomed")
+        status, data = self.post_json(
+            "/api/rooms/doomed/delete", {"confirm": "wrong"},
+            {"Origin": origin})
+        self.assertEqual(status, 400, data)
+        self.assertTrue(os.path.isdir(room_dir))
+        status, _ = self.post_json(
+            "/api/rooms/doomed/delete", {"confirm": "doomed"},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        self.assertTrue(os.path.isdir(room_dir))
+        status, data = self.post_json(
+            "/api/rooms/doomed/delete", {"confirm": "doomed"},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["status"], "deleted")
+        self.assertFalse(os.path.exists(room_dir))
+        status, _ = self.post_json(
+            "/api/rooms/doomed/delete", {"confirm": "doomed"},
+            {"Origin": origin})
+        self.assertEqual(status, 404)
+        status, _ = self.post_json(
+            "/api/rooms/..%2fevil/delete", {"confirm": "../evil"},
+            {"Origin": origin})
+        self.assertIn(status, (400, 403, 404))
+
+    def test_members_add_and_remove_endpoints(self):
+        self.room.create_room("team")
+        origin = self._origin()
+        status, data = self.post_json(
+            "/api/rooms/team/members",
+            {"action": "add",
+             "members": [
+                 {"key": "codex:t1", "platform": "codex", "id": "t1"},
+                 {"platform": "claude", "id": "c1", "role": "审查"},
+             ],
+             "role": "执行", "permissions": {"accessLevel": "observer"}},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        meta = self.room.read_meta("team")
+        by_key = {m["key"]: m for m in meta["members"]}
+        self.assertEqual(set(by_key), {"codex:t1", "claude:c1"})
+        self.assertEqual(by_key["codex:t1"]["role"], "执行")
+        self.assertEqual(by_key["claude:c1"]["role"], "审查")
+        self.assertEqual(by_key["codex:t1"]["permissions"]["accessLevel"],
+                         "observer")
+        self.assertFalse(by_key["codex:t1"]["permissions"]["canSend"])
+        status, data = self.post_json(
+            "/api/rooms/team/members",
+            {"action": "add", "member": "codex:t2", "model": "gpt-5.4",
+             "push": False},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        meta = self.room.read_meta("team")
+        by_key = {m["key"]: m for m in meta["members"]}
+        self.assertEqual(by_key["codex:t2"]["model"], "gpt-5.4")
+        self.assertFalse(by_key["codex:t2"]["push"])
+        status, data = self.post_json(
+            "/api/rooms/team/members",
+            {"action": "remove", "member": "codex:t2"},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertEqual([m["key"] for m in
+                          self.room.read_meta("team")["members"]],
+                         ["codex:t1", "claude:c1"])
+        status, data = self.post_json(
+            "/api/rooms/team/members",
+            {"action": "remove", "member": "codex:nope"},
+            {"Origin": origin})
+        self.assertIn(status, (403, 404))
+        status, _ = self.post_json(
+            "/api/rooms/team/members", {"action": "add", "member": "codex:t3"},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.post_json(
+            "/api/rooms/missing/members", {"action": "add", "member": "codex:t3"},
+            {"Origin": origin})
+        self.assertEqual(status, 404)
+        for bad in ({"action": "kick", "member": "codex:t1"},
+                    {"action": "add"},
+                    {"action": "add", "members": []},
+                    {"action": "add", "member": "bad"},
+                    {"action": "add", "member": "codex:t3",
+                     "permissions": {"accessLevel": "god"}},
+                    {"action": "add", "member": "codex:t3", "push": "no"}):
+            with self.subTest(bad=bad):
+                status, data = self.post_json(
+                    "/api/rooms/team/members", bad, {"Origin": origin})
+                self.assertEqual(status, 400, (bad, data))
+
+    def test_member_config_endpoint_and_compat(self):
+        self.room.create_room("team", members=[
+            {"platform": "claude", "id": "c1"},
+        ])
+        origin = self._origin()
+        status, data = self.post_json(
+            "/api/rooms/team/member-config",
+            {"member": "claude:c1", "role": "首相", "model": "gpt-5.4",
+             "push": False, "permissions": {"accessLevel": "observer"}},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["member"], "claude:c1")
+        self.assertEqual(data["role"], "首相")
+        self.assertEqual(data["model"], "gpt-5.4")
+        self.assertFalse(data["push"])
+        self.assertEqual(data["permissions"]["accessLevel"], "observer")
+        self.assertFalse(data["permissions"]["canSend"])
+        persisted = self.room.read_meta("team")["members"][0]
+        self.assertEqual(persisted["role"], "首相")
+        self.assertEqual(persisted["model"], "gpt-5.4")
+        self.assertFalse(persisted["push"])
+        self.assertEqual(persisted["permissions"]["accessLevel"], "observer")
+        status, detail = self.get_json("/api/rooms/team")
+        member = detail["members"][0]
+        self.assertEqual(member["model"], "gpt-5.4")
+        self.assertEqual(member["permissions"]["accessLevel"], "observer")
+        status, data = self.post_json(
+            "/api/rooms/team/member-config",
+            {"member": "claude:c1", "model": ""}, {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["model"], "")
+        status, data = self.post_json(
+            "/api/rooms/team/member-role",
+            {"member": "claude:c1", "role": "主控"}, {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["role"], "主控")
+        status, _ = self.post_json(
+            "/api/rooms/team/member-config",
+            {"member": "claude:c1", "role": "主控"},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.post_json(
+            "/api/rooms/team/member-config",
+            {"member": "claude:nope", "role": "主控"}, {"Origin": origin})
+        self.assertEqual(status, 403)
+        status, _ = self.post_json(
+            "/api/rooms/missing/member-config",
+            {"member": "claude:c1", "role": "主控"}, {"Origin": origin})
+        self.assertEqual(status, 404)
+        for bad in (
+                {"member": "claude:c1", "role": ""},
+                {"member": "claude:c1", "role": "超" * 41},
+                {"member": "claude:c1", "model": "x" * 81},
+                {"member": "claude:c1", "model": 123},
+                {"member": "claude:c1", "push": "false"},
+                {"member": "claude:c1", "permissions": "observer"},
+                {"member": "claude:c1",
+                 "permissions": {"accessLevel": "god"}},
+                {"member": "claude:c1", "permissions": {"canSend": 1}}):
+            with self.subTest(bad=bad):
+                status, data = self.post_json(
+                    "/api/rooms/team/member-config", bad,
+                    {"Origin": origin})
+                self.assertEqual(status, 400, (bad, data))
+
+    def test_ui_has_governance_controls(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in (
+                'id="newRoomBtn"', "+ 新建房间", 'id="manageRoomBtn"',
+                "⚙️ 管理房间", 'id="addMemberBtn"', "+ 拉人入群",
+                "⚙️ 配置", "设角色", "保存配置", "移出房间", "权限治理",
+                "允许发言", "允许全员广播", "允许实时推送",
+                "允许自动冷唤醒", "客户端默认",
+                "Codex 冷唤醒实效，其余桌面工具以客户端当前模型为准",
+                "/api/catalog", "member-config", "newRoomModal",
+                "roomConfigModal", "addMemberModal", "deleteRoomConfirm",
+                "data-close"):
+            self.assertIn(token, html)
+        self.assertIsNone(re.search(r"<details[^>]*\bopen\b", html))
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        probe = r"""
+const ui = globalThis.__ui;
+const obs = ui.memberPermissions({permissions:{accessLevel:"observer"}});
+if(obs.canSend !== false || obs.canMentionAll !== false ||
+   obs.allowResume !== false) throw new Error("observer preset wrong: " + JSON.stringify(obs));
+const adm = ui.permBadgeHtml({permissions:{accessLevel:"admin"}});
+if(adm.indexOf("主控") < 0) throw new Error("admin badge missing: " + adm);
+const ro = ui.permBadgeHtml({permissions:{accessLevel:"observer"}});
+if(ro.indexOf("只读") < 0) throw new Error("observer badge missing: " + ro);
+if(ui.modelLabel({model:"gpt-5.4"}) !== "🧠 gpt-5.4"){
+  throw new Error("model label wrong: " + ui.modelLabel({model:"gpt-5.4"}));
+}
+if(ui.modelLabel({configuredModel:"", model:""}) !== "🧠 客户端默认"){
+  throw new Error("default model label wrong");
+}
+const item = ui.catalogItemHtml({key:"codex:t1", platform:"codex",
+  platformLabel:"Codex", id:"t1", title:"任务", cwd:"C:/w",
+  state:"idle", model:"gpt-5.4"}, {"codex:t1":true}, "new");
+if(item.indexOf("checked") < 0 || item.indexOf("任务") < 0 ||
+   item.indexOf("gpt-5.4") < 0) throw new Error("catalog item wrong: " + item);
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
 
 
 if __name__ == "__main__":

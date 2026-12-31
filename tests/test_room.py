@@ -555,5 +555,175 @@ class RoomRoleTests(_RoomCase):
         self.assertEqual(events[1]["role"], "主控")
 
 
+class RoomGovernanceTests(_RoomCase):
+    def test_default_permissions_and_presets_on_add(self):
+        self.assertEqual(self.room.DEFAULT_PERMISSIONS, {
+            "accessLevel": "member", "canSend": True,
+            "canMentionAll": True, "allowResume": False})
+        self.assertEqual(self.room.PERMISSION_PRESETS["admin"], {
+            "accessLevel": "admin", "canSend": True,
+            "canMentionAll": True, "allowResume": True})
+        self.assertEqual(self.room.PERMISSION_PRESETS["observer"], {
+            "accessLevel": "observer", "canSend": False,
+            "canMentionAll": False, "allowResume": False})
+        meta = self.room.create_room("gov", members=[
+            {"platform": "codex", "id": "t1", "model": "gpt-5.4",
+             "role": "执行", "permissions": {"accessLevel": "admin"}},
+            {"platform": "claude", "id": "c1"},
+        ])
+        by_key = {m["key"]: m for m in meta["members"]}
+        codex = by_key["codex:t1"]
+        self.assertEqual(codex["model"], "gpt-5.4")
+        self.assertEqual(codex["role"], "执行")
+        self.assertTrue(codex["permissions"]["allowResume"])
+        claude = by_key["claude:c1"]
+        self.assertEqual(claude["model"], "")
+        self.assertEqual(claude["permissions"],
+                         self.room.DEFAULT_PERMISSIONS)
+
+    def test_update_room_and_validation(self):
+        self.room.create_room("gov", topic="old", max_hops=3)
+        meta = self.room.update_room("gov", topic="new", max_hops=6)
+        self.assertEqual(meta["topic"], "new")
+        self.assertEqual(meta["maxHops"], 6)
+        meta = self.room.update_room("gov", topic="")
+        self.assertEqual(meta["topic"], "")
+        self.assertEqual(meta["maxHops"], 6)
+        for bad in (0, -1, "x", True, 1.5, 1001):
+            with self.subTest(bad=bad), self.assertRaises(self.room.RoomError):
+                self.room.update_room("gov", max_hops=bad)
+        with self.assertRaises(self.room.RoomError):
+            self.room.update_room("gov", topic=123)
+        with self.assertRaises(self.room.RoomError):
+            self.room.update_room("missing", topic="x")
+
+    def test_delete_room_is_whitelisted(self):
+        self.room.create_room("demo")
+        self.room.create_room("keep")
+        res = self.room.delete_room("demo")
+        self.assertTrue(res["deleted"])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.home, "rooms", "demo")))
+        self.assertTrue(os.path.isdir(
+            os.path.join(self.home, "rooms", "keep")))
+        for bad in ("../evil", "a/b", "", ".hidden", "x" * 65):
+            with self.subTest(bad=bad), self.assertRaises(self.room.RoomError):
+                self.room.delete_room(bad)
+        with self.assertRaises(self.room.RoomError):
+            self.room.delete_room("missing")
+
+    def test_set_member_config_updates_fields(self):
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "id2"},
+        ])
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", role="首相", model="gpt-5.4",
+            push=False, permissions={"accessLevel": "observer"})
+        self.assertEqual(entry["role"], "首相")
+        self.assertEqual(entry["model"], "gpt-5.4")
+        self.assertFalse(entry["push"])
+        self.assertEqual(entry["permissions"], {
+            "accessLevel": "observer", "canSend": False,
+            "canMentionAll": False, "allowResume": False})
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", permissions={
+                "accessLevel": "admin", "canSend": False})
+        self.assertEqual(entry["permissions"], {
+            "accessLevel": "admin", "canSend": False,
+            "canMentionAll": True, "allowResume": True})
+        self.assertEqual(entry["role"], "首相")
+        entry = self.room.set_member_config("gov", "claude:id2", model="")
+        self.assertEqual(entry["model"], "")
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", role="default")
+        self.assertEqual(entry["role"], "member")
+        persisted = self.room.read_meta("gov")["members"][0]
+        self.assertEqual(persisted["permissions"]["accessLevel"], "admin")
+        self.assertFalse(persisted["push"])
+
+    def test_set_member_config_validates(self):
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "id2"},
+        ])
+        bad_calls = (
+            dict(role=""), dict(role="超" * 41), dict(model="x" * 81),
+            dict(model=123), dict(model="bad\nmodel"), dict(push="yes"),
+            dict(permissions="observer"),
+            dict(permissions={"accessLevel": "god"}),
+            dict(permissions={"canSend": 1}),
+            dict(permissions={"canMentionAll": "false"}),
+        )
+        for kwargs in bad_calls:
+            with self.subTest(kwargs=kwargs), \
+                    self.assertRaises(self.room.RoomError):
+                self.room.set_member_config("gov", "claude:id2", **kwargs)
+        with self.assertRaises(self.room.RoomError):
+            self.room.set_member_config("gov", "claude:nope", role="主控")
+        with self.assertRaises(self.room.RoomError):
+            self.room.set_member_config("missing", "claude:id2", role="主控")
+
+    def test_send_permission_guards(self):
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "obs",
+             "permissions": {"accessLevel": "observer"}},
+            {"platform": "claude", "id": "quiet",
+             "permissions": {"accessLevel": "member",
+                             "canMentionAll": False}},
+            {"platform": "claude", "id": "adm",
+             "permissions": {"accessLevel": "admin"}},
+        ])
+        blocked = self.room.send_event(
+            "gov", "hi", sender="claude:obs", no_push=True)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["status"], "failed")
+        self.assertEqual(blocked["detail"]["reason"],
+                         "member_send_forbidden")
+        blocked = self.room.send_event(
+            "gov", "hi all", sender="claude:quiet", no_push=True)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["detail"]["reason"],
+                         "member_broadcast_forbidden")
+        self.assertEqual(self.room.read_events("gov"), [])
+        directed = self.room.send_event(
+            "gov", "only adm", sender="claude:quiet", to=["claude:adm"],
+            no_push=True)
+        self.assertTrue(directed["ok"])
+        self.assertEqual(len(self.room.read_events("gov")), 1)
+        ok = self.room.send_event(
+            "gov", "all hands", sender="claude:adm", no_push=True)
+        self.assertTrue(ok["ok"])
+        human = self.room.send_event(
+            "gov", "human", sender="user:ui", no_push=True)
+        self.assertTrue(human["ok"])
+        self.assertEqual(len(self.room.read_events("gov")), 3)
+
+    def test_fan_out_respects_allow_resume(self):
+        targets = [
+            {"key": "claude:obs", "platform": "claude", "id": "obs",
+             "permissions": {"accessLevel": "observer", "canSend": False,
+                             "canMentionAll": False, "allowResume": False}},
+            {"key": "claude:adm", "platform": "claude", "id": "adm",
+             "permissions": {"accessLevel": "admin", "canSend": True,
+                             "canMentionAll": True, "allowResume": True}},
+            {"key": "claude:legacy", "platform": "claude", "id": "legacy"},
+        ]
+        seen = {}
+
+        def pusher(member, payload):
+            seen[member["key"]] = payload.get("resume")
+            return {"delivery": "sent"}
+
+        self.room.fan_out("demo", {"eventId": "evt_1", "body": "hi"},
+                          targets, resume=True, pusher=pusher)
+        self.assertEqual(seen, {"claude:obs": False, "claude:adm": True,
+                                "claude:legacy": True})
+        seen.clear()
+        self.room.fan_out("demo", {"eventId": "evt_1", "body": "hi"},
+                          targets, resume=True, pusher=pusher,
+                          force_resume=True)
+        self.assertEqual(seen, {"claude:obs": True, "claude:adm": True,
+                                "claude:legacy": True})
+
+
 if __name__ == "__main__":
     unittest.main()

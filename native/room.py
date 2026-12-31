@@ -17,6 +17,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import threading
 import time
 
@@ -30,6 +31,21 @@ DEFAULT_LIMIT = 50
 HISTORY_LIMIT = 20
 POLL_INTERVAL = 0.5
 ROLE_MAX_LEN = 40
+MODEL_MAX_LEN = 80
+TOPIC_MAX_LEN = 500
+MIN_MAX_HOPS = 1
+MAX_MAX_HOPS = 1000
+
+PERMISSION_PRESETS = {
+    "admin": {"accessLevel": "admin", "canSend": True,
+              "canMentionAll": True, "allowResume": True},
+    "member": {"accessLevel": "member", "canSend": True,
+               "canMentionAll": True, "allowResume": False},
+    "observer": {"accessLevel": "observer", "canSend": False,
+                 "canMentionAll": False, "allowResume": False},
+}
+DEFAULT_PERMISSIONS = dict(PERMISSION_PRESETS["member"])
+PERMISSION_BOOL_KEYS = ("canSend", "canMentionAll", "allowResume")
 
 # 进程内串行化（跨进程由 .lock 文件锁兜底）：保证 seq 严格连续
 _WRITE_LOCK = threading.RLock()
@@ -54,6 +70,14 @@ class DuplicateEvent(Exception):
     def __init__(self, event):
         super().__init__("duplicate event")
         self.event = event
+
+
+class MemberPermissionDenied(Exception):
+    """成员权限守卫拒绝落盘（禁言 / 禁止全员广播）。"""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def now_iso():
@@ -110,6 +134,83 @@ def clean_role(role):
     if not text:
         return None
     return validate_role(text)
+
+
+def validate_model(model):
+    """成员模型偏好：None 表示不改；空串表示清空；否则 1..80 可打印字符。"""
+    if model is None:
+        return None
+    if not isinstance(model, str):
+        raise RoomError("model must be a string")
+    text = model.strip()
+    if len(text) > MODEL_MAX_LEN:
+        raise RoomError("model too long (max %d chars)" % MODEL_MAX_LEN)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise RoomError("model contains control characters")
+    return text
+
+
+def validate_topic(topic):
+    if topic is None:
+        return None
+    if not isinstance(topic, str):
+        raise RoomError("topic must be a string")
+    if len(topic) > TOPIC_MAX_LEN:
+        raise RoomError("topic too long (max %d chars)" % TOPIC_MAX_LEN)
+    return topic
+
+
+def validate_max_hops(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise RoomError("maxHops must be an integer")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+    else:
+        raise RoomError("maxHops must be an integer")
+    if number < MIN_MAX_HOPS or number > MAX_MAX_HOPS:
+        raise RoomError("maxHops must be between %d and %d"
+                        % (MIN_MAX_HOPS, MAX_MAX_HOPS))
+    return number
+
+
+def normalize_permissions(raw, base=None):
+    """校验并补全权限结构；accessLevel 预设可被显式布尔开关覆盖。"""
+    out = dict(DEFAULT_PERMISSIONS)
+    if isinstance(base, dict):
+        level = base.get("accessLevel")
+        if isinstance(level, str) and level.strip().lower() in PERMISSION_PRESETS:
+            out = dict(PERMISSION_PRESETS[level.strip().lower()])
+        for key in PERMISSION_BOOL_KEYS:
+            if isinstance(base.get(key), bool):
+                out[key] = base[key]
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        raise RoomError("permissions must be an object")
+    if "accessLevel" in raw:
+        level = raw.get("accessLevel")
+        if not isinstance(level, str):
+            raise RoomError("accessLevel must be a string")
+        level = level.strip().lower()
+        if level not in PERMISSION_PRESETS:
+            raise RoomError("invalid accessLevel %r" % (raw.get("accessLevel"),))
+        out = dict(PERMISSION_PRESETS[level])
+    for key in PERMISSION_BOOL_KEYS:
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                raise RoomError("permissions.%s must be a boolean" % key)
+            out[key] = raw[key]
+    return out
+
+
+def member_permissions(member):
+    """读取成员权限（向后兼容缺失 permissions 的旧数据）。"""
+    raw = member.get("permissions") if isinstance(member, dict) else None
+    return normalize_permissions(raw if isinstance(raw, dict) else None)
 
 
 # ------------------------------------------------------------------ 文件锁
@@ -191,15 +292,21 @@ def write_meta(name, meta):
     os.replace(tmp, path)
 
 
-def add_member(meta, platform, sid, push=True, role=None):
+def add_member(meta, platform, sid, push=True, role=None, model=None,
+               permissions=None):
     """幂等加入成员（按 key 去重）。
 
     role 为 None/空白时：新成员落默认 "member"，已存在成员保留既有自定义
-    角色，绝不被重入冲掉。
+    角色，绝不被重入冲掉。model / permissions 仅在显式传入时覆盖。
     """
     key = member_key(platform, sid)
     members = meta.setdefault("members", [])
     cleaned = clean_role(role)
+    if cleaned and cleaned.lower() in ROLE_RESET_ALIASES:
+        cleaned = "member"
+    model_value = validate_model(model) if model is not None else None
+    perms_value = (normalize_permissions(permissions)
+                   if permissions is not None else None)
     for m in members:
         if m.get("key") == key:
             m["push"] = bool(push)
@@ -209,10 +316,17 @@ def add_member(meta, platform, sid, push=True, role=None):
                 m["role"] = cleaned
             elif not m.get("role"):
                 m["role"] = "member"
+            if model_value is not None:
+                m["model"] = model_value
+            if perms_value is not None:
+                m["permissions"] = dict(perms_value)
             return m
     entry = {"key": key, "platform": platform, "id": sid,
              "role": cleaned or "member",
-             "push": bool(push), "joinedAt": now_iso()}
+             "model": model_value or "",
+             "push": bool(push),
+             "permissions": dict(perms_value or DEFAULT_PERMISSIONS),
+             "joinedAt": now_iso()}
     members.append(entry)
     return entry
 
@@ -225,10 +339,24 @@ def set_member_role(name, key, role):
 
     role 为 "member" / "auto" / "default"（忽略大小写）时恢复默认推断角色。
     """
+    return set_member_config(name, key, role=role)
+
+
+def set_member_config(name, key, role=None, model=None, push=None,
+                      permissions=None):
+    """原子更新成员的 role / model / push / permissions，返回更新后的成员。
+
+    参数为 None 表示保持原值；model 为空串时清空回自动探测。
+    """
     validate_room_name(name)
-    cleaned = validate_role(role)
-    if cleaned.lower() in ROLE_RESET_ALIASES:
-        cleaned = "member"
+    cleaned_role = None
+    if role is not None:
+        cleaned_role = validate_role(role)
+        if cleaned_role.lower() in ROLE_RESET_ALIASES:
+            cleaned_role = "member"
+    model_value = validate_model(model) if model is not None else None
+    if push is not None and not isinstance(push, bool):
+        raise RoomError("push must be a boolean")
     with _WRITE_LOCK:
         with room_lock(name):
             meta = read_meta(name)
@@ -242,10 +370,51 @@ def set_member_role(name, key, role):
             if target is None:
                 raise RoomError("member %r is not in room %r"
                                 % (key, name))
-            target["role"] = cleaned
+            if cleaned_role is not None:
+                target["role"] = cleaned_role
+            if model_value is not None:
+                target["model"] = model_value
+            if push is not None:
+                target["push"] = push
+            if permissions is not None:
+                target["permissions"] = normalize_permissions(
+                    permissions, base=target.get("permissions"))
             meta["updatedAt"] = now_iso()
             write_meta(name, meta)
             return target
+
+
+def update_room(name, topic=None, max_hops=None):
+    """原子更新房间 topic / maxHops，返回更新后的 meta。"""
+    validate_room_name(name)
+    topic_value = validate_topic(topic)
+    hops_value = validate_max_hops(max_hops)
+    with _WRITE_LOCK:
+        with room_lock(name):
+            meta = read_meta(name)
+            if meta is None:
+                raise RoomError("room %r does not exist" % (name,))
+            if topic_value is not None:
+                meta["topic"] = topic_value
+            if hops_value is not None:
+                meta["maxHops"] = hops_value
+            meta["updatedAt"] = now_iso()
+            write_meta(name, meta)
+            return meta
+
+
+def delete_room(name):
+    """删除一个合法命名的房间目录（严格白名单，仅限 rooms_root 直系子目录）。"""
+    validate_room_name(name)
+    root = rooms_root()
+    directory = room_dir(name)
+    if os.path.dirname(directory) != root:
+        raise RoomError("refusing to delete outside rooms root: %r" % (name,))
+    with _WRITE_LOCK:
+        if not os.path.isdir(directory) or os.path.islink(directory):
+            raise RoomError("room %r does not exist" % (name,))
+        shutil.rmtree(directory)
+    return {"room": name, "deleted": True}
 
 
 def remove_member(meta, key):
@@ -417,21 +586,25 @@ def write_cursor(name, key, last_ack_seq):
 def create_room(name, topic=None, members=None, max_hops=None):
     """创建（幂等：已存在则更新 topic / 成员 / maxHops）。"""
     validate_room_name(name)
+    topic_value = validate_topic(topic)
+    hops_value = validate_max_hops(max_hops)
     with _WRITE_LOCK:
         with room_lock(name):
             meta = read_meta(name)
             created = meta is None
             if meta is None:
                 meta = default_meta(name)
-            if topic is not None:
-                meta["topic"] = topic
-            if max_hops is not None:
-                meta["maxHops"] = int(max_hops)
+            if topic_value is not None:
+                meta["topic"] = topic_value
+            if hops_value is not None:
+                meta["maxHops"] = hops_value
             for member in (members or []):
                 add_member(meta, member.get("platform"),
                            member.get("id"),
                            push=member.get("push", True),
-                           role=member.get("role"))
+                           role=member.get("role"),
+                           model=member.get("model"),
+                           permissions=member.get("permissions"))
             meta["updatedAt"] = now_iso()
             write_meta(name, meta)
     meta["created"] = created
@@ -446,7 +619,9 @@ def join_room(name, members, push=True):
             for member in members or []:
                 add_member(meta, member.get("platform"), member.get("id"),
                            push=member.get("push", push),
-                           role=member.get("role"))
+                           role=member.get("role"),
+                           model=member.get("model"),
+                           permissions=member.get("permissions"))
             meta["updatedAt"] = now_iso()
             write_meta(name, meta)
             return meta
@@ -553,7 +728,7 @@ def select_targets(meta, sender_key, to=None):
 
 def send_event(name, body, sender=None, to=None, reply_to=None,
                idempotency_key=None, no_push=False, resume=False,
-               pusher=None, role=None):
+               pusher=None, role=None, force_resume=None):
     """房间发消息：落盘 + 扇出。
 
     -> verdict dict：{"ok", "action": "room", "status", "room", "seq",
@@ -572,6 +747,19 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
     def _builder(seq, meta, events):
         nonlocal max_hops
         max_hops = int(meta.get("maxHops") or DEFAULT_MAX_HOPS)
+        sender_member = None
+        for m in meta.get("members") or []:
+            member_key_value = m.get("key") or member_key(
+                m.get("platform"), m.get("id"))
+            if member_key_value == sender:
+                sender_member = m
+                break
+        if sender_member is not None:
+            perms = member_permissions(sender_member)
+            if perms.get("canSend") is False:
+                raise MemberPermissionDenied("member_send_forbidden")
+            if not targets and perms.get("canMentionAll") is False:
+                raise MemberPermissionDenied("member_broadcast_forbidden")
         parent = None
         if reply_to:
             parent = find_event(events, reply_to)
@@ -589,11 +777,6 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
         chain = chain + [sender]
         requested_role = clean_role(role)
         event_role = None
-        sender_member = None
-        for m in meta.get("members") or []:
-            if m.get("key") == sender:
-                sender_member = m
-                break
         if requested_role:
             event_role = requested_role
             if sender_member is not None:
@@ -625,6 +808,9 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
 
     try:
         event = append_event(name, _builder)
+    except MemberPermissionDenied as exc:
+        return {"ok": False, "action": "room", "status": "failed",
+                "room": name, "detail": {"reason": exc.reason}}
     except HopLimitExceeded as exc:
         return {"ok": False, "action": "room", "status": "failed",
                 "room": name, "detail": {"reason": "hop_limit_exceeded",
@@ -648,8 +834,12 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
 
     meta = read_meta(name) or default_meta(name)
     fan_targets = select_targets(meta, sender, to)
+    # send_event 的显式 resume=True 视为显式强制；只有显式 force_resume=False
+    # 或直接调用 fan_out 时才按成员 allowResume 权限收敛。
+    effective_force = bool(resume) if force_resume is None else bool(force_resume)
     deliveries = fan_out(name, event, fan_targets, no_push=no_push,
-                         resume=resume, pusher=pusher)
+                         resume=resume, pusher=pusher,
+                         force_resume=effective_force)
     try:
         append_receipt(name, event["seq"], event["eventId"], deliveries,
                        ts=event.get("ts"))
@@ -665,8 +855,13 @@ def send_event(name, body, sender=None, to=None, reply_to=None,
                        "members": len(fan_targets)}}
 
 
-def fan_out(name, event, targets, no_push=False, resume=False, pusher=None):
-    """扇出推送：锁外执行，绝不在持锁期间调用外部通道。"""
+def fan_out(name, event, targets, no_push=False, resume=False, pusher=None,
+            force_resume=False):
+    """扇出推送：锁外执行，绝不在持锁期间调用外部通道。
+
+    resume=True 时按成员权限 allowResume 收敛；显式 force_resume=True
+    可绕过权限（仅限受信任调用方）。缺少 permissions 的旧数据按兼容放行。
+    """
     deliveries = []
     for member in targets:
         key = member.get("key")
@@ -674,6 +869,12 @@ def fan_out(name, event, targets, no_push=False, resume=False, pusher=None):
             deliveries.append({"member": key,
                                "delivery": "stored_pull_only"})
             continue
+        member_resume = bool(resume)
+        if member_resume and not force_resume:
+            raw_perms = member.get("permissions")
+            if isinstance(raw_perms, dict):
+                member_resume = bool(normalize_permissions(
+                    None, base=raw_perms).get("allowResume"))
         result = None
         if pusher is not None:
             try:
@@ -681,7 +882,8 @@ def fan_out(name, event, targets, no_push=False, resume=False, pusher=None):
                 if event.get("body"):
                     push_body += "\n" + event["body"]
                 result = pusher(member, {"body": push_body, "event": event,
-                                         "room": name, "resume": resume})
+                                         "room": name,
+                                         "resume": member_resume})
             except Exception as exc:
                 result = {"delivery": "failed",
                           "detail": {"reason": "room_push_exception",
