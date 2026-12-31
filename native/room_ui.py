@@ -1186,10 +1186,12 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             return self._send_json(400, {
                 "ok": False, "error": "invalid_role", "detail": str(exc)})
         # 仅在实时推送且目标成员 allowResume=true 时才允许冷唤醒离线成员。
+        # 实时推送交给后台守护线程扇出：HTTP 立即返回 queued，慢速冷唤醒
+        # 不再卡住前端；最终投递回执由轮询 receiptsRev 局部刷新。
         verdict = room_mod.send_event(
             room, body, sender=UI_SENDER, to=targets, no_push=no_push,
             resume=resume, pusher=getattr(self.server, "pusher", None),
-            role=role, force_resume=False)
+            role=role, force_resume=False, async_fanout=not no_push)
         if not verdict.get("ok"):
             return self._send_json(400, {
                 "ok": False, "error": "send_failed",
@@ -1197,15 +1199,18 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         seq = int(verdict.get("seq") or 0)
         event = self._enriched_event(room_mod, room, seq)
         detail = verdict.get("detail") or {}
+        pending = bool(detail.get("pendingFanout"))
         return self._send_json(200, {
             "ok": True, "action": "room",
             "status": verdict.get("status") or "queued",
             "room": room, "seq": seq, "eventId": verdict.get("eventId"),
             "deliveries": verdict.get("deliveries") or [],
+            "pendingFanout": pending,
             "event": event,
             "detail": {"noPush": no_push, "to": targets, "resume": resume,
                        "role": role, "hop": detail.get("hop"),
-                       "maxHops": detail.get("maxHops")},
+                       "maxHops": detail.get("maxHops"),
+                       "pendingFanout": pending},
         })
 
     def do_GET(self):
@@ -1266,6 +1271,7 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             return self._send_json(404, {
                 "ok": False, "error": "room_not_found", "room": room})
         since = _int_param(query, "since", 0) or 0
+        receipts_rev = _int_param(query, "receiptsRev", None)
         try:
             events = room_mod.history_with_receipts(room, since=since)
             info = room_mod.room_info(room)
@@ -1279,6 +1285,20 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         members = enrich_members(room_mod, meta, cursors, get_catalog(),
                                  first_sender=first_sender)
         enriched_events = enrich_events(events, members, first_sender)
+        # 回执游标：receipts.jsonl 按追加顺序的记录条数。轮询携带上次的
+        # 条数，只取之后追加的回执（后台异步扇出完成后自动下发）。
+        _, receipt_log = room_mod.read_receipt_log(room)
+        receipts_rev_now = len(receipt_log)
+        receipts_updated = []
+        if receipts_rev is not None and receipts_rev < receipts_rev_now:
+            tail = {}
+            for rec in receipt_log[max(0, receipts_rev):]:
+                tail[rec.get("eventId")] = rec
+            receipts_updated = [
+                {"eventId": rec.get("eventId"), "seq": rec.get("seq"),
+                 "receiptTs": rec.get("ts"),
+                 "deliveries": list(rec.get("deliveries") or [])}
+                for rec in tail.values()]
         return self._send_json(200, {
             "ok": True,
             "action": "room",
@@ -1289,6 +1309,8 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             "members": members,
             "events": enriched_events,
             "lastSeq": info.get("lastSeq") or 0,
+            "receiptsRev": receipts_rev_now,
+            "receiptsUpdated": receipts_updated,
             "serverTime": int(time.time() * 1000),
         })
 

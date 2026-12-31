@@ -339,7 +339,8 @@ var state={
   activeFilters:{}, loadedLimit:{}, pollTimer:null, lastTsByMember:{},
   traceCache:{}, roomToken:0, search:"", narrow:false, roleFilter:"",
   msgQuery:"", sending:false, catalog:[], newRoomSelected:{},
-  addMemberSelected:{}, composerAll:true, composerSelected:{}
+  addMemberSelected:{}, composerAll:true, composerSelected:{},
+  receiptsRev:null
 };
 var PLAT={agy:"Antigravity",claude:"Claude Code",codex:"Codex",zcode:"ZCode",
   dsh:"DeepSeek Harness (DSH)",minimax:"MiniMax",opencode:"OpenCode",
@@ -767,7 +768,7 @@ function eventHtml(e){
     '<div class="msg-tools"><button class="btn small copy-btn" data-seq="'+esc(e.seq)+'">复制正文</button></div>'+
     traceHtml+
     '<details class="fold msg-receipts"><summary>▶ 投递回执：查看本条消息向各成员扇出状态</summary>'+
-    '<div class="fold-body">'+receiptsHtml(e.deliveries||[])+'</div></details>'+
+    '<div class="fold-body">'+receiptsHtml(e.deliveries||[],!!e.pendingFanout)+'</div></details>'+
     '</article>';
   return html;
 }
@@ -775,11 +776,13 @@ function receiptHint(detail){
   if(!detail||typeof detail!=="object")return "";
   if(detail.visibleInDesktop===false||
      detail.reason==="codex_not_loaded_reopen_to_view"){
+    if(detail.note)return String(detail.note);
     return "该会话未在桌面端打开，需重新打开才能看到消息";
   }
   return "";
 }
-function receiptsHtml(list){
+function receiptsHtml(list,pending){
+  if((!list||!list.length)&&pending)return '<div class="trace-count" style="color:var(--muted)">投递中：后台并发扇出完成后自动刷新回执…</div>';
   if(!list||!list.length)return '<div class="trace-count" style="color:var(--muted)">该消息暂无持久化投递回执（可能为历史消息或旧版本写入）。</div>';
   var out="";
   list.forEach(function(d){
@@ -794,6 +797,26 @@ function receiptsHtml(list){
       '</div>';
   });
   return out;
+}
+
+function applyReceiptUpdates(list){
+  if(!list||!list.length)return;
+  list.forEach(function(r){
+    if(!r||!r.eventId)return;
+    var ev=null;
+    for(var i=0;i<(state.eventsRef||[]).length;i++){
+      if(state.eventsRef[i]&&state.eventsRef[i].eventId===r.eventId){ev=state.eventsRef[i];break;}
+    }
+    if(!ev)return;
+    ev.deliveries=r.deliveries||[];
+    if(r.receiptTs)ev.receiptTs=r.receiptTs;
+    delete ev.pendingFanout;
+    var art=document.getElementById("msg-"+ev.seq);
+    if(!art)return;
+    // 只刷新回执折叠区的正文；绝不改动 <details> 的展开状态
+    var body=art.querySelector(".msg-receipts .fold-body");
+    if(body)body.innerHTML=receiptsHtml(ev.deliveries,false);
+  });
 }
 
 function buildMarkdown(){
@@ -943,7 +966,9 @@ async function sendComposerMessage(){
     }
     if(bodyEl)bodyEl.value="";
     var evt=data.event;
+    var pending=!!data.pendingFanout;
     if(evt){
+      if(pending)evt.pendingFanout=true;
       appendEvent(evt);
       if(Number(evt.seq)>state.lastSeq)state.lastSeq=Number(evt.seq);
       renderRoomHead();
@@ -952,7 +977,8 @@ async function sendComposerMessage(){
     }
     if(statusEl){
       statusEl.textContent=noPush?"已发送（仅记录到群聊，不通知 AI）":
-        (resume?"已发送（已请求唤醒离线成员）":"已发送");
+        (pending?"已发送，后台投递中，回执稍后自动刷新":
+          (resume?"已发送（已请求唤醒离线成员）":"已发送"));
       statusEl.className="composer-status ok";
     }
   }catch(e){
@@ -1103,6 +1129,7 @@ async function selectRoom(room){
   state.room=room;
   var token=++state.roomToken;
   state.lastSeq=0;state.eventsRef=[];state.lastTsByMember={};
+  state.receiptsRev=null;
   state.traceCache={};state.activeFilters={};state.loadedLimit={};
   state.roleFilter="";state.msgQuery="";
   state.composerAll=true;state.composerSelected={};
@@ -1117,6 +1144,7 @@ async function selectRoom(room){
     state.meta=data.meta||{};
     state.cursors=data.cursors||{};
     state.lastSeq=data.lastSeq||0;
+    state.receiptsRev=(typeof data.receiptsRev==="number")?data.receiptsRev:null;
     state.eventsRef=[];
     renderRoomHead();
     var tl=$("timeline");tl.innerHTML="";
@@ -1137,7 +1165,8 @@ async function pollTick(){
   var room=state.room;
   var token=state.roomToken;
   try{
-    var data=await fetchJSON("/api/rooms/"+encodeURIComponent(room)+"?since="+state.lastSeq);
+    var receiptsParam=(typeof state.receiptsRev==="number")?"&receiptsRev="+state.receiptsRev:"";
+    var data=await fetchJSON("/api/rooms/"+encodeURIComponent(room)+"?since="+state.lastSeq+receiptsParam);
     if(token!==state.roomToken||state.room!==room)return;
     updateMemberCards(data.members||[],data.cursors||{});
     var tl=$("timeline");
@@ -1154,6 +1183,8 @@ async function pollTick(){
     }else if((data.lastSeq||0)>state.lastSeq){
       state.lastSeq=data.lastSeq;
     }
+    if(data.receiptsUpdated&&data.receiptsUpdated.length)applyReceiptUpdates(data.receiptsUpdated);
+    if(typeof data.receiptsRev==="number")state.receiptsRev=data.receiptsRev;
     $("liveText").textContent="实时同步中";
   }catch(e){$("liveText").textContent="同步重试中";}
 }
@@ -1272,7 +1303,8 @@ async function refreshCurrentRoom(){
   if(!state.room)return;
   var room=state.room,token=state.roomToken;
   try{
-    var data=await fetchJSON("/api/rooms/"+encodeURIComponent(room));
+    var receiptsParam=(typeof state.receiptsRev==="number")?"?receiptsRev="+state.receiptsRev:"";
+    var data=await fetchJSON("/api/rooms/"+encodeURIComponent(room)+receiptsParam);
     if(token!==state.roomToken||state.room!==room)return;
     state.meta=data.meta||state.meta;
     state.cursors=data.cursors||{};
@@ -1287,6 +1319,8 @@ async function refreshCurrentRoom(){
       if(Number(e.seq)>state.lastSeq)state.lastSeq=Number(e.seq);
     });
     if((data.lastSeq||0)>state.lastSeq)state.lastSeq=data.lastSeq;
+    if(data.receiptsUpdated&&data.receiptsUpdated.length)applyReceiptUpdates(data.receiptsUpdated);
+    if(typeof data.receiptsRev==="number")state.receiptsRev=data.receiptsRev;
     renderRoomHead();
     updateMemberCards(data.members||[],data.cursors||{});
     updateRoomItem(room,state.lastSeq);
@@ -1454,7 +1488,7 @@ async function submitDeleteRoom(){
     (rooms||[]).forEach(function(r){if(!next&&r.room!==room)next=r.room;});
     if(next){await selectRoom(next);return;}
     state.room=null;state.roomToken++;state.meta=null;state.members=[];
-    state.eventsRef=[];state.lastSeq=0;
+    state.eventsRef=[];state.lastSeq=0;state.receiptsRev=null;
     var tl=$("timeline");if(tl)tl.innerHTML='<div class="empty">请选择或新建房间</div>';
     var ml=$("memberList");if(ml)ml.innerHTML="";
     var ms=$("memberStrip");if(ms)ms.innerHTML="";
@@ -1840,7 +1874,7 @@ function applyNarrowLayout(force){
 }
 
 async function boot(){
-  state.eventsRef=[];
+  state.eventsRef=[];state.receiptsRev=null;
   bindEvents();
   applyNarrowLayout(true);
   var qp=new URLSearchParams(location.search);
