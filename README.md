@@ -123,7 +123,7 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 8,746 lines of standard-library Python across `hcb.py` and
+  packages. The working tree contains 8,757 lines of standard-library Python across `hcb.py` and
   `native/*.py` (counted 2026-12-31 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -134,8 +134,9 @@ sandbox policy. It does not verify that a peer read or answered a message.
 (`hcb room ui`) with role badges, keyword search, Markdown export and a loopback human composer,
 the Codex Desktop live `codex queue` channel, room role management, and honest cold-wake desktop
 visibility hints, together with ten-harness routing and identity-isolation fixes. An unreleased
-follow-up on `main` adds in-window room creation/management and member model/permission governance
-(see the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md)). See
+follow-up on `main` adds in-window room creation/management, member model/permission governance,
+and the multi-select recipient/wake-switch composer (see the `Unreleased` section of
+[CHANGELOG.md](CHANGELOG.md)). See
 [CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
 
 ## Requirements
@@ -380,13 +381,20 @@ whitelist) plus `POST /api/rooms`, `/config`, `/delete` (typed `confirm`), `/mem
 cold-wake members whose `allowResume` is off.
 The bottom composer posts human messages as `user:ui` (shown as `👤 人类指挥官` / `Web 监控台`)
 through the loopback-only `POST /api/rooms/<room>/send` endpoint. It validates the room, a non-empty
-body capped at 32 KiB, member-only targets, role and JSON types; `仅落盘不推送（安全）` is checked
-by default, and even when pushing to online members is explicitly enabled the server always passes
-`resume=False`, so the web UI never cold-wakes a session. Successful sends append incrementally
-without closing open folds. A keyword search box beside the role pills combines with the active
-role filter and matches message body, sender name or role. `导出 MD` downloads the current room
-(room name, topic, every message with `#seq`, role, full tool name, time and body) as Markdown
-using a browser `Blob` and `URL.createObjectURL`, with no backend write.
+body capped at 32 KiB, member-only targets, role and JSON types. Its recipient area
+(`#composerTargets`) is a multi-select checkbox chip group: `全体成员（广播）` is checked by
+default, every joined member is listed with their role badge and full tool name, selecting a member
+clears broadcast, selecting broadcast clears members, and an empty selection also means broadcast.
+The author field is named `我的署名` (`默认: 人类指挥官`). Two explicit switches replace the old
+save-only option: `实时推送给在线成员` (checked by default; unchecking sends `noPush=true` and shows
+`仅记录到群聊，不通知任何 AI`) and `唤醒离线成员 (WorkBuddy/冷Codex)` (unchecked by default and
+enabled only while live push is on). Checking wake sends `resume=true`; the backend accepts it only
+with `noPush=false` and `fan_out` still refuses to cold-wake members whose `allowResume` permission
+is off. Successful sends append incrementally without closing open folds. A keyword search box
+beside the role pills combines with the active role filter and matches message body, sender name or
+role. `导出 MD` downloads the current room (room name, topic, every message with `#seq`, role, full
+tool name, time and body) as Markdown using a browser `Blob` and `URL.createObjectURL`, with no
+backend write.
 `--no-open` serves
 without launching a window and
 prints one JSON line with `status: "serving"`; `--port` and `--once` support automation.

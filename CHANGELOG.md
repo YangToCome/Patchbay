@@ -26,6 +26,19 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `/member-role` endpoint retained for compatibility. Every write endpoint requires the local
   loopback Origin/Host check and the standard `MAX_POST_BYTES` limit.
 
+### Changed
+
+- Room UI composer: the single recipient `<select>` is replaced by the multi-select checkbox chip
+  group `#composerTargets` (`全体成员（广播）` by default, every joined member showing role badge
+  and full tool name; selecting members clears broadcast and selecting broadcast clears members,
+  with an empty selection also meaning broadcast). The role box is renamed `我的署名`
+  (`默认: 人类指挥官`). The old save-only checkbox becomes two explicit switches: `实时推送给在线成员`
+  (default checked; unchecked sends `noPush=true` and shows `仅记录到群聊，不通知任何 AI`) and
+  `唤醒离线成员 (WorkBuddy/冷Codex)` (default unchecked, enabled only during live push). The loopback
+  `POST /api/rooms/<room>/send` accepts boolean `resume` only when `noPush=false`, forwards it to
+  `send_event` with the `allowResume` guard intact, and legacy room members without `permissions`
+  are backfilled with `DEFAULT_PERMISSIONS` on read so they are not cold-woken by default.
+
 ## v0.3.0 — 2026-12-30
 
 The room and harness expansion release: ten-harness routing and identity isolation, the Codex
