@@ -39,6 +39,18 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # 各工具的权威存储根目录（测试可用 mock.patch.object 指向临时目录）
 WORKBUDDY_DIRS = (os.path.join(HOME, ".workbuddy"),
                   os.path.join(HOME, ".workbuddy-ai"))
+CODEBUDDY_HOME_DIR = os.path.join(HOME, ".codebuddy")
+if os.name == "nt":
+    _CODEBUDDY_DATA_DIR = os.path.join(LOCALAPPDATA, "CodeBuddyExtension")
+elif sys.platform == "darwin":
+    _CODEBUDDY_DATA_DIR = os.path.join(
+        HOME, "Library", "Application Support", "CodeBuddyExtension")
+else:
+    _CODEBUDDY_DATA_DIR = os.path.join(
+        HOME, ".local", "share", "CodeBuddyExtension")
+# CodeBuddy CLI/扩展共用鉴权目录（与 CODEBUDDY_CONFIG_DIR 无关）；仅 stat 不读内容。
+CODEBUDDY_AUTH_DIR = os.path.join(
+    _CODEBUDDY_DATA_DIR, "Data", "Public", "auth")
 DSH_HOME = os.path.join(HOME, ".dsh")
 ZCODE_HOME = os.path.join(HOME, ".zcode")
 MINIMAX_HOME = os.path.join(HOME, ".minimax")
@@ -995,12 +1007,90 @@ def _node_exe():
     return fallback if os.path.isfile(fallback) else None
 
 
-def _find_workbuddy_runner():
-    """WorkBuddy 冷唤醒脚本：注册表安装目录下的已知布局。
+def _global_codebuddy_runner():
+    """全局 npm codebuddy 包内的 lite-wb runner（不扫描全盘）。"""
+    candidates = []
+    for env_key in ("APPDATA", "LOCALAPPDATA"):
+        base = os.environ.get(env_key)
+        if base:
+            candidates.append(os.path.join(
+                base, "npm", "node_modules", "@tencent-ai",
+                "codebuddy-code", "dist", "codebuddy-lite-wb.mjs"))
+    exe = shutil.which("codebuddy")
+    if exe:
+        try:
+            exe = os.path.realpath(exe)
+        except Exception:
+            pass
+        d = os.path.dirname(exe)
+        candidates.extend([
+            os.path.join(d, "node_modules", "@tencent-ai", "codebuddy-code",
+                         "dist", "codebuddy-lite-wb.mjs"),
+            os.path.join(d, "..", "lib", "node_modules", "@tencent-ai",
+                         "codebuddy-code", "dist", "codebuddy-lite-wb.mjs"),
+            os.path.join(d, "..", "node_modules", "@tencent-ai",
+                         "codebuddy-code", "dist", "codebuddy-lite-wb.mjs"),
+            os.path.join(d, "..", "dist", "codebuddy-lite-wb.mjs"),
+            os.path.join(d, "..", "..", "dist", "codebuddy-lite-wb.mjs"),
+        ])
+    seen = set()
+    for cand in candidates:
+        path = os.path.normpath(cand)
+        if path in seen:
+            continue
+        seen.add(path)
+        if os.path.isfile(path):
+            return path
+    return None
 
-    `versions/<版本>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`
-    或安装目录下的同名布局；不猜、不扫全盘。
-    """
+
+def _runner_product_auth_id(script):
+    """从 runner 包根的 product.json 读取产品鉴权 ID（非凭据配置）。"""
+    if not script:
+        return ""
+    try:
+        cur = os.path.dirname(os.path.abspath(script))
+    except Exception:
+        return ""
+    allowed = ("abcdefghijklmnopqrstuvwxyz"
+               "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+    for _ in range(6):
+        product = os.path.join(cur, "product.json")
+        if os.path.isfile(product):
+            data = _read_json(product)
+            auth = data.get("authentication") if isinstance(data, dict) else None
+            pid = auth.get("id") if isinstance(auth, dict) else None
+            if (isinstance(pid, str) and pid not in ("", ".", "..")
+                    and all(ch in allowed for ch in pid)):
+                return pid
+            return ""
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return ""
+
+
+def _runner_auth_status(script):
+    """只 stat 产品对应的 auth/<product>.info；绝不打开或读取内容。"""
+    pid = _runner_product_auth_id(script)
+    info = {"product": pid, "authFile": "", "authMtime": 0.0,
+            "authenticated": False}
+    if not pid or not CODEBUDDY_AUTH_DIR:
+        return info
+    path = os.path.join(CODEBUDDY_AUTH_DIR, "%s.info" % pid)
+    info["authFile"] = path
+    try:
+        st = os.stat(path)
+    except OSError:
+        return info
+    info["authMtime"] = st.st_mtime
+    info["authenticated"] = st.st_size > 0
+    return info
+
+
+def _workbuddy_runner_candidates():
+    """注册表安装目录下的全部 WorkBuddy/WorkBuddyAI runner。"""
     rel = ("resources", "app.asar.unpacked", "cli", "dist",
            "codebuddy-lite-wb.mjs")
     candidates = []
@@ -1008,12 +1098,46 @@ def _find_workbuddy_runner():
         candidates.append(os.path.join(base, *rel))
         versions = os.path.join(base, "versions")
         if os.path.isdir(versions):
-            for name in sorted(os.listdir(versions)):
+            try:
+                names = sorted(os.listdir(versions), reverse=True)
+            except OSError:
+                names = []
+            for name in names:
                 candidates.append(os.path.join(versions, name, *rel))
+    out = []
     for path in candidates:
-        if os.path.isfile(path):
-            return path
-    return None
+        if path not in out and os.path.isfile(path):
+            out.append(path)
+    return out
+
+
+def _find_workbuddy_runner():
+    """按产品鉴权文件的新鲜度选 runner；无匹配登录态时保留首个。
+
+    鉴权文件位于 CODEBUDDY_AUTH_DIR/<product>.info（与 CODEBUDDY_CONFIG_DIR
+    无关）：WorkBuddy 桌面端、WorkBuddyAI 与全局 codebuddy 各用不同 product id。
+    这里只比较 mtime/大小，不读取凭据内容。
+    """
+    candidates = _workbuddy_runner_candidates()
+    try:
+        global_runner = _global_codebuddy_runner()
+    except Exception:
+        global_runner = None
+    if global_runner and global_runner not in candidates:
+        candidates.append(global_runner)
+    if not candidates:
+        return None
+    best = None
+    best_mtime = -1.0
+    for path in candidates:
+        status = _runner_auth_status(path)
+        if not status.get("authenticated"):
+            continue
+        mtime = status.get("authMtime") or 0.0
+        if best is None or mtime > best_mtime:
+            best = path
+            best_mtime = mtime
+    return best or candidates[0]
 
 
 def _find_dsh_launcher():
@@ -1078,7 +1202,7 @@ _COLD_RESUME_VISIBILITY_NOTE = (
     "该会话经后台冷唤醒写入，桌面端不会自动热刷新，请重新点开该会话查看")
 
 
-def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
+def _run_cli(cmd, body, timeout, channel, env=None, cwd=None, auth_hint=None):
     """跑一次冷唤醒 CLI：退出码 0 且 stderr 无报错才算 sent。
 
     body 为 None 时表示正文已放进 argv（如 ZCode 的 --prompt），不再写 stdin。
@@ -1106,13 +1230,15 @@ def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
                         error=str(exc))
     stderr = _excerpt(proc.stderr)
     stdout = _excerpt(proc.stdout)
+    auth_failed = bool(stderr) and "authentication required" in stderr.lower()
+    default_auth_hint = ("the CLI has no signed-in credentials; "
+                         "sign in (e.g. /login) and retry")
     if proc.returncode == 0:
         # 实测：WorkBuddy 找不到会话/未登录时仍以 0 退出，只在 stderr 报错
         if stderr:
             detail = {"exitCode": 0, "stderr": stderr, "stdout": stdout}
-            if "authentication required" in stderr.lower():
-                detail["hint"] = ("the CLI has no signed-in credentials; "
-                                  "sign in (e.g. /login) and retry")
+            if auth_failed:
+                detail["hint"] = auth_hint or default_auth_hint
             return _verdict("failed", channel,
                             reason="%s_cli_reported_error" % reason,
                             **detail)
@@ -1125,22 +1251,70 @@ def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
                 "reason": "%s_cold_resume_reopen_to_view" % platform,
                 "note": _COLD_RESUME_VISIBILITY_NOTE})
         return verdict
+    detail = {"exitCode": proc.returncode, "stderr": stderr, "stdout": stdout}
+    if auth_failed:
+        detail["hint"] = auth_hint or default_auth_hint
     return _verdict("failed", channel,
                     reason="%s_cli_failed" % reason,
-                    exitCode=proc.returncode,
-                    stderr=stderr, stdout=stdout)
+                    **detail)
+
+
+def _workbuddy_auth_hint(script, node, config_dir, auth):
+    """中文鉴权修复提示：精确到 node/runner、product 与鉴权/配置目录。"""
+    product = auth.get("product") or "未知"
+    auth_file = auth.get("authFile") or ""
+    auth_dir = os.path.dirname(auth_file) if auth_file else CODEBUDDY_AUTH_DIR
+    state = ("已存在但可能已过期或与当前账号不匹配"
+             if auth.get("authenticated") else "不存在或为空")
+    exe = "\"%s\" \"%s\"" % (node or "node", script or "")
+    auth_desc = ("\"" + auth_file + "\""
+                 if auth_file else "目录 \"" + (auth_dir or "未知") + "\"")
+    config_desc = "\"" + config_dir + "\"" if config_dir else "未设置"
+    login = "在终端运行全局 codebuddy 并完成登录"
+    try:
+        global_runner = _global_codebuddy_runner() or ""
+    except Exception:
+        global_runner = ""
+    if global_runner:
+        login += "（可执行文件：\"" + global_runner + "\"）"
+    else:
+        login += "（npm install -g @tencent-ai/codebuddy-code）"
+    if config_dir:
+        login += "，建议先设置环境变量 CODEBUDDY_CONFIG_DIR=\"" + config_dir + "\""
+    return ("WorkBuddy/CodeBuddy 冷唤醒鉴权失败：准备执行 %s（产品 %s），"
+            "但所需的登录凭据 %s 当前%s（鉴权目录：%s；配置目录：%s）。"
+            "修复：%s，或打开并登录匹配的 WorkBuddy 桌面端后重试。"
+            % (exe, product, auth_desc, state, auth_dir or "未知",
+               config_desc, login))
 
 
 def _workbuddy_config_dir(sid):
-    """含 projects/**/<sid>.jsonl 的 WorkBuddy 数据根目录（CLI 只认它）。"""
-    for base in WORKBUDDY_DIRS:
+    """含 projects/**/<sid>.jsonl 的 WorkBuddy/CodeBuddy 数据根目录。
+
+    优先选择会话文件最新（mtime 最大）的根目录；候选包含 WORKBUDDY_DIRS
+    与全局 codebuddy 默认的 ~/.codebuddy。
+    """
+    bases = []
+    for base in tuple(WORKBUDDY_DIRS) + (CODEBUDDY_HOME_DIR,):
+        if base and base not in bases:
+            bases.append(base)
+    matches = []
+    for base in bases:
         projects = os.path.join(base, "projects")
         if not os.path.isdir(projects):
             continue
-        for _root, _dirs, files in os.walk(projects):
-            if "%s.jsonl" % sid in files:
-                return base
-    for base in WORKBUDDY_DIRS:
+        for root, _dirs, files in os.walk(projects):
+            name = "%s.jsonl" % sid
+            if name in files:
+                path = os.path.join(root, name)
+                try:
+                    matches.append((os.path.getmtime(path), base))
+                except OSError:
+                    matches.append((0.0, base))
+    if matches:
+        matches.sort(key=lambda item: item[0], reverse=True)
+        return matches[0][1]
+    for base in bases:
         if os.path.isdir(base):
             return base
     return None
@@ -1225,8 +1399,12 @@ def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
         return _verdict("failed", channel,
                         reason="workbuddy_cli_unavailable",
                         runner=script, node=node,
-                        hint="workbuddy cold wake needs node and "
-                             "codebuddy-lite-wb.mjs")
+                        hint="未找到可用的 WorkBuddy/CodeBuddy 冷唤醒 runner 或 Node.js："
+                             " runner=" + str(script or "未找到") +
+                             "；node=" + str(node or "未找到") +
+                             "。请确认已安装 WorkBuddy 桌面端或全局 codebuddy CLI"
+                             "（npm install -g @tencent-ai/codebuddy-code），"
+                             "并确保 Node.js 位于 PATH 或 %ProgramFiles%\\nodejs\\node.exe。")
     resolved = canonical_id("workbuddy", sid)
     sid = resolved or sid
     cmd = [node, script, "-p", "--resume", sid, "--output-format", "json",
@@ -1236,9 +1414,30 @@ def send_workbuddy(sid, body, resume=False, bypass_sandbox=False,
     env = {"CODEBUDDY_SESSION_ID": sid} if resolved else {}
     if config_dir:
         env["CODEBUDDY_CONFIG_DIR"] = config_dir
+        env["WORKBUDDY_CONFIG_DIR"] = config_dir
+    auth = _runner_auth_status(script)
+    if auth.get("product") and not auth.get("authenticated"):
+        return _verdict("failed", channel,
+                        reason="workbuddy_cli_unauthenticated",
+                        runner=script, node=node, configDir=config_dir,
+                        authFile=auth.get("authFile"),
+                        product=auth.get("product"),
+                        hint=_workbuddy_auth_hint(
+                            script, node, config_dir, auth))
+    auth_hint = (_workbuddy_auth_hint(script, node, config_dir, auth)
+                 if auth.get("product") else None)
     before = _workbuddy_session_snapshot(sid)
-    verdict = _run_cli(cmd, None, timeout, channel, env=env, cwd=workdir)
+    verdict = _run_cli(cmd, None, timeout, channel, env=env, cwd=workdir,
+                       auth_hint=auth_hint)
     if verdict.get("status") != "sent":
+        detail = verdict.get("detail")
+        if (isinstance(detail, dict) and auth_hint
+                and detail.get("hint") == auth_hint):
+            detail.setdefault("runner", script)
+            detail.setdefault("node", node)
+            detail.setdefault("configDir", config_dir)
+            detail.setdefault("authFile", auth.get("authFile"))
+            detail.setdefault("product", auth.get("product"))
         return verdict
     after = _workbuddy_session_snapshot(sid)
     if _workbuddy_session_grew(before, after):
