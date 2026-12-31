@@ -8,6 +8,21 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十七轮：WorkBuddy / CodeBuddy 冷唤醒 runner 鉴权定位与修复（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户在 `quad-demo` 勾选唤醒离线成员给 `workbuddy:60a5ebf1-...` 发消息（seq 37/39）时 `workbuddy-resume` 报 `Authentication required. Please use /login command to sign in to your account`；11:38 的 seq 25 回帖曾被视为成功唤醒。紧急排查分支 `fix/workbuddy-cli-auth-runner`。
+
+**根因**：
+- `codebuddy-lite-wb.mjs` 的 `FileAuthenticationStorage` 把登录态写到共享目录 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\<product>.info`，与 `CODEBUDDY_CONFIG_DIR` 指向 `.workbuddy` / `.codebuddy` / `.workbuddy-ai` 无关；`getAuthSavePath()` 按 runner 包根 `product.json` 的 `authentication.id` 选文件：WorkBuddy 内置 runner 为 `workbuddy-desktop`（凭据 12-21 旧文件）、WorkBuddyAI 为 `workbuddy-desktop-ai`（15:41）、全局 npm `codebuddy` v2.192.0 为 `Tencent-Cloud.coding-copilot`（17:58 最新）。
+- 旧 `_find_workbuddy_runner()` 始终取注册表首个 WorkBuddy 安装的 lite runner，即使用户已在全局 `codebuddy`（`CODEBUDDY_CONFIG_DIR=.workbuddy`）与 WorkBuddyAI 登录，仍去读旧的 `workbuddy-desktop.info`，故持续鉴权失败；且仅在 CLI 报错后返回英文泛化提示。
+- 11:38 seq=25 并非冷唤醒成功：会话记录显示 11:36:08 的 hcb 注入回合因 `Authentication required` 变为 `incomplete`，11:37:59 是用户在桌面端手动发起的新回合，11:38:20 完成并回帖（seq 25）；13:38 seq=28 的 `sent` 是 13:49 会话增长校验上线前的旧版假阳性（stdout 只是旧历史 JSON 回放，会话文件未增长）。
+
+**实现**：`native/native-harnesses.py` 新增 `CODEBUDDY_HOME_DIR`、`CODEBUDDY_AUTH_DIR`、`_global_codebuddy_runner()`、`_runner_product_auth_id()`、`_runner_auth_status()`（仅 `os.stat` 不打开凭据）、`_workbuddy_runner_candidates()`、`_workbuddy_auth_hint()`；`_find_workbuddy_runner()` 在 WorkBuddy/WorkBuddyAI/全局 npm runner 中按 product 鉴权文件 mtime/大小选最新，无登录态时保留首个并快速失败；`_workbuddy_config_dir()` 扩展 `~/.codebuddy` 并按会话文件 mtime 取最新根；`send_workbuddy()` 同时设置 `CODEBUDDY_CONFIG_DIR`/`WORKBUDDY_CONFIG_DIR`，缺匹配鉴权时 spawn 前返回 `workbuddy_cli_unauthenticated` 与中文精确提示（node、runner、product、鉴权文件/目录、配置目录、登录步骤），CLI 报鉴权错误时通过 `_run_cli(auth_hint=...)` 附带同一提示；缺 runner 提示改为中文并说明 WorkBuddy 桌面端/全局 codebuddy/Node 要求。
+
+**验证**：`python -m unittest discover -s tests -p "test_ten_harnesses_send.py"` 67 项通过（新增 `WorkBuddyRunnerAuthTests` 8 项）；全量 `python -m unittest discover -s tests` 488 项通过；`git diff --check` 通过；本机只读探测选中全局 runner `...\@tencent-ai\codebuddy-code\dist\codebuddy-lite-wb.mjs`（`Tencent-Cloud.coding-copilot` 12-31 17:58），配置目录 `.workbuddy`；全局 lite runner `--version` 为 2.192.0 且 `--help` 支持 `-p/--resume/--output-format`。未触发真实模型回合，未读取任何凭据内容。
+
+**范围**：分支按 `test(harnesses)` → `fix(harnesses)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动，版本保持 `0.4.1`，未推送、未打标签。
+
 ## 第三十六轮：扩展 Codex / Claude / Antigravity 真实模型发现（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户实测 `/api/models` 对 `claude`、`codex` 各只探测到 1 个模型，`agy`（Antigravity）一个也没有。短期分支 `fix/room-ui-expand-model-discovery`。

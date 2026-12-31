@@ -33,6 +33,20 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `build-desktop` matrix builds Windows x64, macOS aarch64/x64 and Linux x64 bundles and uploads
   them to the GitHub Release on `v*` tag pushes (also supports `workflow_dispatch`).
 
+### Fixed
+
+- **WorkBuddy / CodeBuddy cold-wake runner authentication**: CodeBuddy CLI auth files are stored
+  under `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\<product>.info` independently of
+  `CODEBUDDY_CONFIG_DIR`, and each runner's `product.json` selects a different product id
+  (`workbuddy-desktop`, `workbuddy-desktop-ai`,
+  `Tencent-Cloud.coding-copilot`). `hcb` now picks the WorkBuddy/WorkBuddyAI or global npm
+  `codebuddy` runner whose matching auth file is freshest (metadata-only `stat`, never opened),
+  resolves the newest session root including `~/.codebuddy`, sets both `CODEBUDDY_CONFIG_DIR` and
+  `WORKBUDDY_CONFIG_DIR`, fails before spawning with a precise Chinese hint (node, runner,
+  product, auth file/dir, config dir) when the matching login is missing, and attaches the same
+  hint to CLI `Authentication required` errors. Missing-runner hints also name WorkBuddy desktop,
+  global `codebuddy` and Node.js requirements.
+
 ## [0.4.1] - 2026-12-31
 
 The compact chat and branded desktop installer release: a Slack / Discord-style compact message

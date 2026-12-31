@@ -147,7 +147,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 9,432 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 9,631 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -643,7 +643,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：480 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：488 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -679,7 +679,7 @@ git diff --check
 | **Codex Desktop / CLI** | 发现线程并投递消息，或显式跑一轮 | `ws://127.0.0.1:4599` 上的 `app-server` WebSocket daemon（`codex-daemon`）；正开在 Codex Desktop 0.180+ 的线程走官方 `codex queue`（`codex-queue`）；显式 `--resume` 走 `codex exec resume`（`codex-exec-resume`） | 原生 harness，桌面 + CLI | ✅ 对在桌面 App 里已关闭的线程；✅ 对正开在 Codex Desktop 0.180+ 的线程经 `codex-queue` 实时送达（被消费判 `sent`，当前回合忙判 `queued`）；❌ 无 daemon 且未在桌面打开的冷线程保持 `daemon_unreachable`，除非显式 `--resume` | 普通 `send` 需 daemon 运行；`codex queue` 需 Codex CLI 0.180+；`--resume` 需 `codex` CLI 与 rollout 文件存在 |
 | **Claude Desktop（Code 标签页）** | 发现 Code 标签页会话、经每会话管道投递，或唤醒已卸载会话 | 每会话命名管道 `\\.\pipe\LOCAL\cc-msg-*`（`claude-pipe`）；显式 `--resume` 走 `claude -p --resume` | 原生桌面 harness | ✅ 端到端，以对方回信验证；权限感知判定；已卸载标签页返回 `claude_session_unloaded`，需 `--resume` | 直投需管道存活且 `inbound=accept`。`hold(no-dialog)` 在鉴权前失败，桌面端没有跨会话批准按钮 |
 | **ACC 总线** | 读收件箱（不唤醒对端）并回复已记录消息 | 经本机 `acc` CLI 访问共享文件型 ACC 存储 | 跨 harness 消息总线 | ✅ 收件箱与回复均已实测 | `acc` 在 `PATH` 里；本机已 attach 为 participant（工作区由本地会话记录与事件解析） |
-| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <安装目录>/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs -p --resume <id> --output-format json -- <正文>`（仅 `--resume`；正文走 `--` 之后的位置参数，带上会话 cwd 与 `CODEBUDDY_CONFIG_DIR`；退出码 0 但会话 `.jsonl` 无增长时返回 `failed`（`workbuddy_resume_no_session_growth`）） | 外部 harness | ✅ 发现已实测；🟡 冷唤醒已在活会话上实测（2026-12-24）：CLI 能找到会话，但提示 `Authentication required. Please use /login` —— `hcb` 返回 `failed`（`workbuddy_resume_cli_reported_error`）并附登录提示；2026-12-31：stdin 读取 500ms 超时导致 CLI 只回放旧历史并 exit 0 —— 正文改为位置参数，回执以会话文件增长为准 | 发现需 `workbuddy.db`；安装目录取自 Windows 卸载注册表（`DisplayName` → `InstallLocation`）；需已登录的 lite CLI |
+| **WorkBuddy** | 从 `workbuddy.db` 发现会话；按需冷唤醒 | `node <runner> -p --resume <id> --output-format json -- <正文>`（仅 `--resume`；正文走 `--` 之后的位置参数，带上会话 cwd 与 `CODEBUDDY_CONFIG_DIR` / `WORKBUDDY_CONFIG_DIR`；退出码 0 但会话 `.jsonl` 无增长时返回 `failed`（`workbuddy_resume_no_session_growth`））。`<runner>` 从 WorkBuddy/WorkBuddyAI 内置 `codebuddy-lite-wb.mjs` 与全局 npm `@tencent-ai/codebuddy-code/dist/codebuddy-lite-wb.mjs` 中，按各自 `product.json` 对应鉴权文件（`%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\<product>.info`，仅 stat 元数据）最新者选择；缺少匹配登录时在 spawn 前返回 `failed`（`workbuddy_cli_unauthenticated`），并给出含 node、runner、product、鉴权文件/目录与配置目录的中文提示 | 外部 harness | ✅ 发现已实测；🟡 冷唤醒鉴权路径于 2026-12-31 修复：鉴权存储与 `CODEBUDDY_CONFIG_DIR` 无关且按 product 分开（`workbuddy-desktop`、`workbuddy-desktop-ai`、`Tencent-Cloud.coding-copilot`），现按最新登录态选择 runner（全局 `codebuddy` 登录最新时优先用它），`Authentication required` 错误附带精确中文重登录提示；测试未触发真实模型回合 | 发现需 `workbuddy.db`；安装目录取自 Windows 卸载注册表（`DisplayName` → `InstallLocation`）或全局 npm `codebuddy`；需与 runner 的 product 匹配的已登录鉴权文件 |
 | **DSH** | 从 `session_projcache.json` 与会话目录发现会话；按需冷唤醒 | `<安装目录>/resources/runtime/cli/bin/dsh.cmd --profile headless --session-id <id> --json -`（仅 `--resume`，正文走 stdin） | 外部 harness | ✅ 发现已实测；✅ 启动器已从注册表定位并在真实安装上跑通 `--help`；🟡 冷唤醒已在活会话上实测（2026-12-24）：桌面会话运行在 one-shot headless runner 无法组合的 agent preset 下 —— `hcb` 返回 `failed`（`dsh_headless_cli_failed`）并提示改用 `hcb room send` | 发现需 `~/.dsh/sessions/`；`dsh.cmd` 由卸载注册表定位 |
 | **ZCode** | 从 `db.sqlite` 与 `tasks-index.sqlite` 发现会话；按需冷唤醒 | `<安装目录>/resources/glm/zcode.cjs --prompt <正文> --resume <id> --mode guarded --json --cwd <cwd>`（仅 `--resume`；注入 provider 配置环境变量） | 外部 harness | ✅ 发现已实测；✅ 冷唤醒在活会话上端到端实测通过（2026-12-24）：`sent`，stdout JSON 含模型的 `HCB_PING_OK` 回复 | 发现需 `~/.zcode/cli/db/db.sqlite`；`zcode.cjs` 由卸载注册表定位 |
 | **OpenCode** | 经 CLI API 发现会话；按需跑一轮 | `opencode-cli run --session <id> --format json`（仅 `--resume`，绝不加 `--auto`） | 外部 harness | ✅ 发现经 `opencode-cli api session.list` 实测（参考机已安装）；✅ 已在真实 CLI 上核对 `run --help`；🟡 冷唤醒已在活会话上实测（2026-12-24）：`run` 已正确发起，provider 返回 `Model unavailable` —— `hcb` 返回 `failed`（`opencode_run_cli_failed`）并以 stdout 错误 JSON 为证据 | `opencode-cli` 由卸载注册表定位；绝不打开它的本地数据库 |
