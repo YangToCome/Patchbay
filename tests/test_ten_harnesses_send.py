@@ -89,6 +89,13 @@ class _TempCase(unittest.TestCase):
                    os.path.join(self.root, "stepcode"))
         self.patch(self.harnesses, "PI_HOME",
                    os.path.join(self.root, "pi-desktop"))
+        self.patch(self.harnesses, "CODEBUDDY_AUTH_DIR",
+                   os.path.join(self.root, "codebuddy-auth"))
+        self.patch(self.harnesses, "CODEBUDDY_HOME_DIR",
+                   os.path.join(self.root, "codebuddy-home"))
+        self.real_global_codebuddy_runner = getattr(
+            self.harnesses, "_global_codebuddy_runner", None)
+        self.patch(self.harnesses, "_global_codebuddy_runner", lambda: None)
         self.real_opencode_cli = self.harnesses._opencode_cli
         self.patch(self.harnesses, "_opencode_cli", lambda: None)
         self.patch(self.hcb, "_load_native_harnesses",
@@ -934,6 +941,196 @@ class HcbSendRoutingTests(_TempCase):
         self.assertEqual(payload["status"], "sent")
         self.assertEqual(payload["channel"], "workbuddy-resume")
         self.assertTrue(calls)
+
+
+class WorkBuddyRunnerAuthTests(_TempCase):
+    """Runner/auth selection regressions. Credential files are only stat'ed,
+    never opened, so sentinel contents must never leak into verdicts."""
+
+    def _runner(self, base, rel_parts, product_id):
+        script = os.path.join(base, *rel_parts)
+        support.write(script, "// runner\n")
+        if product_id:
+            root = os.path.dirname(os.path.dirname(script))
+            support.write(os.path.join(root, "product.json"),
+                          json.dumps({"authentication": {"id": product_id}}))
+        return script
+
+    def _auth(self, product_id, mtime):
+        path = os.path.join(self.harnesses.CODEBUDDY_AUTH_DIR,
+                            product_id + ".info")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("sentinel-not-a-real-token\n")
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def _wb_script(self, product_id="workbuddy-desktop"):
+        base = os.path.join(self.root, "WorkBuddy")
+        script = self._runner(
+            base, ("versions", "5.13.2", "resources",
+                   "app.asar.unpacked", "cli", "dist",
+                   "codebuddy-lite-wb.mjs"), product_id)
+        self.patch(self.harnesses, "_uninstall_entries",
+                   lambda: [("WorkBuddy 5.13.2", base)])
+        return script
+
+    def test_runner_selection_prefers_freshest_matching_product_auth(self):
+        wb_base = os.path.join(self.root, "WorkBuddy")
+        wb_script = self._wb_script()
+        ai_base = os.path.join(self.root, "WorkBuddyAI")
+        ai_script = self._runner(
+            ai_base, ("resources", "app.asar.unpacked", "cli", "dist",
+                      "codebuddy-lite-wb.mjs"), "workbuddy-desktop-ai")
+        self.patch(self.harnesses, "_uninstall_entries", lambda: [
+            ("WorkBuddy 5.13.2", wb_base),
+            ("WorkBuddyAI", ai_base)])
+        self._auth("workbuddy-desktop", 1000)
+        self._auth("workbuddy-desktop-ai", 2000)
+        self.assertEqual(self.harnesses._find_workbuddy_runner(), ai_script)
+        self._auth("workbuddy-desktop", 3000)
+        self.assertEqual(self.harnesses._find_workbuddy_runner(), wb_script)
+
+    def test_runner_selection_prefers_global_codebuddy_when_auth_is_freshest(self):
+        wb_script = self._wb_script()
+        pkg = os.path.join(self.root, "codebuddy-npm")
+        global_script = self._runner(
+            pkg, ("dist", "codebuddy-lite-wb.mjs"),
+            "Tencent-Cloud.coding-copilot")
+        self.patch(self.harnesses, "_global_codebuddy_runner",
+                   lambda: global_script)
+        self._auth("workbuddy-desktop", 1000)
+        self._auth("Tencent-Cloud.coding-copilot", 2000)
+        self.assertEqual(self.harnesses._find_workbuddy_runner(),
+                         global_script)
+        self.assertNotEqual(wb_script, global_script)
+
+    def test_global_codebuddy_runner_resolves_npm_package_layout(self):
+        appdata = os.path.join(self.root, "appdata")
+        script = os.path.join(
+            appdata, "npm", "node_modules", "@tencent-ai", "codebuddy-code",
+            "dist", "codebuddy-lite-wb.mjs")
+        support.write(script, "// runner\n")
+        os.environ["APPDATA"] = appdata
+        os.environ["LOCALAPPDATA"] = os.path.join(self.root, "localappdata")
+        self.patch(self.harnesses.shutil, "which", lambda name: None)
+        self.assertIsNotNone(self.real_global_codebuddy_runner)
+        self.assertEqual(self.real_global_codebuddy_runner(), script)
+
+    def test_config_dir_prefers_newest_matching_session_including_dot_codebuddy(self):
+        wb1 = os.path.join(self.root, "wb1")
+        wb2 = os.path.join(self.root, "wb2")
+        cb = os.path.join(self.root, "dotcodebuddy")
+        self.patch(self.harnesses, "WORKBUDDY_DIRS", (wb1, wb2))
+        self.patch(self.harnesses, "CODEBUDDY_HOME_DIR", cb)
+        p1 = os.path.join(wb1, "projects", "p", "wb-1.jsonl")
+        p2 = os.path.join(cb, "projects", "p", "wb-1.jsonl")
+        support.write(p1, "{}\n")
+        support.write(p2, "{}\n")
+        os.utime(p1, (1000, 1000))
+        os.utime(p2, (2000, 2000))
+        self.assertEqual(self.harnesses._workbuddy_config_dir("wb-1"), cb)
+        os.remove(p2)
+        self.assertEqual(self.harnesses._workbuddy_config_dir("wb-1"), wb1)
+
+    def test_missing_auth_file_fails_before_spawn_with_precise_hint(self):
+        script = self._wb_script("workbuddy-desktop")
+        config_base = os.path.join(self.root, "workbuddy")
+        session = os.path.join(config_base, "projects", "p", "wb-1.jsonl")
+        support.write(session, "{}\n")
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        self.patch(self.harnesses, "find_session",
+                   lambda platform, sid: {"cwd": "C:/w"})
+        calls, runner = self.fake_run()
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness(
+                "workbuddy", "wb-1", "hello", resume=True)
+        self.assertEqual(v["status"], "failed")
+        detail = v["detail"]
+        self.assertEqual(detail["reason"], "workbuddy_cli_unauthenticated")
+        self.assertEqual(calls, [])
+        hint = detail["hint"]
+        self.assertIn(script, hint)
+        self.assertIn("node", hint)
+        self.assertIn(self.harnesses.CODEBUDDY_AUTH_DIR, hint)
+        self.assertIn("workbuddy-desktop", hint)
+        self.assertIn(config_base, hint)
+        self.assertIn("登录", hint)
+
+    def test_auth_required_stderr_returns_precise_hint_and_env(self):
+        script = self._wb_script("workbuddy-desktop")
+        config_base = os.path.join(self.root, "workbuddy")
+        session = os.path.join(config_base, "projects", "p", "wb-1.jsonl")
+        support.write(session, "{}\n")
+        auth_file = self._auth("workbuddy-desktop", 2000)
+        self.patch(self.harnesses, "_find_workbuddy_runner", lambda: script)
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        calls, runner = self.fake_run(
+            returncode=0, stderr=b"Authentication required. Please use "
+                                 b"/login command to sign in to your account")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness(
+                "workbuddy", "wb-1", "hello", resume=True)
+        self.assertEqual(v["status"], "failed")
+        detail = v["detail"]
+        self.assertEqual(detail["reason"],
+                         "workbuddy_resume_cli_reported_error")
+        hint = detail["hint"]
+        self.assertIn(script, hint)
+        self.assertIn(auth_file, hint)
+        self.assertIn("workbuddy-desktop", hint)
+        self.assertIn(config_base, hint)
+        self.assertIn("登录", hint)
+        self.assertEqual(detail.get("runner"), script)
+        env = calls[0]["kwargs"]["env"]
+        self.assertEqual(env["CODEBUDDY_CONFIG_DIR"], config_base)
+        self.assertEqual(env["WORKBUDDY_CONFIG_DIR"], config_base)
+        self.assertNotIn("sentinel-not-a-real-token", json.dumps(v))
+
+    def test_send_uses_freshest_global_runner_and_passes_config_dirs(self):
+        self._wb_script("workbuddy-desktop")
+        pkg = os.path.join(self.root, "codebuddy-npm")
+        global_script = self._runner(
+            pkg, ("dist", "codebuddy-lite-wb.mjs"),
+            "Tencent-Cloud.coding-copilot")
+        self.patch(self.harnesses, "_global_codebuddy_runner",
+                   lambda: global_script)
+        self._auth("workbuddy-desktop", 1000)
+        self._auth("Tencent-Cloud.coding-copilot", 2000)
+        config_base = os.path.join(self.root, "workbuddy")
+        session = os.path.join(config_base, "projects", "p", "wb-1.jsonl")
+        support.write(session, "{}\n")
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append({"cmd": list(cmd), "kwargs": kwargs})
+            with open(session, "a", encoding="utf-8") as fh:
+                fh.write('{"id": "new"}\n')
+            return mock.Mock(returncode=0, stderr=b"",
+                             stdout=b'{"type": "result"}')
+
+        self.patch(self.harnesses, "_node_exe", lambda: "node")
+        with mock.patch.object(self.harnesses.subprocess, "run", runner):
+            v = self.harnesses.send_extra_harness(
+                "workbuddy", "wb-1", "hello", resume=True)
+        self.assertEqual(v["status"], "sent")
+        self.assertEqual(calls[0]["cmd"][:3],
+                         ["node", global_script, "-p"])
+        env = calls[0]["kwargs"]["env"]
+        self.assertEqual(env["CODEBUDDY_CONFIG_DIR"], config_base)
+        self.assertEqual(env["WORKBUDDY_CONFIG_DIR"], config_base)
+
+    def test_missing_runner_hint_names_desktop_and_global_cli(self):
+        self.patch(self.harnesses, "_find_workbuddy_runner", lambda: None)
+        self.patch(self.harnesses, "_node_exe", lambda: None)
+        v = self.harnesses.send_extra_harness(
+            "workbuddy", "wb-1", "hello", resume=True)
+        self.assertEqual(v["status"], "failed")
+        self.assertEqual(v["detail"]["reason"], "workbuddy_cli_unavailable")
+        hint = v["detail"]["hint"]
+        self.assertIn("WorkBuddy", hint)
+        self.assertIn("codebuddy", hint.lower())
+        self.assertIn("node", hint.lower())
 
 
 if __name__ == "__main__":
