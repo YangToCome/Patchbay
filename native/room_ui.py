@@ -1390,6 +1390,48 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         return self._send_json(200, payload)
 
 
+def _desktop_config_path(home=None):
+    """~/.hcb/desktop.json 路径（HCB_HOME 可覆盖；仅存放本机桌面端定位信息）。"""
+    base = home if home is not None else (
+        os.environ.get("HCB_HOME") or os.path.join(os.path.expanduser("~"), ".hcb"))
+    return os.path.join(base, "desktop.json")
+
+
+def record_desktop_repo_root(repo_root=None, home=None):
+    """把当前仓库路径写入 ~/.hcb/desktop.json 的 repoRoot（只写路径，不碰凭据）。
+
+    供安装版 Tauri 桌面前端在脱离仓库目录时自动定位 hcb.py；合并已有 JSON 的
+    其它键，坏文件/写入失败静默忽略，绝不阻塞监控台启动。
+    """
+    root = repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.realpath(root)
+    if not os.path.isfile(os.path.join(root, "hcb.py")):
+        return None
+    path = _desktop_config_path(home)
+    try:
+        data = {}
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    data = dict(loaded)
+            except Exception:
+                data = {}
+        data["repoRoot"] = root
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+        return path
+    except Exception:
+        return None
+
+
 def make_server(host=DEFAULT_HOST, port=0, room=None, once=False, pusher=None):
     attrs = {"initial_room": room, "once_flag": bool(once)}
     handler = type("BoundRoomUIHandler", (RoomUIHandler,), attrs)
@@ -1410,6 +1452,7 @@ def server_url(host, port, room=None):
 
 def serve(room=None, host=DEFAULT_HOST, port=0, open_window=True,
           once=False, pusher=None):
+    record_desktop_repo_root()
     httpd = make_server(host=host, port=port, room=room, once=once,
                         pusher=pusher)
     actual_port = httpd.server_address[1]
