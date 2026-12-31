@@ -2886,10 +2886,23 @@ class ModelDiscoveryTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = self.tmp.name
         self.codex = os.path.join(self.root, "codex", "config.toml")
+        self.codex_cache = os.path.join(
+            self.root, "codex", "models_cache.json")
+        self.codex_sessions = os.path.join(self.root, "codex", "sessions")
         self.claude = os.path.join(self.root, "claude", "settings.json")
+        self.claude_projects = os.path.join(
+            self.root, "claude", "projects")
+        self.agy_state = os.path.join(
+            self.root, "agy", "antigravity_state.pbtxt")
+        self.agy_brain = os.path.join(self.root, "agy", "brain")
         self.zcode = os.path.join(self.root, "zcode", "cli", "db", "db.sqlite")
         for attr, val in (("CODEX_CONFIG_PATH", self.codex),
+                          ("CODEX_MODELS_CACHE_PATH", self.codex_cache),
+                          ("CODEX_SESSIONS_DIR", self.codex_sessions),
                           ("CLAUDE_SETTINGS_PATH", self.claude),
+                          ("CLAUDE_PROJECTS_DIR", self.claude_projects),
+                          ("AGY_STATE_PATH", self.agy_state),
+                          ("AGY_BRAIN_DIR", self.agy_brain),
                           ("ZCODE_DB_PATH", self.zcode)):
             patcher = mock.patch.object(self.ui, attr, val)
             patcher.start()
@@ -2956,6 +2969,16 @@ class ModelDiscoveryTests(unittest.TestCase):
     def test_discover_models_degrades_silently_when_sources_fail(self):
         self._write(self.codex, "not valid toml [[[ model = ???\n")
         self._write(self.claude, "{broken json")
+        self._write(self.codex_cache, "{broken cache json")
+        self._write(os.path.join(
+            self.codex_sessions, "2026", "rollout-2026-12-31-bad.jsonl"),
+            "{broken rollout\n")
+        self._write(os.path.join(self.claude_projects, "p", "bad.jsonl"),
+                    "{broken transcript\n")
+        self._write(self.agy_state, "garbage ::: [[[")
+        self._write(os.path.join(
+            self.agy_brain, "s1", ".system_generated", "logs",
+            "transcript.jsonl"), "{broken agy\n")
         os.makedirs(os.path.dirname(self.zcode), exist_ok=True)
         with open(self.zcode, "wb") as fh:
             fh.write(b"not a sqlite database")
@@ -2964,20 +2987,159 @@ class ModelDiscoveryTests(unittest.TestCase):
             res = self.ui.discover_models()
         self.assertEqual(res, {"byPlatform": {}, "all": []})
 
+    def test_codex_models_cache_collects_slugs_and_model_ids_only(self):
+        self._write(self.codex_cache, json.dumps({
+            "client_version": "0.140.0",
+            "models": [
+                {"slug": "gpt-6.1-terra",
+                 "display_name": "GPT-6.1 Terra",
+                 "service_tiers": [{"id": "priority"}],
+                 "api_key": "must-not-leak-cache-key"},
+                {"slug": "gpt-6.1-sol", "id": "gpt-6.1-sol",
+                 "token": "must-not-leak-cache-token"},
+                {"id": "gpt-6-astra"},
+                {"slug": "gpt-6.1-terra"},
+                {"slug": "MODEL_PLACEHOLDER_M999"},
+            ]}))
+        res = self.ui.discover_models(catalog={})
+        self.assertEqual(set(res["byPlatform"]["codex"]),
+                         {"gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra"})
+        self.assertNotIn("priority", res["byPlatform"]["codex"])
+        dumped = json.dumps(res, ensure_ascii=False)
+        self.assertNotIn("must-not-leak-cache", dumped)
+        self.assertNotIn("MODEL_PLACEHOLDER", dumped)
+
+    def test_codex_recent_rollouts_collect_turn_model_fields(self):
+        self._write(os.path.join(
+            self.codex_sessions, "2026", "12", "31",
+            "rollout-2026-12-31-a.jsonl"),
+            "\n".join([
+                json.dumps({"type": "session_meta",
+                            "payload": {"api_key": "must-not-leak-rollout"}}),
+                json.dumps({"type": "turn_context", "payload": {
+                    "model": "gpt-6.3-astra",
+                    "thread_settings": {"model": "gpt-6.1-sol"}}}),
+                json.dumps({"payload": {"state": {
+                    "collaboration_mode": {"model": "gpt-6-luna"}}}}),
+                json.dumps({"payload": {"base_instructions": {
+                    "provenance": {"model": "must-not-leak-provenance"}}}}),
+                "not-json",
+            ]) + "\n")
+        self._write(os.path.join(
+            self.codex_sessions, "2026", "12", "31", "notes.jsonl"),
+            json.dumps({"payload": {"model": "must-not-leak-non-rollout"}}) + "\n")
+        res = self.ui.discover_models(catalog={})
+        codex = set(res["byPlatform"]["codex"])
+        self.assertEqual(codex, {"gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-luna"})
+        dumped = json.dumps(res, ensure_ascii=False)
+        for secret in ("must-not-leak-rollout", "must-not-leak-provenance",
+                       "must-not-leak-non-rollout"):
+            self.assertNotIn(secret, dumped)
+
+    def test_claude_recent_project_transcripts_collect_message_models(self):
+        self._write(os.path.join(self.claude_projects, "proj-a", "s1.jsonl"),
+                    "\n".join([
+                        json.dumps({"type": "assistant", "message": {
+                            "model": "claude-opus-5-5-low",
+                            "content": "must-not-leak-conversation"}}),
+                        json.dumps({"message": {"model": "<synthetic>"}}),
+                        json.dumps({"params": {"model": "params-ignored"}}),
+                        json.dumps({"type": "user", "api_key": "must-not-leak"}),
+                        "not-json",
+                    ]) + "\n")
+        self._write(os.path.join(self.claude_projects, "proj-b", "s2.jsonl"),
+                    json.dumps({"type": "assistant", "message": {
+                        "model": "claude-sonnet-5-5-low"}}) + "\n")
+        res = self.ui.discover_models(catalog={})
+        claude = set(res["byPlatform"]["claude"])
+        self.assertEqual(claude, {"claude-opus-5-5-low",
+                                  "claude-sonnet-5-5-low"})
+        dumped = json.dumps(res, ensure_ascii=False)
+        for leaked in ("synthetic", "params-ignored", "must-not-leak"):
+            self.assertNotIn(leaked, dumped)
+
+    def test_claude_transcript_tail_handles_large_files(self):
+        path = os.path.join(self.claude_projects, "big", "s.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("x" * 400000 + "\n")
+            fh.write(json.dumps({"message": {"model": "claude-haiku-5-5"}}) + "\n")
+        res = self.ui.discover_models(catalog={})
+        self.assertIn("claude-haiku-5-5", res["byPlatform"]["claude"])
+
+    def test_agy_state_and_brain_transcripts_collect_real_models(self):
+        self._write(self.agy_state,
+                    'last_selected_agent_model: "gemini-4-hydrogen-high"\n'
+                    'api_key: "must-not-leak-agy-state"\n'
+                    'product_skin: "default"\n')
+        self._write(os.path.join(
+            self.agy_brain, "s1", ".system_generated", "logs",
+            "transcript.jsonl"),
+            "\n".join([
+                json.dumps({"type": "PLANNER_RESPONSE",
+                            "model": "gemini-4-neon-low",
+                            "content": "must-not-leak-agy-transcript"}),
+                json.dumps({"type": "PLANNER_RESPONSE",
+                            "model": "gemini-4-neon-low"}),
+                json.dumps({"type": "USER_INPUT", "content": "hello"}),
+                json.dumps({"type": "PLANNER_RESPONSE",
+                            "model": "MODEL_PLACEHOLDER_M438"}),
+            ]) + "\n")
+        self._write(os.path.join(
+            self.agy_brain, "s2", ".system_generated", "logs",
+            "transcript.jsonl"),
+            json.dumps({"type": "PLANNER_RESPONSE",
+                        "model": "claude-sonnet-5-5-low"}) + "\n")
+        res = self.ui.discover_models(catalog={})
+        agy = set(res["byPlatform"]["agy"])
+        self.assertEqual(agy, {"gemini-4-hydrogen-high",
+                               "gemini-4-neon-low",
+                               "claude-sonnet-5-5-low"})
+        dumped = json.dumps(res, ensure_ascii=False)
+        for leaked in ("must-not-leak", "MODEL_PLACEHOLDER"):
+            self.assertNotIn(leaked, dumped)
+
+    def test_agy_placeholder_state_model_is_ignored(self):
+        self._write(self.agy_state,
+                    'last_selected_agent_model: "MODEL_PLACEHOLDER_M534"\n')
+        res = self.ui.discover_models(catalog={})
+        self.assertNotIn("agy", res["byPlatform"])
+
 
 class ModelDiscoveryApiTests(_UICase):
     def test_api_models_returns_platform_groups_and_all(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         codex = os.path.join(tmp.name, "config.toml")
+        codex_cache = os.path.join(tmp.name, "models_cache.json")
+        codex_sessions = os.path.join(tmp.name, "sessions")
         claude = os.path.join(tmp.name, "settings.json")
+        claude_projects = os.path.join(tmp.name, "projects")
+        agy_state = os.path.join(tmp.name, "state.pbtxt")
+        agy_brain = os.path.join(tmp.name, "brain")
         zcode = os.path.join(tmp.name, "db.sqlite")
         with open(codex, "w", encoding="utf-8") as fh:
             fh.write('model = "gpt-5.4"\n')
+        with open(codex_cache, "w", encoding="utf-8") as fh:
+            json.dump({"models": [{"slug": "gpt-6.1-terra"}]}, fh)
         with open(claude, "w", encoding="utf-8") as fh:
             fh.write('{"model":"claude-opus-4-6"}\n')
+        agy_log = os.path.join(
+            agy_brain, "s1", ".system_generated", "logs", "transcript.jsonl")
+        os.makedirs(os.path.dirname(agy_log), exist_ok=True)
+        with open(agy_log, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "PLANNER_RESPONSE",
+                                 "model": "gemini-4-neon-low"}) + "\n")
         with mock.patch.object(self.ui, "CODEX_CONFIG_PATH", codex), \
+                mock.patch.object(self.ui, "CODEX_MODELS_CACHE_PATH",
+                                  codex_cache), \
+                mock.patch.object(self.ui, "CODEX_SESSIONS_DIR",
+                                  codex_sessions), \
                 mock.patch.object(self.ui, "CLAUDE_SETTINGS_PATH", claude), \
+                mock.patch.object(self.ui, "CLAUDE_PROJECTS_DIR",
+                                  claude_projects), \
+                mock.patch.object(self.ui, "AGY_STATE_PATH", agy_state), \
+                mock.patch.object(self.ui, "AGY_BRAIN_DIR", agy_brain), \
                 mock.patch.object(self.ui, "ZCODE_DB_PATH", zcode), \
                 mock.patch.object(self.ui, "get_catalog", return_value={
                     "codex:t1": {"platform": "codex", "model": "gpt-5.3-codex"}}):
@@ -2986,10 +3148,13 @@ class ModelDiscoveryApiTests(_UICase):
         self.assertTrue(data["ok"])
         self.assertIsInstance(data["byPlatform"], dict)
         self.assertEqual(data["byPlatform"]["codex"],
-                         ["gpt-5.3-codex", "gpt-5.4"])
+                         ["gpt-5.3-codex", "gpt-5.4", "gpt-6.1-terra"])
         self.assertEqual(data["byPlatform"]["claude"], ["claude-opus-4-6"])
+        self.assertEqual(data["byPlatform"]["agy"], ["gemini-4-neon-low"])
         self.assertIn("gpt-5.4", data["all"])
+        self.assertIn("gpt-6.1-terra", data["all"])
         self.assertIn("claude-opus-4-6", data["all"])
+        self.assertIn("gemini-4-neon-low", data["all"])
 
 
 class DynamicModelUiTests(_UICase):
