@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.3.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
+[![Version](https://img.shields.io/badge/version-v0.3.5-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.5)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **把任意两个 AI 编码会话接起来。**
@@ -114,14 +114,12 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 
 ## 当前版本
 
-**v0.3.0** —— 2026-12-30 —— [Release v0.3.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
+**v0.3.5** —— 2026-12-31 —— [Release v0.3.5](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.5)
 
-`python hcb.py --version` 输出 `hcb 0.3.0`。本版本新增独立群聊监控台（`hcb room ui`，含角色徽章、
-关键词搜索、Markdown 导出与回环人类发言框）、Codex Desktop 实时 `codex queue` 通道、房间角色体系与
-在线设角色、Codex 冷唤醒桌面可见性提示，并包含十工具路由与身份隔离修复。`main` 上另有一项未发布的
-房间治理增强：窗口内新建/管理房间、成员模型与权限配置，以及发言框多选收件人与离线唤醒开关（见
-[CHANGELOG.md](CHANGELOG.md) 的 `Unreleased` 章节）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。
-项目未配置 CI。
+`python hcb.py --version` 输出 `hcb 0.3.5`。本版本新增窗口内新建/管理/删除房间、本机十工具会话目录拉人/踢人、
+成员模型与权限治理及后端真实权限守卫、发言框多选收件人与显式离线唤醒开关、并发扇出与监控台异步秒发、
+ZCode/冷唤醒桌面可见性提示、WorkBuddy 传参竞态与会话增长守卫修复，以及 Apple macOS/HIG 风格 UI 重构与
+Agent 工具筛选胶囊。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -175,7 +173,7 @@ Patchbay 是源码安装，升级就是一次 Git 操作。固定到最新已发
 
 ```bash
 git fetch --tags
-git checkout v0.3.0
+git checkout v0.3.5
 ```
 
 或者跟踪 `main` 获取发布后的提交：
@@ -534,7 +532,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：398 项（2026-12-30 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：439 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -583,8 +581,8 @@ git diff --check
 
 Patchbay 遵循 [Semantic Versioning](https://semver.org/)。运行时版本单一来源是 `hcb.py:__version__`；
 `hcb --version` 输出该值，版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目处于 `0.x` 阶段：私有
-harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.3.0`）并
-查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.2.1`）；
+harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.3.5`）并
+查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.3.0`）；
 没有迁移步骤或需要转换的状态。同一 minor 系列内 `hcb list --json` 只增字段、不删除既有键。
 `1.0` 之前不承诺支持周期；修复只落在最新发布版本上。
 

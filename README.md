@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.3.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
+[![Version](https://img.shields.io/badge/version-v0.3.5-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.5)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -132,15 +132,14 @@ sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Current version
 
-**v0.3.0** — 2026-12-30 — [Release v0.3.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.0)
+**v0.3.5** — 2026-12-31 — [Release v0.3.5](https://github.com/YangToCome/Patchbay/releases/tag/v0.3.5)
 
-`python hcb.py --version` prints `hcb 0.3.0`. This minor release adds the standalone room monitor
-(`hcb room ui`) with role badges, keyword search, Markdown export and a loopback human composer,
-the Codex Desktop live `codex queue` channel, room role management, and honest cold-wake desktop
-visibility hints, together with ten-harness routing and identity-isolation fixes. An unreleased
-follow-up on `main` adds in-window room creation/management, member model/permission governance,
-and the multi-select recipient/wake-switch composer (see the `Unreleased` section of
-[CHANGELOG.md](CHANGELOG.md)). See
+`python hcb.py --version` prints `hcb 0.3.5`. This minor release adds in-window room creation,
+management and deletion, local ten-tool session catalog pull-in/removal, member model and
+permission governance with real backend guards, the multi-select recipient/wake-switch composer,
+parallel fan-out with instant monitor send, cold-resume desktop visibility hints, the WorkBuddy
+prompt-argument race and session-growth guard fix, and the Apple macOS/HIG console redesign with
+Agent-tool filter pills. See
 [CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
 
 ## Requirements
@@ -196,7 +195,7 @@ Patchbay is source-installed, so upgrading is a Git operation. Pin the latest re
 
 ```bash
 git fetch --tags
-git checkout v0.3.0
+git checkout v0.3.5
 ```
 
 Or track `main` to pick up post-release commits:
@@ -595,7 +594,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 398 cases (counted 2026-12-30 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 439 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -646,9 +645,9 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag (`git fetch --tags && git checkout v0.3.0`) and check the
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.3.5`) and check the
 changelog before upgrading; track `main` only if you want post-release commits. Roll back by
-checking out the previous tag (`git checkout v0.2.1`); there is no migration step or state to
+checking out the previous tag (`git checkout v0.3.0`); there is no migration step or state to
 convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.
 No support window is promised before `1.0`; fixes land on the latest release.
 

@@ -8,6 +8,12 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第二十八轮：v0.3.5 正式发布（2026-12-31）
+
+**发布内容**：将 `hcb.py:__version__` 升级为 `0.3.5`，CHANGELOG 定版 `v0.3.5 — 2026-12-31`，汇总近期全部改动：群聊控制台房间新建/管理/删除、本机十工具会话目录拉人/踢人、成员模型配置与后端真实权限守卫、发言框多选复选框与显式离线唤醒开关、并发扇出与监控台异步秒发、ZCode/冷唤醒桌面可见性提示、WorkBuddy 传参竞态与会话增长守卫修复，以及 Apple macOS/HIG 风格 UI 重构与 Agent 工具筛选胶囊；双语 README 当前版本、徽章、升级/回滚标签与全量测试数（439）同步到 v0.3.5。
+
+**验证与发布**：`python -m unittest discover -s tests` 439 项通过；`git diff --check`、`python hcb.py --version`（`hcb 0.3.5`）通过；`python scripts/install-skills.py` 11 个目标全部 up-to-date。发布分支 `release/v0.3.5` 经 `--no-ff` 合并回 `main`，创建 annotated tag `v0.3.5` 并推送 `main` 与标签到 GitHub，随后通过已登录的 `gh` CLI 创建 GitHub Release。`stash@{0}` 按用户明确要求保留。
+
 ## 第二十七轮：监控台 Apple HIG 重构与 Agent 工具筛选（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户反馈群聊控制台 UI 不够美观，且 `+ 拉人入群` / `+ 新建房间` 弹窗与主界面缺少按 Agent 工具（Antigravity / Claude / Codex / WorkBuddy / ZCode / DSH / MiniMax / OpenCode / StepCode / PI）一键筛选；弹窗会话列表把标题压得很窄，工作目录还会直接显示 `["file:///d%3A/Project/Patchbay"]` 这种原始串。
