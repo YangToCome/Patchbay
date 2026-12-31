@@ -113,21 +113,26 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   自动勾选对应收件人）；消息正文由零 CDN、先转义后渲染的 Markdown 渲染器输出（fenced 代码块带语言标签
   与一键复制、行内代码、加粗、`###` 标题、有序/无序列表）。左侧房间列表显示后台轮询计算的未读红点数字
   （已读 `lastSeq` 存内存与 `localStorage`，进入房间即清零），成员卡 `.m-cwd` 统一经 `cleanCwd()` 清洗。
+- **紧凑聊天流**：房间消息改为左侧 32px 头像 + 右侧单行合并头部（角色徽章、完整工具名、轻量
+  `#seq · HH:MM:SS`）；`▶ 执行详情` 与 `▶ 投递回执` 为并排紧凑胶囊，展开时占满整行；成员条收成
+  单行横向滚动；`user:ui` 消息使用柔和蓝色底。
 - **可选 Tauri v2 (Rust) 原生桌面壳**：`desktop/` 用 Tauri v2 原生窗口包装同一个本机控制台，不触碰
-  零依赖的 Python 核心。启动时通过 `PATCHBAY_ROOT` 或向上探测 `hcb.py` 定位仓库，随机分配回环空闲端口，
+  零依赖的 Python 核心。启动时按 `PATCHBAY_ROOT`、`~/.hcb/desktop.json` 的 `repoRoot`（由 `hcb room ui`
+  启动时记录）、向上探测 `hcb.py` 的优先级定位仓库，随机分配回环空闲端口，
   以隐藏窗口方式（Windows 使用 `CREATE_NO_WINDOW`，可用 `PATCHBAY_PYTHON` 覆盖解释器）拉起
   `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`，等待 `/api/rooms` 就绪后把主 Webview
   导航到 `http://127.0.0.1:<port>/`。原生系统托盘提供 `显示主窗口`、`重新加载`、`退出 Patchbay`，
   左键单击托盘恢复聚焦窗口，点击窗口关闭按钮隐藏到托盘继续后台服务，托盘「退出」经 `RunEvent::Exit`
   主动 `kill()` + `wait()` 回收 Python 子进程，杜绝孤儿进程。窗口默认居中 1360×860（最小 960×640），
   标题 `Patchbay — 多智能体协作控制台`。构建需要 Rust 1.92+ 与 MSVC Build Tools（在
-  `desktop/src-tauri` 下运行 `cargo test` / `cargo build --release`）。
+  `desktop/src-tauri` 下运行 `cargo test` / `cargo build --release`）。品牌图标、多尺寸 `icon.ico`、
+  NSIS 页眉/侧栏位图与简体中文/英文安装语言由纯标准库脚本 `desktop/scripts/gen-icons.py` 生成。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 8,932 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 8,975 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -138,7 +143,8 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 `cleanCwd` 路径清洗），以及全新的 **Tauri v2 + Rust 原生桌面客户端**：系统托盘、自动托管本机后台服务
 （启动、`/api/rooms` 就绪探测、`kill()` + `wait()` 回收子进程）与 Windows 安装包
 （`Patchbay_0.4.0_x64-setup.exe` NSIS、`Patchbay_0.4.0_x64_en-US.msi` MSI，以及便携版
-`patchbay-desktop.exe`），均作为 GitHub Release 附件发布。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
+`patchbay-desktop.exe`），均作为 GitHub Release 附件发布。`main` 当前还包含紧凑聊天流、品牌图标与 NSIS 安装包
+视觉统一，以及 `~/.hcb/desktop.json` 仓库路径自动定位。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -215,11 +221,14 @@ git pull
 | `patchbay-desktop.exe` | 免安装便携版 |
 
 桌面客户端是基于 Rust 的原生外壳，复用本机 Python 群聊监控台，不内置 Python 与仓库源码。
-请先安装 Python 3.9+ 并保留一份本仓库检出（如 `git clone https://github.com/YangToCome/Patchbay.git`）；
-若把可执行文件安装在仓库之外，用 `setx PATCHBAY_ROOT "<仓库路径>"` 指向含 `hcb.py` 的目录。
-默认从 `PATH` 查找 `python`（可用 `PATCHBAY_PYTHON` 覆盖）。客户端会在后台以随机回环端口启动
-`hcb.py room ui --no-open`，待 `/api/rooms` 就绪后打开监控台；关闭窗口只隐藏到系统托盘，退出时
-`kill()` 并 `wait()` 回收 Python 子进程。Windows 10 需安装 WebView2 Runtime（Windows 11 已内置）。
+请先安装 Python 3.9+ 并保留一份本仓库检出（如 `git clone https://github.com/YangToCome/Patchbay.git`）。
+外壳按以下顺序定位仓库：`PATCHBAY_ROOT`（可用 `setx PATCHBAY_ROOT "<仓库路径>"` 显式覆盖）、
+`~/.hcb/desktop.json` 中的 `repoRoot`（`hcb room ui` 启动时自动写入，安装版无需环境变量即可找到仓库）、
+从可执行文件或当前目录向上探测 `hcb.py`。默认从 `PATH` 查找 `python`（可用 `PATCHBAY_PYTHON` 覆盖）。
+客户端会在后台以随机回环端口启动 `hcb.py room ui --no-open`，待 `/api/rooms` 就绪后打开监控台；
+关闭窗口只隐藏到系统托盘，退出时 `kill()` 并 `wait()` 回收 Python 子进程。以当前源码构建的 NSIS
+安装包带有 Patchbay 品牌图标、安装页眉与侧栏位图，并提供简体中文/英文安装界面；多尺寸 `.ico` 与
+PNG 图标由 `desktop/scripts/gen-icons.py` 生成。Windows 10 需安装 WebView2 Runtime（Windows 11 已内置）。
 
 ## 使用说明
 
@@ -427,19 +436,22 @@ hcb room ui live-chat --no-open    # 只启动服务并输出一行 JSON
 ```bash
 # 前置：Rust 1.92+（cargo）与 MSVC Build Tools（Windows）
 cd desktop/src-tauri
-cargo test                         # 纯 Rust 单测：仓库根解析、端口分配、参数构造、HTTP 探测、kill+wait 回收
+cargo test                         # 纯 Rust 单测：desktop.json 路径解析、端口分配、参数构造、HTTP 探测、kill+wait 回收
 cargo build --release              # 产出 target/release/patchbay-desktop.exe
 target/release/patchbay-desktop    # 或直接 cargo run
 ```
 
-启动时外壳经 `PATCHBAY_ROOT` 或从可执行文件/当前目录向上探测 `hcb.py` 定位仓库，绑定 `127.0.0.1:0`
-取得空闲端口，并以无控制台窗口方式（Windows `CREATE_NO_WINDOW`）拉起
+启动时外壳按 `PATCHBAY_ROOT`、`~/.hcb/desktop.json` 的 `repoRoot`（由 `hcb room ui` 写入）、从可执行
+文件/当前目录向上探测 `hcb.py` 的顺序定位仓库，绑定 `127.0.0.1:0` 取得空闲端口，并以无控制台窗口方式
+（Windows `CREATE_NO_WINDOW`）拉起
 `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`。`GET /api/rooms` 返回 `200` 后，
 主窗口（居中 1360×860，最小 960×640，标题 `Patchbay — 多智能体协作控制台`）导航到
 `http://127.0.0.1:<port>/` 并展示完整监控台。系统托盘菜单包含 `显示主窗口`、`重新加载`、`退出 Patchbay`，
 左键单击托盘恢复并聚焦窗口；点击窗口关闭按钮只隐藏到托盘，后台总线继续运行；选择 `退出 Patchbay`
 （或任何 `RunEvent::Exit`）会 `kill()` 并 `wait()` 回收 Python 子进程，不留孤儿进程。可用
-`PATCHBAY_PYTHON` 覆盖 Python 解释器；把 exe 移出仓库时用 `PATCHBAY_ROOT` 指向含 `hcb.py` 的目录。
+`PATCHBAY_PYTHON` 覆盖 Python 解释器；把 exe 移出仓库时用 `PATCHBAY_ROOT` 指向含 `hcb.py` 的目录，
+或运行一次 `hcb room ui` 让 `~/.hcb/desktop.json` 记录仓库路径。品牌资产位于 `desktop/src-tauri/icons/`，
+由 `python desktop/scripts/gen-icons.py` 生成并接入 `bundle.icon` 与 `bundle.windows.nsis`。
 `desktop/src-tauri/target/` 构建缓存已在 `.gitignore` 中排除。
 
 ## 怎么工作
@@ -545,12 +557,13 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 ├── desktop/                      # 可选 Tauri v2（Rust）原生桌面壳
 │   ├── dist/index.html           # 零外链启动页
 │   ├── package.json
+│   ├── scripts/gen-icons.py      # 纯标准库品牌图标 / NSIS 位图生成脚本
 │   └── src-tauri/
 │       ├── Cargo.toml
 │       ├── tauri.conf.json
 │       ├── build.rs
 │       ├── capabilities/default.json
-│       ├── icons/icon.png,icon.ico
+│       ├── icons/icon.png,icon.ico,32x32.png,128x128.png,128x128@2x.png,nsis-header.bmp,nsis-sidebar.bmp
 │       └── src/main.rs,lib.rs
 ├── docs/
 │   └── JOURNAL.md
@@ -603,7 +616,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：457 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：463 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v

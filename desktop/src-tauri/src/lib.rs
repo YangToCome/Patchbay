@@ -79,10 +79,73 @@ pub fn find_repo_root(start: &Path, max_depth: usize) -> Option<PathBuf> {
     None
 }
 
-/// Pure repo-root resolution used by [`resolve_repo_root`] and unit tests.
-/// An explicit `env_root` (from `PATCHBAY_ROOT`) wins and must be valid;
-/// otherwise the first matching ancestor of `starts` is returned.
-pub fn resolve_repo_root_from(env_root: Option<PathBuf>, starts: &[PathBuf]) -> Result<PathBuf, String> {
+/// Directory that holds Patchbay's per-user data (`HCB_HOME` or `~/.hcb`).
+pub fn hcb_home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HCB_HOME") {
+        if !home.is_empty() {
+            return Some(PathBuf::from(home));
+        }
+    }
+    #[cfg(windows)]
+    let user_home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let user_home = std::env::var_os("HOME");
+    user_home
+        .filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join(".hcb"))
+}
+
+/// Path of the shared desktop locator file: `~/.hcb/desktop.json`.
+pub fn desktop_config_path() -> Option<PathBuf> {
+    hcb_home_dir().map(|dir| dir.join("desktop.json"))
+}
+
+/// Reads `repoRoot` from a desktop.json file. Missing/corrupt files yield None.
+pub fn read_desktop_repo_root(config_path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(config_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let root = value.get("repoRoot")?.as_str()?.trim();
+    if root.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(root))
+}
+
+/// Persists `repoRoot` into desktop.json, preserving any other keys.
+pub fn write_desktop_repo_root(config_path: &Path, repo_root: &Path) -> std::io::Result<()> {
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut object = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.insert(
+        "repoRoot".to_string(),
+        serde_json::Value::String(repo_root.to_string_lossy().into_owned()),
+    );
+    let body = serde_json::to_string_pretty(&serde_json::Value::Object(object))
+        .unwrap_or_else(|_| "{}".to_string());
+    let tmp = config_path.with_extension("json.tmp");
+    std::fs::write(&tmp, format!("{body}\n"))?;
+    std::fs::rename(&tmp, config_path)
+}
+
+/// Best-effort persistence of the current repo root for installed clients.
+pub fn remember_repo_root(repo_root: &Path) {
+    if let Some(path) = desktop_config_path() {
+        let _ = write_desktop_repo_root(&path, repo_root);
+    }
+}
+
+/// Pure repo-root resolution: explicit `PATCHBAY_ROOT` wins and must be valid;
+/// then `repoRoot` from `~/.hcb/desktop.json`; then ancestors of `starts`.
+pub fn resolve_repo_root_with(
+    env_root: Option<PathBuf>,
+    config_root: Option<PathBuf>,
+    starts: &[PathBuf],
+) -> Result<PathBuf, String> {
     if let Some(root) = env_root {
         if is_repo_root(&root) {
             return Ok(std::fs::canonicalize(&root).unwrap_or(root));
@@ -92,18 +155,31 @@ pub fn resolve_repo_root_from(env_root: Option<PathBuf>, starts: &[PathBuf]) -> 
             root.display()
         ));
     }
+    if let Some(root) = config_root {
+        if is_repo_root(&root) {
+            return Ok(std::fs::canonicalize(&root).unwrap_or(root));
+        }
+    }
     for start in starts {
         if let Some(root) = find_repo_root(start, REPO_SEARCH_DEPTH) {
             return Ok(root);
         }
     }
-    Err("未能定位 Patchbay 仓库，请设置环境变量 PATCHBAY_ROOT 指向含 hcb.py 的目录".to_string())
+    Err("未能定位 Patchbay 仓库，请设置环境变量 PATCHBAY_ROOT 指向含 hcb.py 的目录，或运行一次 hcb room ui 生成 ~/.hcb/desktop.json".to_string())
 }
 
-/// Resolves the Patchbay repository from `PATCHBAY_ROOT`, the executable
-/// directory, or the current working directory.
+/// Backwards-compatible helper for tests that do not involve desktop.json.
+pub fn resolve_repo_root_from(env_root: Option<PathBuf>, starts: &[PathBuf]) -> Result<PathBuf, String> {
+    resolve_repo_root_with(env_root, None, starts)
+}
+
+/// Resolves the Patchbay repository from `PATCHBAY_ROOT`, `~/.hcb/desktop.json`
+/// (`repoRoot`), the executable directory, or the current working directory.
 pub fn resolve_repo_root() -> Result<PathBuf, String> {
-    let env_root = std::env::var_os("PATCHBAY_ROOT").map(PathBuf::from);
+    let env_root = std::env::var_os("PATCHBAY_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let config_root = desktop_config_path().and_then(|path| read_desktop_repo_root(&path));
     let mut starts: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -113,7 +189,7 @@ pub fn resolve_repo_root() -> Result<PathBuf, String> {
     if let Ok(cwd) = std::env::current_dir() {
         starts.push(cwd);
     }
-    resolve_repo_root_from(env_root, &starts)
+    resolve_repo_root_with(env_root, config_root, &starts)
 }
 
 /// Allocates a random free loopback TCP port by binding `127.0.0.1:0`.
@@ -302,6 +378,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
             let root = resolve_repo_root().map_err(boxed_err)?;
+            remember_repo_root(&root);
             let port = free_loopback_port()
                 .map_err(|err| boxed_err(format!("无法分配本机回环端口: {err}")))?;
             let child = build_server_command(&root, port)
@@ -539,5 +616,109 @@ mod tests {
         assert!(status.is_some(), "child must be reaped with an exit status");
         assert!(state.child.lock().unwrap().is_none(), "child slot must be cleared");
         assert!(stop_server(&state).is_none(), "second stop must be a no-op");
+    }
+
+    fn make_repo(tag: &str) -> TempDir {
+        let repo = TempDir::new(tag);
+        repo.write("hcb.py");
+        repo.write("native/room_ui.py");
+        repo
+    }
+
+    #[test]
+    fn desktop_json_roundtrip_merges_and_heals_corrupt_files() {
+        let home = TempDir::new("hcbhome");
+        let config = home.path.join("desktop.json");
+        assert!(read_desktop_repo_root(&config).is_none());
+
+        let repo = make_repo("jsonrepo");
+        write_desktop_repo_root(&config, &repo.path).expect("write desktop.json");
+        let loaded = read_desktop_repo_root(&config).expect("read repoRoot");
+        assert_eq!(
+            std::fs::canonicalize(loaded).unwrap(),
+            std::fs::canonicalize(&repo.path).unwrap()
+        );
+
+        let raw = std::fs::read_to_string(&config).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        value.as_object_mut().unwrap().insert(
+            "theme".to_string(),
+            serde_json::Value::String("dark".to_string()),
+        );
+        std::fs::write(&config, serde_json::to_string(&value).unwrap()).unwrap();
+        let repo2 = make_repo("jsonrepo2");
+        write_desktop_repo_root(&config, &repo2.path).expect("rewrite desktop.json");
+        let merged: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(merged["theme"], "dark");
+        assert_eq!(PathBuf::from(merged["repoRoot"].as_str().unwrap()), repo2.path);
+
+        std::fs::write(&config, b"{not json").unwrap();
+        assert!(read_desktop_repo_root(&config).is_none());
+        write_desktop_repo_root(&config, &repo2.path).expect("heal corrupt file");
+        let healed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(PathBuf::from(healed["repoRoot"].as_str().unwrap()), repo2.path);
+    }
+
+    #[test]
+    fn read_desktop_repo_root_rejects_bad_shapes() {
+        let dir = TempDir::new("badjson");
+        let config = dir.path.join("desktop.json");
+        for body in [
+            &br#"{"repoRoot": 123}"#[..],
+            &br#"{"repoRoot": "   "}"#[..],
+            &br#"{"other": "x"}"#[..],
+            &b"not json"[..],
+        ] {
+            std::fs::write(&config, body).unwrap();
+            assert!(read_desktop_repo_root(&config).is_none(), "body={:?}", body);
+        }
+    }
+
+    #[test]
+    fn resolve_repo_root_uses_desktop_json_before_upward_probing() {
+        let env_repo = make_repo("envrepo");
+        let cfg_repo = make_repo("cfgrepo");
+        let probe_repo = make_repo("proberepo");
+        let nested = probe_repo.path.join("installed/app");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        // 1) PATCHBAY_ROOT beats desktop.json and upward probing.
+        let found = resolve_repo_root_with(
+            Some(env_repo.path.clone()),
+            Some(cfg_repo.path.clone()),
+            &[nested.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(found).unwrap(),
+            std::fs::canonicalize(&env_repo.path).unwrap()
+        );
+        // 2) desktop.json repoRoot beats upward probing.
+        let found2 = resolve_repo_root_with(None, Some(cfg_repo.path.clone()), &[nested.clone()])
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(found2).unwrap(),
+            std::fs::canonicalize(&cfg_repo.path).unwrap()
+        );
+        // 3) Stale desktop.json path falls through to upward probing.
+        let stale = TempDir::new("stale");
+        let found3 = resolve_repo_root_with(None, Some(stale.path.clone()), &[nested.clone()])
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(found3).unwrap(),
+            std::fs::canonicalize(&probe_repo.path).unwrap()
+        );
+        // 4) End-to-end: write desktop.json, read it back, resolve from it only.
+        let home = TempDir::new("home");
+        let config = home.path.join("desktop.json");
+        write_desktop_repo_root(&config, &cfg_repo.path).unwrap();
+        let config_root = read_desktop_repo_root(&config);
+        let found4 = resolve_repo_root_with(None, config_root, &[]).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(found4).unwrap(),
+            std::fs::canonicalize(&cfg_repo.path).unwrap()
+        );
     }
 }

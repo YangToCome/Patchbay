@@ -8,6 +8,20 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十二轮：聊天流紧凑重构、品牌图标安装包与桌面端路径自动定位（2026-12-31，未发布，留在 main）
+
+**现场记录**：用户反馈 `hcb room ui` 消息卡片信息层级分散（头像与头部占两行、`▶ 执行详情` 与 `▶ 投递回执` 各占一行、成员条换行），默认 Tauri 图标与 NSIS 安装包缺少品牌视觉，且安装版桌面客户端离开仓库后只能靠 `PATCHBAY_ROOT` 手工定位 `hcb.py`。完整方案见 `Doc/Patchbay_聊天流紧凑布局与安装包视觉统一方案.md`，工作分支 `feat/compact-chat-ui-and-branded-installer`。
+
+**聊天流紧凑布局（`native/room_ui_page.html`）**：消息改为左侧 32px 头像 + 右侧紧凑内容；新增 `.msg-topline` 单行容器，内部保留 `.msg-head`（头像、角色徽章、完整工具名）与 `.msg-meta`（`#seq`、`·`、会话标题/短 ID、标签、轻量 `<span class="msg-time">HH:MM:SS</span>` 且悬停 `title` 为完整日期时间），移除 `.msg-tools` 与 `复制正文` 行；`hop 1` 不再显示 hop 标签。`.msg-trace` 与 `.msg-receipts` 放入 `.msg-folds`，`<summary>` 精简为 `▶ 执行详情` 与 `▶ 投递回执` 两个 22px 并排胶囊，展开时 `flex:1 1 100%` 独占整行。`.member-strip` 改为单行 `flex-wrap:nowrap;overflow-x:auto`。`user:ui` 消息增加柔和蓝色底与蓝色左边框（含浅色主题规则）。严格保留 `.msg-trace`、`.msg-receipts`、`.role-badge`、`.msg-avatar`、`.msg-head`、`.msg-meta` 等既有 DOM 契约。
+
+**品牌图标与 NSIS 安装包（`desktop/`）**：新增纯 Python 标准库（`zlib` + `struct`）脚本 `desktop/scripts/gen-icons.py`，渲染 512×512 蓝紫渐变圆角方形 + 白色矩阵连线节点主图标，2× 超采样降采样输出 `icon.ico`（16/32/48/64/128/256 六尺寸 PNG-in-ICO）、`icon.png`（256×256）、`32x32.png`、`128x128.png`、`128x128@2x.png`，并用 5×7 点阵字体与品牌渐变输出 24 位 `nsis-header.bmp`（150×57，图标 + PATCHBAY）与 `nsis-sidebar.bmp`（164×314，图标 + PATCHBAY / DESKTOP / 三个圆点）。`tauri.conf.json` 的 `bundle.icon` 接入多尺寸资产，新增 `bundle.windows.nsis`：`installerIcon`、`headerImage`、`sidebarImage` 与 `languages: ["SimpChinese", "English"]`。
+
+**安装版路径自动定位（`native/room_ui.py` + `desktop/src-tauri/src/lib.rs`）**：`hcb room ui` 的 `serve()` 启动时先调用 `record_desktop_repo_root()`，把当前仓库根（含 `hcb.py`）以 `{"repoRoot": "<path>"}` 写入 `~/.hcb/desktop.json`（遵循 `HCB_HOME`），合并保留其它键、损坏时自愈、临时文件 + `os.replace` 原子写入，失败静默不影响启动。桌面端新增 `serde_json` 依赖与 `hcb_home_dir` / `desktop_config_path` / `read_desktop_repo_root` / `write_desktop_repo_root` / `remember_repo_root` / `resolve_repo_root_with`：解析优先级为 `PATCHBAY_ROOT` → `desktop.json` 的 `repoRoot` → 从 exe/cwd 向上探测 `hcb.py`；显式无效的 `PATCHBAY_ROOT` 仍报错，无效的 `desktop.json` 被忽略并继续回退；启动成功后在 setup 中调用 `remember_repo_root()` 回写当前仓库路径。
+
+**验证**：`python -m unittest discover -s tests` 463 项通过（新增 `CompactChatUiTests` 2 项、`DesktopPathDiscoveryTests` 2 项、图标/NSIS 契约与生成脚本复现测试）；`cargo test`（desktop/src-tauri，经 `vcvars64.bat` 提供 MSVC 环境）11 项通过；`npx @tauri-apps/cli@2 build --bundles nsis` 产出品牌化 `Patchbay_0.4.0_x64-setup.exe`（2,198,555 字节 / 2.10 MiB），`--bundles msi` 产出 `Patchbay_0.4.0_x64_en-US.msi`（3,301,376 字节 / 3.15 MiB），便携版 `patchbay-desktop.exe` 9,368,064 字节；`python scripts/install-skills.py` 同步 11 个本地技能目录；`git diff --check` 通过。
+
+**范围**：工作分支 `feat/compact-chat-ui-and-branded-installer` 按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.4.0`，未推送、未打标签，保持 `__version__ = "0.4.0"`。
+
 ## 第三十一轮：v0.4.0 正式发布与 Windows 安装包（2026-12-31）
 
 **发布内容**：将 `hcb.py:__version__` 升级为 `0.4.0`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `Cargo.lock` 为 `0.4.0`；`CHANGELOG.md` 将 Unreleased 定版为 `## [0.4.0] - 2026-12-31`，涵盖 Linear/Slack/Raycast 风格监控台交互大升级（`Ctrl+K` 命令面板、`@` 提及自动补全、悬停引用回复/复制/只看 TA、零 CDN Markdown 渲染、左侧未读红点与 `cleanCwd` 路径清洗）以及全新 **Tauri v2 + Rust 原生桌面客户端**（系统托盘、自动托管本机后台服务与 `kill()+wait()` 回收、Windows 安装包）。双语 README 徽章、当前版本、升级标签（`git checkout v0.4.0`）、测试数（457）与「Windows 安装包（Tauri v2 桌面客户端）」下载指引同步；`tests/test_version.py` 与 `tests/test_docs_contract.py` 放宽 CHANGELOG 标题契约以同时接受 `## [0.4.0]` 与 `## v0.4.0` 两种写法，`tests/test_desktop.py` 版本断言改为动态读取 `hcb.py:__version__`；`skill/SKILL*.md` 补充桌面客户端与安装包说明并用 `python scripts/install-skills.py` 同步 11 个本地技能目录。

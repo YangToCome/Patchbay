@@ -63,12 +63,13 @@ button{font:inherit;color:inherit;cursor:pointer}
 .room-head{padding:10px 16px;border-bottom:1px solid var(--line);background:var(--bg2);display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;flex:0 0 auto}
 .room-head h1{font-size:15px;margin:0}
 .room-meta{color:var(--muted);font-size:12px}
-.member-strip{display:flex;flex-wrap:wrap;gap:6px}
+.member-strip{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto;max-width:100%;min-width:0;padding-bottom:1px;scrollbar-width:thin}
+.member-strip .chip{flex:0 0 auto;white-space:nowrap;border-radius:999px;padding:0 7px;font-size:10px;line-height:19px}
 .chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:1px 8px;font-size:11px;color:var(--muted)}
 .chip b{color:var(--text);font-weight:600}
 .timeline{flex:1;overflow-y:auto;padding:14px 16px 40px;min-height:0;scroll-behavior:smooth}
 .empty{color:var(--muted);text-align:center;padding:40px 10px}
-.msg{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--plat-color,var(--line));border-radius:12px;padding:10px 12px;margin-bottom:10px}
+.msg{position:relative;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--plat-color,var(--line));border-radius:10px;padding:9px 12px 8px 10px;margin-bottom:8px}
 .msg[data-plat="agy"]{--plat-color:#2f6feb}
 .msg[data-plat="claude"]{--plat-color:#e8833a}
 .msg[data-plat="codex"]{--plat-color:#2ea043}
@@ -80,11 +81,18 @@ button{font:inherit;color:inherit;cursor:pointer}
 .msg[data-plat="stepcode"]{--plat-color:#8b5cf6}
 .msg[data-plat="pi"]{--plat-color:#0e7490}
 .msg[data-plat="user"]{--plat-color:#d29922}
+.msg[data-plat="user"]{background:rgba(10,132,255,0.10);border-color:rgba(10,132,255,0.24);border-left-color:var(--acc)}
+@media (prefers-color-scheme: light){
+  .msg[data-plat="user"]{background:rgba(0,122,255,0.08);border-color:rgba(0,122,255,0.22)}
+}
 .msg[data-plat="unknown"]{--plat-color:#57606a}
 .msg.flash{animation:flash 1.2s ease-out}
 @keyframes flash{from{border-color:var(--acc)}to{border-color:var(--line)}}
-.msg-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:6px}
-.msg-avatar{width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;font-weight:800;font-size:13px;line-height:1;color:#fff;background:var(--plat-color,#57606a)}
+.msg-topline{display:flex;align-items:center;gap:8px;min-width:0}
+.msg-head{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0;min-width:0;flex:0 1 auto}
+.msg-avatar{width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;font-weight:800;font-size:14px;line-height:1;color:#fff;background:var(--plat-color,#57606a)}
+.msg-topline .role-badge{font-size:11px;padding:1px 7px;border-radius:6px;white-space:nowrap;max-width:none;overflow-wrap:normal}
+.msg-topline .plat-name{font-size:12px;white-space:nowrap}
 .seq{color:var(--dim);font-family:Consolas,monospace;font-size:11px}
 .badge{display:inline-block;border-radius:4px;padding:1px 6px;font-size:10px;font-weight:700;letter-spacing:.4px;color:#fff;background:#555}
 .b-agy{background:#2f6feb}.b-claude{background:#e8833a}.b-codex{background:#2ea043}
@@ -110,7 +118,11 @@ button{font:inherit;color:inherit;cursor:pointer}
 .plat-agy{color:#6ea8fe}.plat-claude{color:#f0a35e}.plat-codex{color:#6fdc8c}
 .plat-workbuddy{color:#c297ff}.plat-zcode{color:#5fd7e0}.plat-dsh{color:#e0a35a}
 .plat-minimax{color:#f08cc0}.plat-opencode{color:#8ed18a}.plat-stepcode{color:#c4b5fd}.plat-pi{color:#67c7e0}.plat-user{color:#e6c35c}
-.msg-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px;color:var(--dim);font-size:11px}
+.msg-meta{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:4px 6px;margin:0 0 0 auto;min-width:0;overflow:hidden;white-space:nowrap;color:var(--dim);font-size:11px;flex:1 1 auto;justify-content:flex-end}
+.msg-meta .msg-dot{color:var(--dim)}
+.msg-meta .session-title{min-width:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msg-meta .member-id{display:none}
+.msg-meta .msg-tag,.msg-meta .reply-link{flex:0 0 auto}
 .filter-row{display:flex;flex-direction:column;gap:6px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--bg2);flex:0 0 auto}
 .filter-line{display:flex;align-items:center;gap:8px;min-width:0}
 .filter-label{flex:0 0 auto;font-size:11px;color:var(--dim);letter-spacing:.3px;min-width:26px}
@@ -132,8 +144,13 @@ button{font:inherit;color:inherit;cursor:pointer}
 .msg-tag.to{color:var(--warn);border-color:var(--warn)}
 .msg-time{color:var(--dim);font-size:11px;margin-left:auto}
 .reply-link{color:var(--acc);font-size:11px;text-decoration:none;cursor:pointer}
-.msg-body{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.65}
-.msg-tools{display:flex;justify-content:flex-end;margin-top:4px}
+.msg-body{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.6;margin:3px 0 0 42px}
+.msg-folds{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;margin:5px 0 0 42px}
+.msg-folds>details.fold{margin:0;border:1px solid var(--line);border-radius:999px;background:var(--panel2);flex:0 0 auto;max-width:100%;overflow:hidden}
+.msg-folds>details.fold>summary{padding:2px 10px;font-size:11px;line-height:18px;height:22px;box-sizing:border-box;white-space:nowrap;color:var(--muted)}
+.msg-folds>details.fold[open]{flex:1 1 100%;width:100%;border-radius:10px;overflow:visible;background:var(--bg2)}
+.msg-folds>details.fold[open]>summary{height:auto;line-height:normal;padding:5px 10px;border-bottom:1px solid var(--line);color:var(--text)}
+.msg-folds>.trace-unavailable{margin:0;padding:2px 10px;height:24px;line-height:18px;box-sizing:border-box;border-radius:999px;font-size:11px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 details.fold{margin-top:6px;border:1px solid var(--line);border-radius:7px;background:var(--bg2)}
 details.fold>summary{cursor:pointer;padding:5px 9px;font-size:12px;color:var(--muted);list-style:none;user-select:none}
 details.fold>summary::-webkit-details-marker{display:none}
@@ -685,6 +702,12 @@ function fmtTime(ts){
   var d=new Date(ts);if(isNaN(d.getTime()))return String(ts);
   function z(n){return n<10?"0"+n:""+n;}
   return d.getFullYear()+"-"+z(d.getMonth()+1)+"-"+z(d.getDate())+" "+z(d.getHours())+":"+z(d.getMinutes())+":"+z(d.getSeconds());
+}
+function fmtClock(ts){
+  if(!ts)return "";
+  var d=new Date(ts);if(isNaN(d.getTime()))return String(ts);
+  function z(n){return n<10?"0"+n:""+n;}
+  return z(d.getHours())+":"+z(d.getMinutes())+":"+z(d.getSeconds());
 }
 function tsMsOf(ts){if(!ts)return null;var t=new Date(ts).getTime();return isNaN(t)?null:t;}
 function eventTsMs(e){
@@ -1335,7 +1358,7 @@ function eventHtml(e){
   var mem=memberInfo(key);
   var sessionTitle=(mem&&mem.title)?('<span class="session-title">会话: '+esc(mem.title)+'</span>'):"";
   var tags="";
-  if(e.hop)tags+='<span class="msg-tag">hop '+esc(e.hop)+'/'+esc(e.maxHops)+'</span>';
+  if(Number(e.hop)>1)tags+='<span class="msg-tag">hop '+esc(e.hop)+'/'+esc(e.maxHops)+'</span>';
   if(e.to&&e.to.length)tags+='<span class="msg-tag to">→ '+e.to.map(function(t){return "@"+esc(t);}).join(" ")+'</span>';
   var replyHtml="";
   if(e.replyTo){
@@ -1344,7 +1367,7 @@ function eventHtml(e){
     replyHtml='<a class="reply-link" data-reply-seq="'+esc(parentSeq||"")+'">↩ 回复 '+(parentSeq?("#"+parentSeq):"事件")+'</a>';
   }
   var traceHtml=hasMember?
-    '<details class="fold msg-trace" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'"><summary>▶ 执行详情：查看 '+esc(platformName)+' 发送本条消息前后的内部执行过程</summary>'+
+    '<details class="fold msg-trace" data-seq="'+esc(e.seq)+'" data-ts="'+esc(ts==null?"":ts)+'"><summary title="查看 '+esc(platformName)+' 发送本条消息前后的内部执行过程">▶ 执行详情</summary>'+
     '<div class="fold-body"><div class="trace-bar"><span class="trace-count">点击展开后加载…</span><span class="spacer"></span>'+
     '<button class="btn small expand-sub-btn">全部展开子步骤</button>'+
     '<button class="btn small collapse-sub-btn">全部折叠子步骤</button>'+
@@ -1357,19 +1380,20 @@ function eventHtml(e){
     '<button class="msg-hover-btn" type="button" data-act="copy" data-seq="'+esc(e.seq)+'" title="复制消息正文">📋 复制</button>'+
     '<button class="msg-hover-btn" type="button" data-act="only" data-seq="'+esc(e.seq)+'" title="只看该发送者的消息">🔍 只看 TA</button>'+
     '</div>'+
+    '<div class="msg-topline">'+
     '<div class="msg-head">'+
     '<span class="msg-avatar" title="'+esc(platformName)+'">'+esc(platAvatar(platform))+'</span>'+
     roleBadgeHtml(displayRole)+
     '<span class="plat-name plat-'+esc(platform)+'">'+esc(platformName)+'</span></div>'+
-    '<div class="msg-meta"><span class="seq">#'+esc(e.seq)+'</span>'+
+    '<div class="msg-meta"><span class="seq">#'+esc(e.seq)+'</span><span class="msg-dot">·</span>'+
     sessionTitle+
     '<span class="member-id">'+esc(shortId(sidOf(key)))+'</span>'+tags+replyHtml+
-    '<span class="msg-time">'+esc(fmtTime(e.ts))+'</span></div>'+
+    '<span class="msg-time" title="'+esc(fmtTime(ts!=null?ts:e.ts))+'">'+esc(fmtClock(ts!=null?ts:e.ts))+'</span></div>'+
+    '</div>'+
     '<div class="msg-body md">'+renderMarkdown(e.body||"")+'</div>'+
-    '<div class="msg-tools"><button class="btn small copy-btn" data-seq="'+esc(e.seq)+'">复制正文</button></div>'+
-    traceHtml+
-    '<details class="fold msg-receipts"><summary>▶ 投递回执：查看本条消息向各成员扇出状态</summary>'+
-    '<div class="fold-body">'+receiptsHtml(e.deliveries||[],!!e.pendingFanout)+'</div></details>'+
+    '<div class="msg-folds">'+traceHtml+
+    '<details class="fold msg-receipts"><summary title="查看本条消息向各成员扇出状态">▶ 投递回执</summary>'+
+    '<div class="fold-body">'+receiptsHtml(e.deliveries||[],!!e.pendingFanout)+'</div></details></div>'+
     '</article>';
   return html;
 }
