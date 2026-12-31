@@ -40,13 +40,43 @@ pub struct ServerState {
     pub port: u16,
 }
 
-/// Returns the Python interpreter to launch (`PATCHBAY_PYTHON` overrides `python`).
+/// Candidate Python binaries in preference order.
+///
+/// POSIX systems prefer `python3` and fall back to `python`; Windows uses
+/// `python` (the `py` launcher is intentionally not assumed).
+pub fn python_binary_candidates() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["python"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["python3", "python"]
+    }
+}
+
+/// Picks the first Python candidate found on `PATH`; falls back to `python`.
+pub fn pick_python_from_path(path_var: Option<&std::ffi::OsStr>) -> String {
+    let candidates = python_binary_candidates();
+    if let Some(paths) = path_var {
+        for candidate in candidates {
+            for dir in std::env::split_paths(paths) {
+                if dir.join(candidate).is_file() {
+                    return (*candidate).to_string();
+                }
+            }
+        }
+    }
+    "python".to_string()
+}
+
+/// Returns the Python interpreter to launch (`PATCHBAY_PYTHON` overrides the probe).
 pub fn python_binary() -> String {
     std::env::var("PATCHBAY_PYTHON")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "python".to_string())
+        .unwrap_or_else(|| pick_python_from_path(std::env::var_os("PATH").as_deref()))
 }
 
 /// Locates `hcb.py` directly under `root` and verifies it is a regular file.
@@ -79,6 +109,31 @@ pub fn find_repo_root(start: &Path, max_depth: usize) -> Option<PathBuf> {
     None
 }
 
+/// Pure home-directory selection accepting both `USERPROFILE` and `HOME`.
+/// Windows prefers `USERPROFILE`; macOS / Linux prefer `HOME`.
+pub fn home_dir_from(
+    userprofile: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates = [userprofile, home];
+    #[cfg(not(windows))]
+    let candidates = [home, userprofile];
+    candidates
+        .into_iter()
+        .filter_map(|value| value.filter(|v| !v.is_empty()))
+        .next()
+        .map(PathBuf::from)
+}
+
+/// Returns the current user's home directory (`USERPROFILE` / `HOME`).
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("HOME"),
+    )
+}
+
 /// Directory that holds Patchbay's per-user data (`HCB_HOME` or `~/.hcb`).
 pub fn hcb_home_dir() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HCB_HOME") {
@@ -86,13 +141,7 @@ pub fn hcb_home_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(home));
         }
     }
-    #[cfg(windows)]
-    let user_home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let user_home = std::env::var_os("HOME");
-    user_home
-        .filter(|value| !value.is_empty())
-        .map(|value| PathBuf::from(value).join(".hcb"))
+    home_dir().map(|home| home.join(".hcb"))
 }
 
 /// Path of the shared desktop locator file: `~/.hcb/desktop.json`.
@@ -721,4 +770,73 @@ mod tests {
             std::fs::canonicalize(&cfg_repo.path).unwrap()
         );
     }
+    #[test]
+    fn pick_python_from_path_uses_first_candidate_and_falls_back_to_python() {
+        let dir = TempDir::new("pythoncandidates");
+        let first = python_binary_candidates()[0];
+        std::fs::write(dir.path.join(first), b"# fixture\n").expect("write candidate");
+        let path = OsString::from(dir.path.as_os_str());
+        assert_eq!(pick_python_from_path(Some(path.as_os_str())), first);
+        assert_eq!(pick_python_from_path(None), "python");
+        let empty = TempDir::new("emptypath");
+        let empty_path = OsString::from(empty.path.as_os_str());
+        assert_eq!(pick_python_from_path(Some(empty_path.as_os_str())), "python");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn pick_python_from_path_prefers_python3_even_when_python_is_earlier() {
+        let first = TempDir::new("pythononly");
+        let second = TempDir::new("python3only");
+        std::fs::write(first.path.join("python"), b"# fixture\n").expect("write python");
+        std::fs::write(second.path.join("python3"), b"# fixture\n").expect("write python3");
+        let mut joined = first.path.clone().into_os_string();
+        joined.push(":");
+        joined.push(second.path.as_os_str());
+        assert_eq!(pick_python_from_path(Some(joined.as_os_str())), "python3");
+    }
+
+    #[test]
+    fn home_dir_from_accepts_userprofile_and_home() {
+        let from_home_only = home_dir_from(None, Some(OsString::from("/home/tester")));
+        let from_profile_only =
+            home_dir_from(Some(OsString::from("C:\\Users\\tester")), None);
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                home_dir_from(
+                    Some(OsString::from("C:\\Users\\tester")),
+                    Some(OsString::from("/home/other"))
+                ),
+                Some(PathBuf::from("C:\\Users\\tester"))
+            );
+            assert_eq!(
+                from_home_only,
+                Some(PathBuf::from("/home/tester"))
+            );
+            assert_eq!(
+                from_profile_only,
+                Some(PathBuf::from("C:\\Users\\tester"))
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                home_dir_from(
+                    Some(OsString::from("C:\\Users\\tester")),
+                    Some(OsString::from("/home/tester"))
+                ),
+                Some(PathBuf::from("/home/tester"))
+            );
+            assert_eq!(
+                home_dir_from(Some(OsString::from("C:\\Users\\tester")), None),
+                Some(PathBuf::from("C:\\Users\\tester"))
+            );
+            assert_eq!(
+                home_dir_from(None, None),
+                None
+            );
+        }
+    }
+
 }

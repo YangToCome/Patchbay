@@ -4,6 +4,29 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased
+
+### Added
+
+- **Dynamic local model discovery**: `GET /api/models` aggregates real model IDs by platform from
+  the discovered ten-tool sessions' `model` fields plus read-only defaults from
+  `~/.codex/config.toml` (`model = "..."` lines), `~/.claude/settings.json` (top-level `model`
+  only) and recent `~/.zcode/cli/db/db.sqlite` message metadata; any failing source degrades
+  silently and no credential or `auth.json` file is read. Member `⚙️ 配置` renders
+  `.model-preset-select` and quick chips from this per-platform list (including the member's
+  configured model), caches it in memory, refreshes with the catalog, and shows
+  `未探测到该工具的本地模型，可直接手动输入` when a platform has no discovered models.
+- **Cross-platform desktop shell & CI**: the Rust shell now compiles on Windows, macOS and Linux
+  (`#[cfg(windows)]` only around `CREATE_NO_WINDOW`; POSIX prefers `python3` then `python`; home
+  lookup accepts `USERPROFILE` and `HOME`). `tauri.windows.conf.json`, `tauri.macos.conf.json` and
+  `tauri.linux.conf.json` pin `nsis`/`msi`, `dmg`/`app` and `deb`/`appimage` bundles.
+  `_find_app_browser` supports macOS `/Applications/Google Chrome.app` and `Microsoft Edge.app`
+  plus Linux `google-chrome` / `chromium` / `microsoft-edge`, falling back to `webbrowser.open`.
+- **GitHub Actions release pipeline**: `.github/workflows/release-desktop.yml` runs Python
+  `unittest` and Rust `cargo test` on `ubuntu-latest`, `macos-latest` and `windows-latest`; the
+  `build-desktop` matrix builds Windows x64, macOS aarch64/x64 and Linux x64 bundles and uploads
+  them to the GitHub Release on `v*` tag pushes (also supports `workflow_dispatch`).
+
 ## [0.4.1] - 2026-12-31
 
 The compact chat and branded desktop installer release: a Slack / Discord-style compact message

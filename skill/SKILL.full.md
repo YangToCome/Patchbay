@@ -239,19 +239,27 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。消息流为紧凑布局：左侧 32px 头像 + 右侧单行
   合并头部（角色徽章、完整工具名、`#seq · HH:MM:SS`），`▶ 执行详情`/`▶ 投递回执` 并排 22px 胶囊展开
   占满整行，成员条自动换行无滚动条（7px 状态圆点 + 平台色短名 + 浅灰角色，点击聚焦右侧成员卡），
-  `user:ui` 消息柔和蓝底。原生桌面客户端（v0.4.1）：`desktop/` 是 Tauri v2
+  `user:ui` 消息柔和蓝底。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
+  `~/.codex/config.toml`、`~/.claude/settings.json`（仅 `model`）与 `~/.zcode/cli/db/db.sqlite` 最近
+  模型，按 `m.platform` 动态渲染 `.model-preset-select` 与快捷胶囊（含已配置 `m.model`，带缓存并随刷新
+  目录刷新；无模型时提示「未探测到该工具的本地模型，可直接手动输入」）。原生桌面客户端（v0.4.1）：
+  `desktop/` 是 Tauri v2（Rust）Windows/macOS/Linux 三端外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。
   （Rust）Windows 外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。启动时按 `PATCHBAY_ROOT`、
   `~/.hcb/desktop.json` 的 `repoRoot`（`hcb room ui` 启动时写入）、exe/cwd 向上探测 `hcb.py` 的优先级
-  定位仓库，绑定 `127.0.0.1:0` 取随机空闲端口，以 `CREATE_NO_WINDOW` 隐藏窗口
-  拉起 `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`（`PATCHBAY_PYTHON` 可覆盖），轮询
+  定位仓库，绑定 `127.0.0.1:0` 取随机空闲端口（Windows 用 `CREATE_NO_WINDOW`；POSIX 优先 `python3` 回退
+  `python`，home 兼容 `USERPROFILE`/`HOME`）拉起 `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`
+  （`PATCHBAY_PYTHON` 可覆盖），轮询
   `GET /api/rooms` 返回 200 后把主窗口（1360×860、最小 960×640、居中、标题 `Patchbay — 多智能体协作控制台`）
   导航到 `http://127.0.0.1:<port>/`；系统托盘 `显示主窗口`/`重新加载`/`退出 Patchbay`，左键单击恢复聚焦，
   `CloseRequested` 时 `prevent_close()` + `hide()` 隐藏到托盘，托盘退出与 `RunEvent::Exit` 均
   `child.kill()` + `child.wait()` 回收子进程。品牌图标/NSIS 页眉与侧栏位图由纯标准库脚本
   `desktop/scripts/gen-icons.py` 生成（多尺寸 `icon.ico`、`icon.png`、`32x32.png`、`128x128.png`、
   `128x128@2x.png`、`nsis-header.bmp`、`nsis-sidebar.bmp`），`tauri.conf.json` 配置 NSIS `installerIcon`/
-  `headerImage`/`sidebarImage` 与 `SimpChinese`/`English` 双语。构建：Rust 1.92+ 与 MSVC Build Tools，
-  在 `desktop/` 运行 `npx @tauri-apps/cli@2 build`（或 `cargo build --release` 便携版）。v0.4.1 GitHub
+  `headerImage`/`sidebarImage` 与 `SimpChinese`/`English` 双语。平台覆盖 `tauri.windows.conf.json`（nsis/msi）、
+  `tauri.macos.conf.json`（dmg/app）、`tauri.linux.conf.json`（deb/appimage）；`.github/workflows/release-desktop.yml`
+  在三端跑 Python unittest + cargo test，并在 `v*` 标签或 `workflow_dispatch` 构建上传三端安装包。
+  构建：Rust 1.92+ 与 MSVC Build Tools（Windows），在 `desktop/` 运行 `npx @tauri-apps/cli@2 build`（或
+  `cargo build --release` 便携版）。v0.4.1 GitHub
   Release 附件：`Patchbay_0.4.1_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.1_x64_en-US.msi`（MSI）、
   `patchbay-desktop.exe`（便携版）；目标机需 Python 3.9+ 与仓库源码，exe 在仓库外时用 `PATCHBAY_ROOT` 指向
   含 `hcb.py` 的目录，或先运行一次 `hcb room ui` 让 `~/.hcb/desktop.json` 记录仓库路径。构建产物
