@@ -113,6 +113,15 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   自动勾选对应收件人）；消息正文由零 CDN、先转义后渲染的 Markdown 渲染器输出（fenced 代码块带语言标签
   与一键复制、行内代码、加粗、`###` 标题、有序/无序列表）。左侧房间列表显示后台轮询计算的未读红点数字
   （已读 `lastSeq` 存内存与 `localStorage`，进入房间即清零），成员卡 `.m-cwd` 统一经 `cleanCwd()` 清洗。
+- **可选 Tauri v2 (Rust) 原生桌面壳**：`desktop/` 用 Tauri v2 原生窗口包装同一个本机控制台，不触碰
+  零依赖的 Python 核心。启动时通过 `PATCHBAY_ROOT` 或向上探测 `hcb.py` 定位仓库，随机分配回环空闲端口，
+  以隐藏窗口方式（Windows 使用 `CREATE_NO_WINDOW`，可用 `PATCHBAY_PYTHON` 覆盖解释器）拉起
+  `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`，等待 `/api/rooms` 就绪后把主 Webview
+  导航到 `http://127.0.0.1:<port>/`。原生系统托盘提供 `显示主窗口`、`重新加载`、`退出 Patchbay`，
+  左键单击托盘恢复聚焦窗口，点击窗口关闭按钮隐藏到托盘继续后台服务，托盘「退出」经 `RunEvent::Exit`
+  主动 `kill()` + `wait()` 回收 Python 子进程，杜绝孤儿进程。窗口默认居中 1360×860（最小 960×640），
+  标题 `Patchbay — 多智能体协作控制台`。构建需要 Rust 1.92+ 与 MSVC Build Tools（在
+  `desktop/src-tauri` 下运行 `cargo test` / `cargo build --release`）。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
@@ -390,6 +399,30 @@ hcb room ui live-chat              # 独立桌面窗口
 hcb room ui live-chat --no-open    # 只启动服务并输出一行 JSON
 ```
 
+### 可选 Tauri v2 原生桌面壳（`desktop/`）
+
+仓库在 `desktop/` 下提供一个可选的 **Tauri v2**（Rust）原生外壳。它不替代 Python CLI 或
+`hcb room ui` 启动器，而是把同一个本机网页控制台装进 WebView2 窗口并补充系统托盘；Python 测试与
+运行时仍保持零第三方依赖，只有构建或运行该外壳才需要 Rust 工具链。
+
+```bash
+# 前置：Rust 1.92+（cargo）与 MSVC Build Tools（Windows）
+cd desktop/src-tauri
+cargo test                         # 纯 Rust 单测：仓库根解析、端口分配、参数构造、HTTP 探测、kill+wait 回收
+cargo build --release              # 产出 target/release/patchbay-desktop.exe
+target/release/patchbay-desktop    # 或直接 cargo run
+```
+
+启动时外壳经 `PATCHBAY_ROOT` 或从可执行文件/当前目录向上探测 `hcb.py` 定位仓库，绑定 `127.0.0.1:0`
+取得空闲端口，并以无控制台窗口方式（Windows `CREATE_NO_WINDOW`）拉起
+`python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`。`GET /api/rooms` 返回 `200` 后，
+主窗口（居中 1360×860，最小 960×640，标题 `Patchbay — 多智能体协作控制台`）导航到
+`http://127.0.0.1:<port>/` 并展示完整监控台。系统托盘菜单包含 `显示主窗口`、`重新加载`、`退出 Patchbay`，
+左键单击托盘恢复并聚焦窗口；点击窗口关闭按钮只隐藏到托盘，后台总线继续运行；选择 `退出 Patchbay`
+（或任何 `RunEvent::Exit`）会 `kill()` 并 `wait()` 回收 Python 子进程，不留孤儿进程。可用
+`PATCHBAY_PYTHON` 覆盖 Python 解释器；把 exe 移出仓库时用 `PATCHBAY_ROOT` 指向含 `hcb.py` 的目录。
+`desktop/src-tauri/target/` 构建缓存已在 `.gitignore` 中排除。
+
 ## 怎么工作
 
 ```
@@ -490,6 +523,16 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 ├── README.md
 ├── README.zh-CN.md
 ├── hcb.py
+├── desktop/                      # 可选 Tauri v2（Rust）原生桌面壳
+│   ├── dist/index.html           # 零外链启动页
+│   ├── package.json
+│   └── src-tauri/
+│       ├── Cargo.toml
+│       ├── tauri.conf.json
+│       ├── build.rs
+│       ├── capabilities/default.json
+│       ├── icons/icon.png,icon.ico
+│       └── src/main.rs,lib.rs
 ├── docs/
 │   └── JOURNAL.md
 ├── native/
@@ -516,6 +559,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── test_claude_verdict.py
 │   ├── test_cli.py
 │   ├── test_codex_queue.py
+│   ├── test_desktop.py
 │   ├── test_docs_contract.py
 │   ├── test_envelope_self_stdin.py
 │   ├── test_identity.py
@@ -540,7 +584,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：448 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：457 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
