@@ -31,3 +31,8 @@ Thumbs.db
 # 凭据
 .env
 *.token
+
+# Tauri v2 桌面壳构建产物（Rust 目标缓存、生成 schema 与前端依赖，一律不入库）
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/node_modules/
