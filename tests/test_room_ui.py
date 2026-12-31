@@ -224,6 +224,7 @@ class _UICase(unittest.TestCase):
             "if(typeof renderRooms==='function')globalThis.__ui.renderRooms=renderRooms;"
             "if(typeof setOnlyFrom==='function')globalThis.__ui.setOnlyFrom=setOnlyFrom;"
             "if(typeof clearAllFilters==='function')globalThis.__ui.clearAllFilters=clearAllFilters;"
+            "if(typeof fmtClock==='function')globalThis.__ui.fmtClock=fmtClock;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -2265,6 +2266,77 @@ console.log("OK");
             {"Origin": origin})
         self.assertEqual(status, 200, data)
         self.assertIsNone(data["event"].get("replyTo"))
+
+
+class CompactChatUiTests(_UICase):
+    """Slack/Discord-style compact message stream (2026-12-31)."""
+
+    def test_ui_compact_message_stream_layout_contracts(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const ts = 1798514188000;
+ui.state.members = [{key:"claude:s1", platform:"claude", id:"s1", title:"群聊测试",
+  role:"主控", displayRole:"主控", platformLabel:"Claude Code", push:true, state:"live", ack:0}];
+ui.state.eventsRef = [];
+const h = ui.eventHtml({seq:7, eventId:"evt_x", from:"claude:s1", tsMs:ts,
+  body:"紧凑消息流", displayRole:"主控", platformLabel:"Claude Code",
+  hop:2, maxHops:4, deliveries:[]});
+if(h.indexOf('class="msg-topline"') < 0) throw new Error("missing compact topline: " + h);
+if(h.indexOf('class="msg-tools"') >= 0 || h.indexOf("复制正文") >= 0 || h.indexOf("copy-btn") >= 0){
+  throw new Error("legacy msg-tools/copy row must be removed: " + h);
+}
+const top = h.indexOf('class="msg-topline"');
+const head = h.indexOf('class="msg-head"');
+const meta = h.indexOf('class="msg-meta"');
+const body = h.indexOf('class="msg-body md"');
+if(!(top >= 0 && head > top && meta > head && body > meta)){
+  throw new Error("topline/head/meta/body order wrong: " + h);
+}
+const metaHtml = (h.match(/<div class="msg-meta">([\s\S]*?)<\/div>/) || [])[1] || "";
+if(metaHtml.indexOf("#7") < 0 || metaHtml.indexOf("·") < 0) throw new Error("lightweight seq/dot missing: " + metaHtml);
+if(metaHtml.indexOf("hop 2/4") < 0) throw new Error("hop>1 should stay visible: " + metaHtml);
+if(!/<span class="msg-time" title="[^"]+">\d{2}:\d{2}:\d{2}<\/span>/.test(metaHtml)){
+  throw new Error("msg-time must be HH:MM:SS text with full date in title: " + metaHtml);
+}
+if(typeof ui.fmtClock !== "function" || !/^\d{2}:\d{2}:\d{2}$/.test(ui.fmtClock(ts))){
+  throw new Error("fmtClock missing or wrong: " + (ui.fmtClock ? ui.fmtClock(ts) : "undefined"));
+}
+const fullTime = ui.fmtTime(ts);
+if(metaHtml.indexOf('title="' + fullTime + '"') < 0) throw new Error("full date tooltip missing: " + metaHtml);
+if(h.indexOf('class="msg-folds"') < 0) throw new Error("missing msg-folds wrapper: " + h);
+const folds = h.slice(h.indexOf('class="msg-folds"'));
+const traceAt = folds.indexOf('<details class="fold msg-trace"');
+const receiptAt = folds.indexOf('<details class="fold msg-receipts">');
+if(traceAt < 0 || receiptAt < 0) throw new Error("fold contracts broken: " + folds);
+if(!/<summary[^>]*>▶ 执行详情<\/summary>/.test(folds)) throw new Error("trace summary not compact: " + folds);
+if(folds.indexOf("执行详情：") >= 0) throw new Error("verbose trace summary remains");
+if(folds.indexOf("投递回执：") >= 0) throw new Error("verbose receipt summary remains");
+if(!/<summary[^>]*>▶ 投递回执<\/summary>/.test(folds)) throw new Error("receipt summary not compact: " + folds);
+if(/\bopen\b/.test(folds.slice(0, 220))) throw new Error("folds must default closed");
+const h1 = ui.eventHtml({seq:8, from:"claude:s1", tsMs:ts, body:"x", hop:1, maxHops:4, deliveries:[]});
+if(h1.indexOf("hop 1/4") >= 0) throw new Error("hop 1 must stay hidden: " + h1);
+const hu = ui.eventHtml({seq:9, from:"user:ui", tsMs:ts, body:"人类指令", displayRole:"人类指挥官", deliveries:[]});
+if(hu.indexOf('data-plat="user"') < 0 || hu.indexOf('class="msg-topline"') < 0) throw new Error("user compact msg wrong: " + hu);
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_compact_css_and_member_strip_tokens(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in (
+                '.msg[data-plat="user"]{background:rgba(10,132,255,0.10)',
+                ".msg-topline{display:flex",
+                ".msg-folds{display:flex;flex-wrap:wrap",
+                ".msg-folds>details.fold[open]{flex:1 1 100%",
+                ".member-strip{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto",
+                ".msg-avatar{width:32px;height:32px",
+                "height:22px"):
+            self.assertIn(token, html, "compact chat CSS token missing: %s" % token)
+        for contract in ('class="fold msg-trace"', 'class="fold msg-receipts"',
+                         'class="role-badge', 'class="msg-avatar"',
+                         'class="msg-head"', 'class="msg-meta"'):
+            self.assertIn(contract, html)
 
 
 class LauncherTests(unittest.TestCase):

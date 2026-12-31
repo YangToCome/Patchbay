@@ -6,10 +6,17 @@ Rust unit tests live in `desktop/src-tauri/src/lib.rs` and run via `cargo test`.
 """
 
 import json
+import os
 import re
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import support
 
 ROOT = Path(__file__).resolve().parent.parent
 DESKTOP = ROOT / "desktop"
@@ -37,8 +44,14 @@ class DesktopScaffoldTests(unittest.TestCase):
                 "src-tauri/src/main.rs",
                 "src-tauri/src/lib.rs",
                 "src-tauri/capabilities/default.json",
+                "scripts/gen-icons.py",
                 "src-tauri/icons/icon.png",
-                "src-tauri/icons/icon.ico"):
+                "src-tauri/icons/icon.ico",
+                "src-tauri/icons/32x32.png",
+                "src-tauri/icons/128x128.png",
+                "src-tauri/icons/128x128@2x.png",
+                "src-tauri/icons/nsis-sidebar.bmp",
+                "src-tauri/icons/nsis-header.bmp"):
             self.assertTrue((DESKTOP / rel).is_file(),
                             "missing desktop/%s" % rel)
 
@@ -61,6 +74,7 @@ class DesktopScaffoldTests(unittest.TestCase):
         self.assertIn("image-png", cargo)
         self.assertRegex(cargo,
                          r'(?m)^tauri-build\s*=\s*\{[^}]*version\s*=\s*"2')
+        self.assertRegex(cargo, r'(?m)^serde_json\s*=\s*"1')
 
     def test_tauri_conf_window_shell_identity(self):
         conf = json.loads(_read(SRC_TAURI / "tauri.conf.json"))
@@ -91,7 +105,10 @@ class DesktopScaffoldTests(unittest.TestCase):
                 "CloseRequested", "prevent_close", ".hide()",
                 "RunEvent::Exit", "navigate", "free_loopback_port",
                 "find_repo_root", "server_args", "#[cfg(test)]",
-                "child.kill()", "child.wait()"):
+                "child.kill()", "child.wait()", "desktop.json", "repoRoot",
+                "HCB_HOME", "read_desktop_repo_root",
+                "write_desktop_repo_root", "resolve_repo_root_with",
+                "remember_repo_root"):
             self.assertIn(token, lib,
                           "desktop/src-tauri/src/lib.rs missing %s" % token)
 
@@ -111,19 +128,81 @@ class DesktopScaffoldTests(unittest.TestCase):
         self.assertFalse(pkg.get("dependencies"))
         self.assertFalse(pkg.get("devDependencies"))
 
-    def test_icons_are_valid_minimal_assets(self):
+    def test_icons_are_branded_multi_size_assets(self):
         png = (SRC_TAURI / "icons" / "icon.png").read_bytes()
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
-        width, height = struct.unpack(">II", png[16:24])
-        self.assertEqual((width, height), (32, 32))
+        self.assertEqual(struct.unpack(">II", png[16:24]), (256, 256))
+        for name, size in (("32x32.png", 32), ("128x128.png", 128),
+                           ("128x128@2x.png", 256)):
+            data = (SRC_TAURI / "icons" / name).read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n", name)
+            self.assertEqual(struct.unpack(">II", data[16:24]),
+                             (size, size), name)
         ico = (SRC_TAURI / "icons" / "icon.ico").read_bytes()
         self.assertEqual(ico[:4], b"\x00\x00\x01\x00")
         count = struct.unpack("<H", ico[4:6])[0]
-        self.assertGreaterEqual(count, 1)
-        _, _, _, _, _, _, size, offset = struct.unpack("<BBBBHHII",
-                                                        ico[6:22])
-        self.assertGreater(size, 0)
-        self.assertEqual(ico[offset:offset + 8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(count, 6)
+        sizes = set()
+        for index in range(count):
+            entry = ico[6 + index * 16: 22 + index * 16]
+            width = entry[0] or 256
+            height = entry[1] or 256
+            self.assertEqual(width, height)
+            size, offset = struct.unpack("<II", entry[8:16])
+            self.assertGreater(size, 0)
+            self.assertEqual(ico[offset:offset + 8], b"\x89PNG\r\n\x1a\n")
+            sizes.add(width)
+        self.assertEqual(sizes, {16, 32, 48, 64, 128, 256})
+
+    def test_nsis_installer_branding_config_and_bmps(self):
+        conf = json.loads(_read(SRC_TAURI / "tauri.conf.json"))
+        nsis = conf["bundle"]["windows"]["nsis"]
+        self.assertEqual(nsis["installerIcon"], "icons/icon.ico")
+        self.assertEqual(nsis["headerImage"], "icons/nsis-header.bmp")
+        self.assertEqual(nsis["sidebarImage"], "icons/nsis-sidebar.bmp")
+        self.assertEqual(nsis["languages"], ["SimpChinese", "English"])
+        icons = conf["bundle"]["icon"]
+        for name in ("icons/icon.png", "icons/icon.ico", "icons/32x32.png",
+                     "icons/128x128.png", "icons/128x128@2x.png"):
+            self.assertIn(name, icons)
+        for name, expected in (("nsis-header.bmp", (150, 57)),
+                               ("nsis-sidebar.bmp", (164, 314))):
+            data = (SRC_TAURI / "icons" / name).read_bytes()
+            self.assertEqual(data[:2], b"BM", name)
+            pixel_offset = struct.unpack("<I", data[10:14])[0]
+            dib_size = struct.unpack("<I", data[14:18])[0]
+            self.assertGreaterEqual(dib_size, 40)
+            width, height = struct.unpack("<ii", data[18:26])
+            planes, bpp = struct.unpack("<HH", data[26:30])
+            self.assertEqual((width, abs(height)), expected, name)
+            self.assertEqual((planes, bpp), (1, 24), name)
+            row_size = ((width * 3 + 3) // 4) * 4
+            self.assertEqual(
+                len(data), 14 + dib_size + row_size * abs(height), name)
+            pixels = data[pixel_offset:pixel_offset + row_size * abs(height)]
+            self.assertGreater(len(set(pixels[:600])), 8,
+                               "%s looks blank" % name)
+
+    def test_gen_icons_script_is_stdlib_and_reproducible(self):
+        script = DESKTOP / "scripts" / "gen-icons.py"
+        source = _read(script)
+        for token in ("import struct", "import zlib", "def build_icon",
+                      "def encode_ico", "def encode_bmp", "--out"):
+            self.assertIn(token, source)
+        self.assertNotIn("PIL", source)
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(script), "--out", tmp],
+                cwd=str(ROOT), capture_output=True, text=True,
+                encoding="utf-8", timeout=90)
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            for name in ("icon.ico", "icon.png", "32x32.png", "128x128.png",
+                         "128x128@2x.png", "nsis-sidebar.bmp",
+                         "nsis-header.bmp"):
+                self.assertEqual(
+                    (Path(tmp) / name).read_bytes(),
+                    (SRC_TAURI / "icons" / name).read_bytes(),
+                    "desktop/src-tauri/icons/%s is not reproducible" % name)
 
     def test_gitignore_excludes_desktop_build_artifacts(self):
         text = _read(ROOT / ".gitignore")
@@ -141,6 +220,54 @@ class DesktopScaffoldTests(unittest.TestCase):
         self.assertNotIn("https://", html)
         self.assertNotIn("<script src", html)
         self.assertNotIn("<link ", html)
+
+
+class DesktopPathDiscoveryTests(unittest.TestCase):
+    def test_room_ui_records_repo_root_in_desktop_json(self):
+        room_ui = support.load("room_ui")
+        self.assertTrue(hasattr(room_ui, "record_desktop_repo_root"))
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / "desktop.json"
+            written = room_ui.record_desktop_repo_root(home=home)
+            self.assertEqual(Path(written).resolve(), config.resolve())
+            data = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(Path(data["repoRoot"]).resolve(), ROOT.resolve())
+            self.assertEqual(set(data), {"repoRoot"})
+            config.write_text(json.dumps(
+                {"theme": "dark", "repoRoot": "old"}), encoding="utf-8")
+            room_ui.record_desktop_repo_root(home=home)
+            data2 = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(data2["theme"], "dark")
+            self.assertEqual(Path(data2["repoRoot"]).resolve(), ROOT.resolve())
+            config.write_text("{not json", encoding="utf-8")
+            room_ui.record_desktop_repo_root(home=home)
+            data3 = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(Path(data3["repoRoot"]).resolve(), ROOT.resolve())
+
+    def test_room_ui_serve_records_desktop_json_on_startup(self):
+        room_ui = support.load("room_ui")
+
+        class FakeServer:
+            server_address = ("127.0.0.1", 0)
+
+            def serve_forever(self, poll_interval=0.2):
+                return None
+
+            def server_close(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch.dict(os.environ, {"HCB_HOME": home}, clear=False), \
+                    mock.patch.object(room_ui, "make_server",
+                                      return_value=FakeServer()), \
+                    mock.patch.object(room_ui, "prewarm_catalog", lambda: None), \
+                    mock.patch("builtins.print"):
+                room_ui.serve(room=None, host="127.0.0.1", port=0,
+                              open_window=False, once=True)
+            config = Path(home) / "desktop.json"
+            self.assertTrue(config.is_file())
+            data = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(Path(data["repoRoot"]).resolve(), ROOT.resolve())
 
 
 if __name__ == "__main__":
