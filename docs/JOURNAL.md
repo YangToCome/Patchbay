@@ -8,6 +8,19 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十五轮：本地真实模型动态发现与三端兼容/CI 构建（2026-12-31，未发布，留在 main）
+
+**现场记录**：成员模型配置仍写死 4 个假预设 `gpt-5.4` 等，未反映本机真实模型；桌面端此前只面向 Windows 构建，缺少 macOS/Linux 条件编译、bundle 目标与自动化发布流水线。工作分支 `feat/real-model-discovery-and-cross-platform`。
+
+**实现**：
+- 后端 `native/room_ui.py`：新增只读 `discover_models()` 与 `GET /api/models`（返回 `{"ok": true, "byPlatform": {...}, "all": [...]}`），聚合 `get_catalog()` 会话 `model` 字段与只读配置源 `~/.codex/config.toml`（仅非注释 `model = "..."` 行）、`~/.claude/settings.json`（仅顶层 `model`）、`~/.zcode/cli/db/db.sqlite`（`message`/`session` 最近 JSON 中的 `modelID`/`model` 等字段）；单源失败静默降级，不读取/输出任何凭据或 `auth.json`。
+- 前端 `native/room_ui_page.html`：删除 `MODEL_PRESETS` 假列表；新增 `loadModels`（内存缓存 + 强制刷新）、`memberModelOptions`、`modelPickerHtml`、`refreshModelPickers`、`setModelSelectValue`，启动与打开成员 `⚙️ 配置` 时请求 `/api/models`（缓存命中不重复请求），刷新目录（顶栏刷新与两个弹窗刷新目录）同步 `loadModels(true)`；`.model-preset-select` 与快捷 `.model-preset` 胶囊按 `m.platform` 动态渲染并自动包含已配置 `m.model`，无模型平台显示「未探测到该工具的本地模型，可直接手动输入」并保留 `.model-input` 手动输入。
+- 三端适配：`desktop/src-tauri/src/lib.rs` 仅对 `CREATE_NO_WINDOW` 使用 `#[cfg(windows)]`，POSIX 通过 `python_binary_candidates()` / `pick_python_from_path()` 优先 `python3` 回退 `python`，新增 `home_dir()` / `home_dir_from()` 同时兼容 `USERPROFILE` 与 `HOME`（Rust 单测 11→13）；`_find_app_browser(platform, isfile, which)` 支持 macOS `/Applications/Google Chrome.app`、`Microsoft Edge.app` 及 Linux `google-chrome`/`chromium`/`microsoft-edge`（`webbrowser.open` 兜底）。新增 `tauri.windows.conf.json`（nsis/msi）、`tauri.macos.conf.json`（dmg/app）、`tauri.linux.conf.json`（deb/appimage）平台覆盖配置与 `desktop/package.json` 的 `tauri` 脚本；新增 `.github/workflows/release-desktop.yml`（`push.tags v*` + `workflow_dispatch`；`test` job 在 ubuntu/macos/windows 跑 Python unittest 与 Rust cargo test；`build-desktop` 矩阵构建 Windows x64、macOS aarch64/x64、Linux x64，tag 触发经 `tauri-apps/tauri-action@v0` 上传 GitHub Release）。
+
+**验证**：`python -m unittest discover -s tests` 474 项通过（新增 `ModelDiscoveryTests` 2、`ModelDiscoveryApiTests` 1、`DynamicModelUiTests` 2、`CrossPlatformDesktopTests` 4）；`cargo test` 13 项通过；`node --check`（抽取内联脚本）通过；`npx @tauri-apps/cli@2 build --bundles nsis` 验证 Windows 平台配置不影响打包；`git diff --check` 通过。
+
+**范围**：工作分支 `feat/real-model-discovery-and-cross-platform` 按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动；版本保持 `0.4.1`，未推送、未打标签。
+
 ## 第三十四轮：v0.4.1 正式发布与品牌安装包（2026-12-31）
 
 **发布内容**：将 `hcb.py:__version__` 升级为 `0.4.1`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `desktop/src-tauri/Cargo.lock` 为 `0.4.1`；`CHANGELOG.md` 定版 `## [0.4.1] - 2026-12-31`（恢复 `## [0.4.0] - 2026-12-31` 为 v0.4.0 标签快照内容），0.4.1 涵盖聊天软件级紧凑消息流、房间头成员条极简美化与去滚动条、Apple 风格 Patchbay 品牌图标与简体中文/英文 NSIS/MSI 安装包视觉统一，以及 `~/.hcb/desktop.json` 安装版路径自动定位。双语 README 徽章、当前版本、升级标签与 Windows 安装包下载指引同步到 v0.4.1；`skill/SKILL*.md` 同步版本与附件名，`python scripts/install-skills.py` 保持 11 个本地技能目录一致。

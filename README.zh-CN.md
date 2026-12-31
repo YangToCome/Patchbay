@@ -105,6 +105,11 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   会在显式冷唤醒时透传为 `--codex-model`。监控台的 `POST /api/rooms/<room>/send` 立即返回
   （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
   `receiptsRev` 游标增量刷新。
+- **本地真实模型动态发现**：只读接口 `GET /api/models` 按平台聚合十工具会话的 `model` 字段，并补充
+  `~/.codex/config.toml`、`~/.claude/settings.json`（仅 `model` 字段）与 `~/.zcode/cli/db/db.sqlite`
+  最近消息元数据里的默认模型名；任一来源失败静默降级，绝不读取/输出凭据或 `auth.json`。成员 `⚙️ 配置`
+  的下拉框和快捷模型胶囊按该成员平台动态渲染（自动包含已配置的 `m.model`），带本地缓存并随刷新目录同步
+  刷新；平台暂无模型时提示「未探测到该工具的本地模型，可直接手动输入」并保留手动输入。
 - **Linear / Slack 风格交互**：`Ctrl+K` / `Cmd+K`（或顶栏 `⌘K 命令` 按钮）打开毛玻璃命令面板，支持
   模糊搜索房间并快速切换，以及六个快捷动作（`新建房间`、`拉人入群`、`管理当前房间`、
   `导出当前房间 Markdown`、`清空所有筛选`、`刷新房间与成员目录`）。消息卡片悬停出现操作条：`↩ 引用回复`
@@ -125,15 +130,20 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   导航到 `http://127.0.0.1:<port>/`。原生系统托盘提供 `显示主窗口`、`重新加载`、`退出 Patchbay`，
   左键单击托盘恢复聚焦窗口，点击窗口关闭按钮隐藏到托盘继续后台服务，托盘「退出」经 `RunEvent::Exit`
   主动 `kill()` + `wait()` 回收 Python 子进程，杜绝孤儿进程。窗口默认居中 1360×860（最小 960×640），
-  标题 `Patchbay — 多智能体协作控制台`。构建需要 Rust 1.92+ 与 MSVC Build Tools（在
-  `desktop/src-tauri` 下运行 `cargo test` / `cargo build --release`）。品牌图标、多尺寸 `icon.ico`、
-  NSIS 页眉/侧栏位图与简体中文/英文安装语言由纯标准库脚本 `desktop/scripts/gen-icons.py` 生成。
+  标题 `Patchbay — 多智能体协作控制台`。构建需要 Rust 1.92+（在 `desktop/src-tauri` 下运行
+  `cargo test` / `cargo build --release`；Windows 需 MSVC Build Tools）。POSIX 优先探测 `python3`
+  再回退 `python`，home 目录同时兼容 `USERPROFILE` 与 `HOME`。品牌图标、多尺寸 `icon.ico`、NSIS
+  页眉/侧栏位图与简体中文/英文安装语言由纯标准库脚本 `desktop/scripts/gen-icons.py` 生成；三端
+  bundle 目标由 `tauri.windows.conf.json`（nsis/msi）、`tauri.macos.conf.json`（dmg/app）与
+  `tauri.linux.conf.json`（deb/appimage）固定，`.github/workflows/release-desktop.yml` 在
+  Ubuntu/macOS/Windows 跑 Python unittest 与 Rust `cargo test`，并在 `v*` 标签或手动触发时构建
+  Windows x64、macOS aarch64/x64、Linux x64 安装包并上传 GitHub Release。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 8,975 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 9,199 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -143,12 +153,14 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 （自动换行无滚动条、7px 状态圆点、平台色短名、浅灰角色、点击聚焦右侧成员卡），Apple 风格 Patchbay 品牌图标与
 简体中文/英文 NSIS、MSI 安装包视觉统一，以及安装版 Tauri v2 桌面客户端通过 `~/.hcb/desktop.json` 自动定位
 仓库（`Patchbay_0.4.1_x64-setup.exe` NSIS、`Patchbay_0.4.1_x64_en-US.msi` MSI，以及便携版
-`patchbay-desktop.exe`）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
+`patchbay-desktop.exe`）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。桌面 CI 流水线见 `.github/workflows/release-desktop.yml`。
 
 ## 运行环境
 
-- **操作系统**：Windows 10/11。窗口枚举与命名管道是 Win32 API；ACC 与 Codex 路径可移植，Claude
-  命名管道仅支持 Windows。
+- **操作系统**：Python 侧各 harness 投递层面向 Windows 10/11（窗口枚举与命名管道是 Win32 API；ACC
+  与 Codex 路径可移植，Claude 命名管道仅支持 Windows）。`hcb room ui` 网页控制台与可选 Rust 桌面壳在
+  CI 中于 Windows、macOS、Linux 三端测试与构建；macOS 支持 `/Applications` 下 Chrome/Edge，Linux 探测
+  `google-chrome` / `chromium` / `microsoft-edge`，找不到时回退 `webbrowser.open`。
 - **Python**：3.9 及以上，只用标准库，不需要 `pip install`。
 - **各通道的前置条件** —— 用到哪个装哪个：
   - **Antigravity** —— 桌面版已安装并在运行。
@@ -433,10 +445,10 @@ hcb room ui live-chat --no-open    # 只启动服务并输出一行 JSON
 运行时仍保持零第三方依赖，只有构建或运行该外壳才需要 Rust 工具链。
 
 ```bash
-# 前置：Rust 1.92+（cargo）与 MSVC Build Tools（Windows）
+# 前置：Rust 1.92+（cargo）；Windows 另需 MSVC Build Tools，Linux 需 webkit2gtk/gtk 开发包
 cd desktop/src-tauri
-cargo test                         # 纯 Rust 单测：desktop.json 路径解析、端口分配、参数构造、HTTP 探测、kill+wait 回收
-cargo build --release              # 产出 target/release/patchbay-desktop.exe
+cargo test                         # 纯 Rust 单测：python3 回退、desktop.json 路径解析、端口分配、参数构造、HTTP 探测、kill+wait 回收
+cargo build --release              # 产出 target/release/patchbay-desktop(.exe)
 target/release/patchbay-desktop    # 或直接 cargo run
 ```
 
@@ -452,6 +464,16 @@ target/release/patchbay-desktop    # 或直接 cargo run
 或运行一次 `hcb room ui` 让 `~/.hcb/desktop.json` 记录仓库路径。品牌资产位于 `desktop/src-tauri/icons/`，
 由 `python desktop/scripts/gen-icons.py` 生成并接入 `bundle.icon` 与 `bundle.windows.nsis`。
 `desktop/src-tauri/target/` 构建缓存已在 `.gitignore` 中排除。
+
+POSIX 下外壳按 `PATH` 优先探测 `python3` 再回退 `python`，`PATCHBAY_PYTHON` 始终优先；home 目录同时
+兼容 `USERPROFILE` 与 `HOME`。平台覆盖配置固定 `bundle.targets`：`tauri.windows.conf.json`
+（`nsis`/`msi`）、`tauri.macos.conf.json`（`dmg`/`app`）与 `tauri.linux.conf.json`
+（`deb`/`appimage`），在 `desktop/` 运行 `npx --yes @tauri-apps/cli@2 build` 即可构建当前平台安装包。
+`hcb room ui` 启动器同样在 Windows 查找 Edge/Chrome、macOS 查找 `/Applications/Google Chrome.app`
+或 `Microsoft Edge.app`、Linux 查找 `google-chrome` / `chromium` / `microsoft-edge`，找不到时回退
+`webbrowser.open`。`.github/workflows/release-desktop.yml` 在 Ubuntu、macOS、Windows 三端运行 Python
+与 Rust 测试；`v*` 标签或手动 `workflow_dispatch` 触发 `build-desktop` 矩阵构建 Windows x64、macOS
+aarch64/x64 与 Linux x64 安装包，并在标签触发时自动上传 GitHub Release。
 
 ## 怎么工作
 
@@ -545,6 +567,8 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 ```
 .
+├── .github/
+│   └── workflows/release-desktop.yml
 ├── .gitattributes
 ├── .gitignore
 ├── CHANGELOG.md
@@ -559,7 +583,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── scripts/gen-icons.py      # 纯标准库品牌图标 / NSIS 位图生成脚本
 │   └── src-tauri/
 │       ├── Cargo.toml
-│       ├── tauri.conf.json
+│       ├── tauri.conf.json,tauri.windows.conf.json,tauri.macos.conf.json,tauri.linux.conf.json
 │       ├── build.rs
 │       ├── capabilities/default.json
 │       ├── icons/icon.png,icon.ico,32x32.png,128x128.png,128x128@2x.png,nsis-header.bmp,nsis-sidebar.bmp
@@ -615,7 +639,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：465 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：474 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
