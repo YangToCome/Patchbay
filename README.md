@@ -110,20 +110,24 @@ sandbox policy. It does not verify that a peer read or answered a message.
   sniffing. If a Claude session would hold a message but cannot show an approval dialog,
   Patchbay returns `failed` before reading the authentication key or opening the pipe.
 - **A room bus for many agents**: `hcb room` stores every message in an append-only log, fans it out
-  to members that can be pushed and leaves the rest for `--wait` polling, and stops reply loops with
+  to members that can be pushed (concurrently, at most 8 pushes at a time, so a slow cold wake never
+  blocks members already online) and leaves the rest for `--wait` polling, and stops reply loops with
   a hop budget and an idempotency key.
 - **Room governance in the monitor**: `hcb room ui` can create, configure and delete rooms in the
   window, pull local ten-tool sessions in or out, and configure each member's role, model and push
   mode. Permission presets (`admin` / `member` / `observer`) plus fine-grained `canSend`,
   `canMentionAll` and `allowResume` switches are enforced by the backend, not just displayed; a
-  configured Codex model is forwarded as `--codex-model` on explicit cold resume.
+  configured Codex model is forwarded as `--codex-model` on explicit cold resume. The monitor's
+  `POST /api/rooms/<room>/send` returns at once (`status: "queued"`, `pendingFanout: true`) while a
+  background daemon thread runs the parallel fan-out and writes the final receipt, which the UI
+  pulls incrementally through the `receiptsRev` cursor.
 - **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
   `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
   the receiver can answer directly (plain terminals are left untouched).
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 8,757 lines of standard-library Python across `hcb.py` and
+  packages. The working tree contains 8,858 lines of standard-library Python across `hcb.py` and
   `native/*.py` (counted 2026-12-31 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -232,7 +236,7 @@ caller get `self=true`. `hcb list --self` uses the `ok` / `action` / `status` en
 | `detail` | `send`, `inbox`, `reply`, failed `list` | Human-readable string or structured object; carries the machine-readable fields below. |
 | `detail.reason` | classified failures or holds | Examples: `daemon_unreachable`, `codex_not_loaded_reopen_to_view`, `claude_session_unloaded`, `cross_session_refused`, `claude_desktop_inbound_held_unsupported`, `cross_project_denied`, `language_server_unreachable`, `claude_inbound_held`. |
 | `detail.delivery` | `send` verdict nuance | Channel-level evidence: `accepted`, `queued_on_busy_session`, `dropped_or_unapprovable`, `held_for_approval`, `held_by_policy`, `resumed_turn`, or `resume_timeout`. |
-| `detail.visibleInDesktop` | cold `codex-exec-resume` sends | `false` means Desktop display is not confirmed; reopen the thread to check the message. Live `codex-queue` receipts omit this cold-thread field. |
+| `detail.visibleInDesktop` | cold `codex-exec-resume` sends and cold CLI `--resume` sends (ZCode, WorkBuddy, DSH, OpenCode) | `false` means Desktop display is not confirmed; reopen the thread or session to check the message. Cold CLI receipts also carry `reason=<platform>_cold_resume_reopen_to_view` and a Chinese `note`; live `codex-queue` receipts omit this cold-thread field. |
 | `claude.sessions[]` | `hcb list --json` | `crossSessionInbound` is the policy from visible settings, or `null`. `inbound` includes the mode default (`accept`, `hold`, `refuse`); `entrypoint`, `kind` and `supportsHoldDialog` describe the host. |
 | `self` | `hcb list --self`; matching sessions in `list --json` | Under `--self`, the identity object (`platform`, `id`, `confidence`, `source`; Claude records add `pid`, `cwd`, `name`, `permissionMode`, `hostSessionId`). In discovery records, matching entries get `self: true`. |
 | `acc.openSessions` | `hcb list --json` | Open ACC identities (`participant`, `workspaceId`, `harness`, `checkoutRoot`). |
@@ -311,9 +315,15 @@ unreachable or does not know the thread, and cold-wakes closed threads. A cold `
 receipt sets `detail.visibleInDesktop=false` and `detail.reason="codex_not_loaded_reopen_to_view"`;
 a successful local CLI/rollout result does not confirm Desktop display, so reopen the thread to check
 the message. Live `codex-queue` receipts do not carry this marker. Without `--resume`, a cold Codex
-member (no daemon, no desktop lock) is recorded as `stored_for_pull`. Timeouts never trigger a second
-attempt. Cold starts strip inherited session IDs. Use the recipient-specific `--from` in the reply
-envelope.
+member (no daemon, no desktop lock) is recorded as `stored_for_pull`. Cold CLI `--resume` sends for
+ZCode, WorkBuddy, DSH and OpenCode write into the session store and exit; their `sent` receipts
+also set `detail.visibleInDesktop=false` with
+`detail.reason="<platform>_cold_resume_reopen_to_view"` and a Chinese `note`, because an
+already-open desktop window does not hot-refresh. Room fan-out pushes to multiple members
+concurrently (at most 8 worker threads) and keeps the returned `deliveries` in member order, so
+one slow cold wake no longer blocks online Antigravity or Claude members. Timeouts never trigger a
+second attempt. Cold starts strip inherited session IDs. Use the recipient-specific `--from` in the
+reply envelope.
 
 A room is a directory under `~/.hcb/rooms/<room>/` with an append-only `events.jsonl`. Every message
 is stored first, then fanned out: members with a live channel get it pushed, members without one
@@ -390,7 +400,17 @@ save-only option: `实时推送给在线成员` (checked by default; unchecking 
 `仅记录到群聊，不通知任何 AI`) and `唤醒离线成员 (WorkBuddy/冷Codex)` (unchecked by default and
 enabled only while live push is on). Checking wake sends `resume=true`; the backend accepts it only
 with `noPush=false` and `fan_out` still refuses to cold-wake members whose `allowResume` permission
-is off. Successful sends append incrementally without closing open folds. A keyword search box
+is off. Successful sends append incrementally without closing open folds. The send endpoint
+answers immediately: the event is written synchronously (permission, hop and payload guards still
+return 400/403 at once); with `noPush=true` the `stored_pull_only` receipt is written
+synchronously, while live push returns `status: "queued"` and `pendingFanout: true` and appends a
+`投递中…` receipt placeholder. A background daemon thread then runs the parallel `fan_out()` and
+appends the final receipt. Each 1.5s poll carries `receiptsRev` (the number of `receipts.jsonl`
+records already seen) and `GET /api/rooms/<room>` returns `receiptsUpdated` for records appended
+since; the page patches only `.msg-receipts .fold-body` on existing cards and never closes an
+open `<details>`. When `detail.visibleInDesktop` is `false`, the receipt hint shows `detail.note`
+first (falling back to the default Chinese reopen hint), so cold-resume receipts explain why the
+desktop window still shows nothing. A keyword search box
 beside the role pills combines with the active role filter and matches message body, sender name or
 role. `导出 MD` downloads the current room (room name, topic, every message with `#seq`, role, full
 tool name, time and body) as Markdown using a browser `Blob` and `URL.createObjectURL`, with no

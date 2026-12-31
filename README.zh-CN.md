@@ -97,18 +97,20 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **只认结构化判定**：`sent`、`queued`、`failed`、`unknown` 来自 JSON 回执、投递枚举、退出码、
   权限门与 rollout 文件证据，绝不从人类可读输出里嗅子串。若 Claude 目标会暂挂消息却无法显示审批框，
   Patchbay 在读取鉴权密钥、打开管道之前就返回 `failed`。
-- **多智能体房间总线**：`hcb room` 把每条消息写进追加写日志，向有实时通道的成员扇出，其余成员用
-  `--wait` 拉取；跳数预算与幂等键杜绝回环与重复推送。
+- **多智能体房间总线**：`hcb room` 把每条消息写进追加写日志，向有实时通道的成员并发扇出（最多 8 路，
+  慢速冷唤醒不再阻塞已在线的成员），其余成员用 `--wait` 拉取；跳数预算与幂等键杜绝回环与重复推送。
 - **监控台房间治理**：`hcb room ui` 可在窗口内新建、配置与删除房间，从本机十工具目录拉人/踢人，并为
   每个成员配置角色、模型与推送方式。`admin` / `member` / `observer` 权限预设与 `canSend`、
   `canMentionAll`、`allowResume` 细粒度开关都由后端真实拦截，而非只做界面展示；Codex 成员配置的模型
-  会在显式冷唤醒时透传为 `--codex-model`。
+  会在显式冷唤醒时透传为 `--codex-model`。监控台的 `POST /api/rooms/<room>/send` 立即返回
+  （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
+  `receiptsRev` 游标增量刷新。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 8,757 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 8,858 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -212,7 +214,7 @@ git pull
 | `detail` | `send`、`inbox`、`reply`、失败的 `list` | 人类可读字符串或结构化对象；机器可读字段见下方各行。 |
 | `detail.reason` | 失败或暂挂原因 | 例如 `daemon_unreachable`、`codex_not_loaded_reopen_to_view`、`claude_session_unloaded`、`cross_session_refused`、`claude_desktop_inbound_held_unsupported`、`cross_project_denied`、`language_server_unreachable`、`claude_inbound_held`。 |
 | `detail.delivery` | `send` 判定细节 | 通道级证据：`accepted`、`queued_on_busy_session`、`dropped_or_unapprovable`、`held_for_approval`、`held_by_policy`、`resumed_turn` 或 `resume_timeout`。 |
-| `detail.visibleInDesktop` | 冷 `codex-exec-resume` 发送 | `false` 表示未确认桌面端已显示；重新打开线程检查消息。实时 `codex-queue` 回执不带此冷线程字段。 |
+| `detail.visibleInDesktop` | 冷 `codex-exec-resume` 发送与冷 CLI `--resume` 发送（ZCode、WorkBuddy、DSH、OpenCode） | `false` 表示未确认桌面端已显示；重新打开线程或会话检查消息。冷 CLI 回执还带 `reason=<platform>_cold_resume_reopen_to_view` 与中文 `note`；实时 `codex-queue` 回执不带此冷线程字段。 |
 | `claude.sessions[]` | `hcb list --json` | `crossSessionInbound` 为可见配置合成的策略或 `null`；`inbound` 包含模式默认值（`accept`、`hold`、`refuse`）；`entrypoint`、`kind`、`supportsHoldDialog` 描述宿主。 |
 | `self` | `hcb list --self`；`list --json` 中匹配的会话 | `--self` 下为身份对象（`platform`、`id`、`confidence`、`source`；Claude 记录另含 `pid`、`cwd`、`name`、`permissionMode`、`hostSessionId`）。发现记录中匹配条目带 `self: true`。 |
 | `acc.openSessions` | `hcb list --json` | 处于 open 状态的 ACC 身份（`participant`、`workspaceId`、`harness`、`checkoutRoot`）。 |
@@ -287,7 +289,11 @@ hcb reply <messageId> --stdin < reply.txt
 不认识该线程时才回退，并冷唤醒已关闭线程。冷 `codex-exec-resume` 回执标记
 `detail.visibleInDesktop=false` 与 `detail.reason="codex_not_loaded_reopen_to_view"`；本地 CLI/rollout
 成功不代表桌面端已显示，需重新打开线程检查消息。实时 `codex-queue` 回执不带该标记。不带 `--resume` 时，
-后台冷 Codex 成员（无守护进程、无桌面锁）记为 `stored_for_pull`。超时不重发。冷启动会清除继承的会话身份。
+后台冷 Codex 成员（无守护进程、无桌面锁）记为 `stored_for_pull`。ZCode、WorkBuddy、DSH、OpenCode 的冷 CLI
+`--resume` 把消息写入会话存储后进程即退出，已打开的桌面窗口不会自动热刷新；它们的 `sent` 回执同样带
+`detail.visibleInDesktop=false`、`detail.reason="<platform>_cold_resume_reopen_to_view"` 与中文 `note`。
+房间扇出在有多个真实推送目标时并发执行（最多 8 路线程），`deliveries` 顺序与成员顺序一致，单个慢速冷唤醒
+不再阻塞在线的 Antigravity 或 Claude 成员。超时不重发。冷启动会清除继承的会话身份。
 回复时请使用推送信封中为收件人生成的 `--from`。
 
 一个房间就是 `~/.hcb/rooms/<room>/` 下的目录，里面有一条追加写的 `events.jsonl`。消息先落盘、再扇出：
@@ -351,7 +357,14 @@ hcb room history demo --limit 20
 “仅落盘不推送”改为两个显式开关：`实时推送给在线成员`（默认勾选，取消后 `noPush=true` 并显示灰字
 `仅记录到群聊，不通知任何 AI`）与 `唤醒离线成员 (WorkBuddy/冷Codex)`（默认不勾选，仅在实时推送开启时
 可用）；勾选唤醒会发送 `resume=true`，后端仅在 `noPush=false` 时接受，`fan_out` 仍只冷唤醒已开启
-`allowResume` 权限的成员。发送成功只增量追加新消息，不关闭已展开的折叠框。角色胶囊旁的
+`allowResume` 权限的成员。发送成功只增量追加新消息，不关闭已展开的折叠框。`POST /api/rooms/<room>/send`
+会立即响应：事件同步落盘（权限、hop 与参数校验失败仍同步返回 400/403）；`noPush=true` 时同步写入
+`stored_pull_only` 回执，实时推送则返回 `status: "queued"` 与 `pendingFanout: true`，并先追加“投递中…”
+回执占位。后台守护线程随后执行并发 `fan_out()` 并追加最终回执；每 1.5 秒的轮询携带 `receiptsRev`
+（已看到的 `receipts.jsonl` 记录条数），`GET /api/rooms/<room>` 只返回之后追加的 `receiptsUpdated`，
+页面仅局部刷新已有卡片的 `.msg-receipts .fold-body`，绝不关闭已展开的 `<details>`。当
+`detail.visibleInDesktop` 为 `false` 时，回执提示优先显示 `detail.note`（无 `note` 时回退默认中文重新
+打开提示），冷唤醒回执因此能直接说明桌面窗口为何尚未刷新。角色胶囊旁的
 关键词搜索框与角色筛选叠加，匹配正文、发件人名称或角色；顶栏 `导出 MD` 用浏览器 `Blob` 与
 `URL.createObjectURL` 将当前房间（房间名、Topic、所有消息的 `#seq`、角色、工具全称、时间、正文）
 纯前端导出为 Markdown，零后端写盘。

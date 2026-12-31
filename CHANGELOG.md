@@ -38,6 +38,23 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   `POST /api/rooms/<room>/send` accepts boolean `resume` only when `noPush=false`, forwards it to
   `send_event` with the `allowResume` guard intact, and legacy room members without `permissions`
   are backfilled with `DEFAULT_PERMISSIONS` on read so they are not cold-woken by default.
+- Room fan-out and monitor send responsiveness: `fan_out()` now pushes to multiple real targets
+  concurrently through a bounded `ThreadPoolExecutor` (at most 8 workers) while preserving the
+  `targets` order and isolating per-member exceptions, so a slow cold wake no longer blocks online
+  members. `send_event(..., async_fanout=True)` keeps persistence, permission and hop validation
+  synchronous but hands the fan-out to a daemon thread; `POST /api/rooms/<room>/send` returns
+  `status: "queued"` with `pendingFanout: true` immediately for live push (and writes
+  `stored_pull_only` receipts synchronously for `noPush=true`). `GET /api/rooms/<room>` adds a
+  `receiptsRev` cursor and `receiptsUpdated` records; the monitor page shows a `投递中…` receipt
+  placeholder and patches `.msg-receipts .fold-body` in place without closing open `<details>`.
+
+### Fixed
+
+- Cold CLI `--resume` receipts for ZCode, WorkBuddy, DSH and OpenCode now set
+  `detail.visibleInDesktop=false`, `detail.reason="<platform>_cold_resume_reopen_to_view"` and a
+  Chinese `detail.note`, because these CLIs write into the session store and exit without
+  hot-refreshing an open desktop window; the room UI receipt hint shows `detail.note` first when
+  `visibleInDesktop` is `false`.
 
 ## v0.3.0 — 2026-12-30
 
