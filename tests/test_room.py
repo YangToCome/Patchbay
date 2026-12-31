@@ -581,6 +581,20 @@ class RoomGovernanceTests(_RoomCase):
         self.assertEqual(claude["permissions"],
                          self.room.DEFAULT_PERMISSIONS)
 
+    def test_read_meta_backfills_legacy_permissions(self):
+        self.room.create_room("legacy")
+        path = os.path.join(self.home, "rooms", "legacy", "meta.json")
+        raw = {"schema": 1, "room": "legacy", "topic": "", "maxHops": 4,
+               "members": [{"key": "codex:old", "platform": "codex",
+                            "id": "old", "role": "member", "push": True}]}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(raw, fh)
+        meta = self.room.read_meta("legacy")
+        member = meta["members"][0]
+        self.assertEqual(member["permissions"],
+                         self.room.DEFAULT_PERMISSIONS)
+        self.assertEqual(member["model"], "")
+
     def test_update_room_and_validation(self):
         self.room.create_room("gov", topic="old", max_hops=3)
         meta = self.room.update_room("gov", topic="new", max_hops=6)
