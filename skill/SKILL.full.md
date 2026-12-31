@@ -239,7 +239,7 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。消息流为紧凑布局：左侧 32px 头像 + 右侧单行
   合并头部（角色徽章、完整工具名、`#seq · HH:MM:SS`），`▶ 执行详情`/`▶ 投递回执` 并排 22px 胶囊展开
   占满整行，成员条自动换行无滚动条（7px 状态圆点 + 平台色短名 + 浅灰角色，点击聚焦右侧成员卡），
-  `user:ui` 消息柔和蓝底。原生桌面客户端（v0.4.0）：`desktop/` 是 Tauri v2
+  `user:ui` 消息柔和蓝底。原生桌面客户端（v0.4.1）：`desktop/` 是 Tauri v2
   （Rust）Windows 外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。启动时按 `PATCHBAY_ROOT`、
   `~/.hcb/desktop.json` 的 `repoRoot`（`hcb room ui` 启动时写入）、exe/cwd 向上探测 `hcb.py` 的优先级
   定位仓库，绑定 `127.0.0.1:0` 取随机空闲端口，以 `CREATE_NO_WINDOW` 隐藏窗口
@@ -251,8 +251,8 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `desktop/scripts/gen-icons.py` 生成（多尺寸 `icon.ico`、`icon.png`、`32x32.png`、`128x128.png`、
   `128x128@2x.png`、`nsis-header.bmp`、`nsis-sidebar.bmp`），`tauri.conf.json` 配置 NSIS `installerIcon`/
   `headerImage`/`sidebarImage` 与 `SimpChinese`/`English` 双语。构建：Rust 1.92+ 与 MSVC Build Tools，
-  在 `desktop/` 运行 `npx @tauri-apps/cli@2 build`（或 `cargo build --release` 便携版）。v0.4.0 GitHub
-  Release 附件：`Patchbay_0.4.0_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.0_x64_en-US.msi`（MSI）、
+  在 `desktop/` 运行 `npx @tauri-apps/cli@2 build`（或 `cargo build --release` 便携版）。v0.4.1 GitHub
+  Release 附件：`Patchbay_0.4.1_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.1_x64_en-US.msi`（MSI）、
   `patchbay-desktop.exe`（便携版）；目标机需 Python 3.9+ 与仓库源码，exe 在仓库外时用 `PATCHBAY_ROOT` 指向
   含 `hcb.py` 的目录，或先运行一次 `hcb room ui` 让 `~/.hcb/desktop.json` 记录仓库路径。构建产物
   `desktop/src-tauri/target/` 不入库。

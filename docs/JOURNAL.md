@@ -8,6 +8,20 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十四轮：v0.4.1 正式发布与品牌安装包（2026-12-31）
+
+**发布内容**：将 `hcb.py:__version__` 升级为 `0.4.1`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `desktop/src-tauri/Cargo.lock` 为 `0.4.1`；`CHANGELOG.md` 定版 `## [0.4.1] - 2026-12-31`（恢复 `## [0.4.0] - 2026-12-31` 为 v0.4.0 标签快照内容），0.4.1 涵盖聊天软件级紧凑消息流、房间头成员条极简美化与去滚动条、Apple 风格 Patchbay 品牌图标与简体中文/英文 NSIS/MSI 安装包视觉统一，以及 `~/.hcb/desktop.json` 安装版路径自动定位。双语 README 徽章、当前版本、升级标签与 Windows 安装包下载指引同步到 v0.4.1；`skill/SKILL*.md` 同步版本与附件名，`python scripts/install-skills.py` 保持 11 个本地技能目录一致。
+
+**Windows 安装包构建**：在 `desktop/` 下经 MSVC `vcvars64.bat` 与 `%USERPROFILE%\.cargo\bin` 执行 `npx --yes @tauri-apps/cli@2 build --bundles nsis,msi` 成功产出：
+- NSIS 安装包 `desktop/src-tauri/target/release/bundle/nsis/Patchbay_0.4.1_x64-setup.exe`（2,197,735 字节 / 2.10 MiB，SHA-256 `bd3abfe7de2cade08c76d42fd9ecce6004f1ead5bc061407e9867f14aed446a8`）；
+- MSI 安装包 `desktop/src-tauri/target/release/bundle/msi/Patchbay_0.4.1_x64_en-US.msi`（3,301,376 字节 / 3.15 MiB，SHA-256 `d647a26c43b368b5002f34020840ad0a7b8693c79d0584d2006debf45479c454`）；
+- 便携版 `desktop/src-tauri/target/release/patchbay-desktop.exe`（9,368,576 字节，SHA-256 `67268440a602b574f54e0f53112407b7c56a7395dce5bb5bd37715ff753a780e`）。
+构建产物全部位于被 `.gitignore` 忽略的 `target/` 下，不入库，仅作为 GitHub Release `v0.4.1` 附件上传。
+
+**验证**：`python -m unittest discover -s tests` 465 项通过（含 `test_version`、`test_docs_contract`、`test_desktop`）；`cargo test`（`desktop/src-tauri`）11 项通过；`python hcb.py --version` 输出 `hcb 0.4.1`；`python scripts/install-skills.py` 11 个目标一致；`git diff --check` 通过。
+
+**发布**：发布分支 `release/v0.4.1` 以 `release(version): bump to v0.4.1` 提交，经 `--no-ff` 合并回 `main`（`merge(release): release/v0.4.1 → main`）并删除分支；创建 annotated tag `v0.4.1`，推送 `main` 与标签到 GitHub，通过 `gh release create v0.4.1` 上传三个分发件。`stash@{0}` 按用户要求继续保留不删。
+
 ## 第三十三轮：成员条去滚动条与极简成员胶囊（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户截图反馈房间头部 `#memberStrip` 下方出现 Windows 白色横向滚动条，胶囊内嵌套高饱和大色块角色徽章与平台徽章，视觉拥挤吵闹。工作分支 `fix/room-ui-clean-member-strip`。

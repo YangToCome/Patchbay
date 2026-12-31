@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.4.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/version-v0.4.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -160,18 +160,16 @@ sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Current version
 
-**v0.4.0** — 2026-12-31 — [Release v0.4.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)
+**v0.4.1** — 2026-12-31 — [Release v0.4.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.1)
 
-`python hcb.py --version` prints `hcb 0.4.0`. This release adds the Linear / Slack / Raycast-style
-room UI interaction upgrade (global `Ctrl+K` command palette, `@` mention autocomplete, hover
-reply-to / copy / only-TA actions, zero-CDN Markdown rendering, unread badges and `cleanCwd` path
-cleanup) and the first **Tauri v2 + Rust native desktop client** for Windows with a system tray,
-supervised local background service (spawn, `/api/rooms` readiness probe, `kill()` + `wait()`
-cleanup) and a Windows installer (`Patchbay_0.4.0_x64-setup.exe` NSIS, `Patchbay_0.4.0_x64_en-US.msi`
-MSI, plus portable `patchbay-desktop.exe`) published as GitHub Release assets. The current `main`
-also carries the compact chat stream, branded icons and NSIS installer visuals, and automatic
-`~/.hcb/desktop.json` repository discovery. See
-[CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is configured.
+`python hcb.py --version` prints `hcb 0.4.1`. This release brings the Slack / Discord-style compact
+message stream and minimalist room-header member strip (wrap with no scrollbar, 7px status dot,
+platform-colored short name, muted role, click-to-focus member card), Apple-style Patchbay brand
+icons with Simplified Chinese / English NSIS and MSI installer visuals, and automatic
+`~/.hcb/desktop.json` repository discovery for installed Tauri v2 desktop clients
+(`Patchbay_0.4.1_x64-setup.exe` NSIS, `Patchbay_0.4.1_x64_en-US.msi` MSI, portable
+`patchbay-desktop.exe`). See [CHANGELOG.md](CHANGELOG.md) for the release history. No CI pipeline is
+configured.
 
 ## Requirements
 
@@ -226,7 +224,7 @@ Patchbay is source-installed, so upgrading is a Git operation. Pin the latest re
 
 ```bash
 git fetch --tags
-git checkout v0.4.0
+git checkout v0.4.1
 ```
 
 Or track `main` to pick up post-release commits:
@@ -240,12 +238,12 @@ harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versio
 
 ### Windows installer (Tauri v2 desktop client)
 
-Prebuilt Windows binaries are published on the [v0.4.0 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0):
+Prebuilt Windows binaries are published on the [v0.4.1 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.1):
 
 | Asset | What it is |
 |---|---|
-| `Patchbay_0.4.0_x64-setup.exe` | NSIS installer for the Tauri v2 desktop client (recommended) |
-| `Patchbay_0.4.0_x64_en-US.msi` | MSI package for the same client (WiX) |
+| `Patchbay_0.4.1_x64-setup.exe` | NSIS installer for the Tauri v2 desktop client (recommended) |
+| `Patchbay_0.4.1_x64_en-US.msi` | MSI package for the same client (WiX) |
 | `patchbay-desktop.exe` | Portable executable (no installer) |
 
 The desktop client is a native Rust shell around the local Python room console; it does not bundle
@@ -743,7 +741,7 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag (`git fetch --tags && git checkout v0.4.0`) and check the
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.4.1`) and check the
 changelog before upgrading; track `main` only if you want post-release commits. Roll back by
 checking out the previous tag (`git checkout v0.3.0`); there is no migration step or state to
 convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.
