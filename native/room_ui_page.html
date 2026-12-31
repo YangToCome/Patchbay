@@ -170,6 +170,46 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .composer-status{margin-left:auto;color:var(--muted);font-size:11px}
 .composer-status.ok{color:var(--ok)}
 .composer-status.error{color:var(--err)}
+.new-room-btn{margin:8px 10px 0;width:calc(100% - 20px)}
+.btn.danger{color:var(--err);border-color:var(--err)}
+.btn.danger:hover{background:rgba(248,81,73,.12);color:var(--err)}
+.member-role-row.member-badges{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px}
+.perm-badge{display:inline-flex;align-items:center;gap:3px;border-radius:8px;padding:1px 7px;font-size:11px;font-weight:700;border:1px solid var(--line);background:var(--panel2)}
+.perm-badge.perm-admin{color:#1b2433;background:#e6c35c;border-color:#d29922}
+.perm-badge.perm-member{color:#fff;background:#2f6feb;border-color:#4f8cff}
+.perm-badge.perm-observer{color:var(--muted);background:var(--panel2);border-color:var(--line)}
+.model-tag{display:inline-flex;align-items:center;gap:3px;border-radius:8px;padding:1px 7px;font-size:11px;color:var(--cyan);border:1px solid var(--line);background:var(--bg2)}
+.config-section{margin-top:7px;padding-top:6px;border-top:1px dashed var(--line)}
+.config-title{font-size:11px;color:var(--dim);margin-bottom:4px;font-weight:700}
+.config-note{font-size:10px;color:var(--dim);margin-top:3px;line-height:1.45}
+.model-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;align-items:center}
+.model-presets select{background:var(--panel);border:1px solid var(--line);border-radius:5px;color:var(--text);font:inherit;font-size:11px;padding:2px 5px}
+.perm-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}
+.perm-toggles{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--text)}
+.perm-toggles label{display:flex;align-items:center;gap:5px;cursor:pointer}
+.role-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;align-items:center}
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.58);display:flex;align-items:center;justify-content:center;z-index:60;padding:16px}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(660px,96vw);max-height:90vh;display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line);font-size:14px}
+.modal-body{padding:12px 14px;overflow:auto;min-height:0}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}
+.field{display:flex;flex-direction:column;gap:3px;margin-bottom:9px}
+.field label{font-size:11px;color:var(--muted)}
+.field input,.field select{background:var(--panel2);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:12px;padding:5px 7px;outline:none}
+.field input:focus,.field select:focus{border-color:var(--acc)}
+.catalog-filter{display:flex;gap:6px;margin-bottom:6px}
+.catalog-filter input{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:12px;padding:4px 7px;outline:none}
+.catalog-list{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:7px;background:var(--bg2);padding:4px}
+.catalog-item{display:flex;flex-wrap:wrap;align-items:center;gap:5px 7px;padding:4px 6px;border-radius:5px;cursor:pointer;font-size:12px}
+.catalog-item:hover{background:var(--panel)}
+.catalog-item input{margin:0}
+.catalog-cwd{color:var(--dim);font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.catalog-empty{color:var(--muted);font-size:12px;padding:10px;text-align:center}
+.modal-error{color:var(--err);font-size:12px;margin-top:6px;min-height:16px}
+.danger-zone{margin-top:12px;padding:10px;border:1px solid var(--err);border-radius:8px;background:rgba(248,81,73,.06)}
+.danger-title{color:var(--err);font-weight:700;margin-bottom:4px}
+.danger-zone p{margin:4px 0;color:var(--muted);font-size:12px}
+.danger-zone input{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:12px;padding:5px 7px;margin-bottom:6px}
 .hidden{display:none!important}
 @media (max-width: 1080px){
   .left{width:170px;flex-basis:170px}
@@ -193,6 +233,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 <div class="layout">
   <aside class="left">
     <div class="panel-head">房间列表</div>
+    <button class="btn small new-room-btn" id="newRoomBtn" type="button">+ 新建房间</button>
     <input class="search" id="roomSearch" placeholder="搜索房间…">
     <div class="room-list" id="roomList"></div>
   </aside>
@@ -200,6 +241,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
     <div class="room-head">
       <h1 id="roomName">请选择房间</h1>
       <span class="room-meta" id="roomMeta"></span>
+      <button class="btn small" id="manageRoomBtn" type="button">⚙️ 管理房间</button>
       <div class="member-strip" id="memberStrip"></div>
     </div>
     <div class="filter-row">
@@ -219,9 +261,62 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
     </div>
   </main>
   <aside class="right" id="rightPanel">
-    <div class="right-head"><span>房间成员执行透视</span><span class="right-head-actions"><span id="memberCount"></span><button class="btn small right-close-btn" id="closeRight" title="收起成员透视抽屉">✕ 收起</button></span></div>
+    <div class="right-head"><span>房间成员执行透视</span><span class="right-head-actions"><button class="btn small" id="addMemberBtn" type="button">+ 拉人入群</button><span id="memberCount"></span><button class="btn small right-close-btn" id="closeRight" title="收起成员透视抽屉">✕ 收起</button></span></div>
     <div class="member-list" id="memberList"></div>
   </aside>
+</div>
+<div class="modal-backdrop hidden" id="newRoomModal" role="dialog" aria-modal="true" aria-label="新建房间">
+  <div class="modal">
+    <div class="modal-head"><b>+ 新建房间</b><button class="btn small" type="button" data-close="newRoomModal">✕</button></div>
+    <div class="modal-body">
+      <div class="field"><label for="newRoomName">房间名</label><input id="newRoomName" maxlength="64" placeholder="字母、数字、点、短横线或下划线（1-64 位）"></div>
+      <div class="field"><label for="newRoomTopic">Topic</label><input id="newRoomTopic" maxlength="500" placeholder="可选：房间主题"></div>
+      <div class="field"><label for="newRoomMaxHops">最大跳数 maxHops</label><input id="newRoomMaxHops" type="number" min="1" max="1000" value="4"></div>
+      <div class="config-section">
+        <div class="config-title">本机会员（勾选初始成员，可稍后再拉人）</div>
+        <div class="catalog-filter"><input id="newRoomMemberFilter" placeholder="按工具、标题、模型或关键词筛选…"><button class="btn small" id="newRoomRefreshCatalog" type="button">刷新目录</button></div>
+        <div class="catalog-list" id="newRoomMembers"></div>
+      </div>
+      <div class="modal-error" id="newRoomError"></div>
+    </div>
+    <div class="modal-foot"><button class="btn small" type="button" data-close="newRoomModal">取消</button><button class="btn small" id="newRoomSubmit" type="button">创建房间</button></div>
+  </div>
+</div>
+<div class="modal-backdrop hidden" id="roomConfigModal" role="dialog" aria-modal="true" aria-label="管理房间">
+  <div class="modal">
+    <div class="modal-head"><b>⚙️ 管理房间</b><button class="btn small" type="button" data-close="roomConfigModal">✕</button></div>
+    <div class="modal-body">
+      <div class="field"><label for="editRoomName">房间</label><input id="editRoomName" readonly></div>
+      <div class="field"><label for="editRoomTopic">Topic</label><input id="editRoomTopic" maxlength="500"></div>
+      <div class="field"><label for="editRoomMaxHops">最大跳数 maxHops</label><input id="editRoomMaxHops" type="number" min="1" max="1000"></div>
+      <button class="btn small" id="saveRoomConfigBtn" type="button">保存房间设置</button>
+      <div class="modal-error" id="roomConfigError"></div>
+      <div class="danger-zone">
+        <div class="danger-title">危险区：删除房间</div>
+        <p>删除后不可恢复。请输入房间名 <b id="deleteRoomName"></b> 二次确认。</p>
+        <input id="deleteRoomConfirm" maxlength="64" placeholder="输入房间名确认删除" autocomplete="off">
+        <button class="btn small danger" id="deleteRoomBtn" type="button">删除房间</button>
+        <div class="modal-error" id="deleteRoomError"></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn small" type="button" data-close="roomConfigModal">关闭</button></div>
+  </div>
+</div>
+<div class="modal-backdrop hidden" id="addMemberModal" role="dialog" aria-modal="true" aria-label="拉人入群">
+  <div class="modal">
+    <div class="modal-head"><b>+ 拉人入群</b><button class="btn small" type="button" data-close="addMemberModal">✕</button></div>
+    <div class="modal-body">
+      <div class="config-section" style="border-top:0;padding-top:0;margin-top:0">
+        <div class="config-title">本机可用会话（已排除群内成员）</div>
+        <div class="catalog-filter"><input id="addMemberFilter" placeholder="按工具、标题、模型或关键词筛选…"><button class="btn small" id="addMemberRefreshCatalog" type="button">刷新目录</button></div>
+        <div class="catalog-list" id="addMemberCatalog"></div>
+      </div>
+      <div class="field" style="margin-top:9px"><label for="addMemberRole">初始角色</label><input id="addMemberRole" maxlength="40" placeholder="可选，留空为 member"></div>
+      <div class="field"><label for="addMemberPreset">初始权限</label><select id="addMemberPreset"><option value="member">🤝 协作（可发言/广播，不冷唤醒）</option><option value="observer">👁️ 只读（禁言/禁止广播）</option><option value="admin">👑 主控（含自动冷唤醒）</option></select></div>
+      <div class="modal-error" id="addMemberError"></div>
+    </div>
+    <div class="modal-foot"><button class="btn small" type="button" data-close="addMemberModal">取消</button><button class="btn small" id="addMemberSubmit" type="button">加入房间</button></div>
+  </div>
 </div>
 <script>
 (function(){
@@ -230,7 +325,8 @@ var state={
   room:null, rooms:[], lastSeq:0, meta:null, members:[], cursors:{},
   activeFilters:{}, loadedLimit:{}, pollTimer:null, lastTsByMember:{},
   traceCache:{}, roomToken:0, search:"", narrow:false, roleFilter:"",
-  msgQuery:"", sending:false
+  msgQuery:"", sending:false, catalog:[], newRoomSelected:{},
+  addMemberSelected:{}
 };
 var PLAT={agy:"Antigravity",claude:"Claude Code",codex:"Codex",zcode:"ZCode",
   dsh:"DeepSeek Harness (DSH)",minimax:"MiniMax",opencode:"OpenCode",
@@ -279,6 +375,42 @@ function roleBadgeHtml(role){
   var text=String(role||"协作成员");
   var st=roleStyle(text);
   return '<span class="role-badge '+st.cls+'">'+st.icon+' '+esc(text)+'</span>';
+}
+var PERM_LABELS={admin:"👑 主控",member:"🤝 协作",observer:"👁️ 只读"};
+var MODEL_PRESETS=["gpt-5.4","gpt-5.3-codex","claude-opus-4-6","claude-sonnet-4-6"];
+function memberPermissions(m){
+  var p=(m&&m.permissions&&typeof m.permissions==="object")?m.permissions:{};
+  var lvl=p.accessLevel;
+  var defaults={canSend:true,canMentionAll:true,allowResume:false};
+  if(lvl==="admin")defaults={canSend:true,canMentionAll:true,allowResume:true};
+  else if(lvl==="observer")defaults={canSend:false,canMentionAll:false,allowResume:false};
+  else if(lvl!=="member")lvl=null;
+  var canSend=typeof p.canSend==="boolean"?p.canSend:defaults.canSend;
+  var canMentionAll=typeof p.canMentionAll==="boolean"?p.canMentionAll:defaults.canMentionAll;
+  var allowResume=typeof p.allowResume==="boolean"?p.allowResume:defaults.allowResume;
+  if(!lvl){
+    if(!canSend)lvl="observer";
+    else if(allowResume)lvl="admin";
+    else lvl="member";
+  }
+  return {accessLevel:lvl,canSend:canSend,
+    canMentionAll:canMentionAll,allowResume:allowResume};
+}
+function deriveAccessLevel(canSend,canMentionAll,allowResume){
+  if(!canSend)return "observer";
+  if(canMentionAll&&allowResume)return "admin";
+  return "member";
+}
+function permBadgeHtml(m){
+  var p=memberPermissions(m);
+  return '<span class="perm-badge perm-'+esc(p.accessLevel)+'">'+esc(PERM_LABELS[p.accessLevel]||PERM_LABELS.member)+'</span>';
+}
+function modelLabel(m){
+  var model=String((m&&(m.configuredModel||m.model))||"").trim();
+  return "🧠 "+(model||"客户端默认");
+}
+function modelTagHtml(m){
+  return '<span class="model-tag">'+esc(modelLabel(m))+'</span>';
 }
 function protocolRole(body){
   var t=String(body||"");
@@ -354,6 +486,50 @@ async function fetchJSON(url){
   }
   return data;
 }
+
+async function loadCatalog(force){
+  try{
+    var data=await fetchJSON("/api/catalog"+(force?"?refresh=1":""));
+    state.catalog=data.sessions||data.catalog||[];
+  }catch(e){
+    state.catalog=state.catalog||[];
+  }
+  return state.catalog;
+}
+function catalogItemHtml(item,selectedMap,prefix){
+  item=item||{};
+  var key=item["key"]||"";
+  var checked=selectedMap&&selectedMap[key]?" checked":"";
+  var stateCls="st-"+(item.state||"idle");
+  var cwd=item.cwd?'<span class="catalog-cwd">'+esc(item.cwd)+'</span>':"";
+  var model=item.model?'<span class="msg-tag">🧠 '+esc(item.model)+'</span>':"";
+  return '<label class="catalog-item">'+
+    '<input type="checkbox" data-catalog-key="'+esc(key)+'" data-catalog-prefix="'+esc(prefix||"")+'"'+checked+'>'+
+    badge(item.platform)+
+    '<span class="plat-name plat-'+esc(item.platform)+'">'+esc(item.platformLabel||platLabel(item.platform))+'</span>'+
+    '<span class="m-title">'+esc(item.title||shortId(item.id||sidOf(key)))+'</span>'+
+    '<span class="member-id">'+esc(shortId(item.id||sidOf(key)))+'</span>'+
+    '<span class="m-state '+esc(stateCls)+'">'+esc(item.state||"idle")+'</span>'+model+cwd+'</label>';
+}
+function catalogFilterText(item){
+  return [item.key,item.platform,item.platformLabel,item.id,item.title,
+    item.cwd,item.state,item.model].join(" ").toLowerCase();
+}
+function renderCatalogInto(containerId,selectedMap,excludeKeys,query){
+  var box=$(containerId);if(!box)return;
+  var q=String(query||"").trim().toLowerCase();
+  var excluded=excludeKeys||{};
+  var html="";
+  (state.catalog||[]).forEach(function(item){
+    var key=item&&item["key"];if(!key||excluded[key])return;
+    if(q&&catalogFilterText(item).indexOf(q)<0)return;
+    html+=catalogItemHtml(item,selectedMap,"");
+  });
+  box.innerHTML=html||'<div class="catalog-empty">暂未发现可加入的本机会话；可点击「刷新目录」重新探测。</div>';
+}
+function showModal(id){var el=$(id);if(el)el.classList.remove("hidden");}
+function closeModal(id){var el=$(id);if(el)el.classList.add("hidden");}
+function setModalError(id,text){var el=$(id);if(el)el.textContent=text||"";}
 
 async function loadRooms(){
   try{
@@ -741,19 +917,44 @@ function memberCardHtml(m){
   var presets=ROLE_PRESETS.map(function(r){
     return '<button class="btn small role-preset" data-role="'+esc(r)+'">'+esc(r)+'</button>';
   }).join("");
+  var modelOptions='<option value="">客户端默认 / 自动探测</option>'+
+    MODEL_PRESETS.map(function(x){
+      return '<option value="'+esc(x)+'">'+esc(x)+'</option>';
+    }).join("");
+  var modelChips=MODEL_PRESETS.map(function(x){
+    return '<button class="btn small model-preset" type="button" data-model="'+esc(x)+'">'+esc(x)+'</button>';
+  }).join("");
   return '<div class="member-card" data-member="'+esc(m["key"])+'">'+
     '<div class="member-head">'+badge(m.platform)+
     '<span class="plat-name plat-'+esc(m.platform)+'">'+esc(platformName)+'</span>'+
     '<span class="m-title">'+esc(m.title||shortId(m.id))+'</span>'+
     '<span class="m-state '+esc(cls)+'">'+esc(m.state||"idle")+'</span>'+
-    '<button class="btn small role-edit-btn" data-member="'+esc(m["key"])+'">✏️ 设角色</button></div>'+
-    '<div class="member-role-row">'+roleBadgeHtml(role)+'</div>'+
+    '<button class="btn small role-edit-btn" data-member="'+esc(m["key"])+'" title="设角色、模型与权限">⚙️ 配置</button></div>'+
+    '<div class="member-role-row member-badges">'+roleBadgeHtml(role)+permBadgeHtml(m)+modelTagHtml(m)+'</div>'+
     '<div class="role-editor hidden" data-member="'+esc(m["key"])+'">'+
+    '<div class="config-section"><div class="config-title">角色</div>'+
     '<div class="role-presets">'+presets+'</div>'+
     '<input class="role-input" maxlength="40" placeholder="自定义角色名（≤40 字）">'+
-    '<button class="btn small role-save-btn" data-member="'+esc(m["key"])+'">保存</button> '+
-    '<button class="btn small role-default-btn" data-member="'+esc(m["key"])+'">恢复默认</button> '+
-    '<button class="btn small role-cancel-btn">取消</button>'+
+    '<button class="btn small role-default-btn" data-member="'+esc(m["key"])+'">恢复默认</button></div>'+
+    '<div class="config-section"><div class="config-title">模型</div>'+
+    '<div class="model-presets"><select class="model-preset-select">'+modelOptions+'</select>'+modelChips+'</div>'+
+    '<input class="role-input model-input" maxlength="80" placeholder="模型名（≤80 字，留空=自动探测）">'+
+    '<button class="btn small model-clear-btn" type="button">清空</button>'+
+    '<div class="config-note">Codex 冷唤醒实效，其余桌面工具以客户端当前模型为准</div></div>'+
+    '<div class="config-section"><div class="config-title">权限治理</div>'+
+    '<div class="perm-presets">'+
+    '<button class="btn small perm-preset" type="button" data-preset="admin">👑 主控</button>'+
+    '<button class="btn small perm-preset" type="button" data-preset="member">🤝 协作</button>'+
+    '<button class="btn small perm-preset" type="button" data-preset="observer">👁️ 只读</button></div>'+
+    '<div class="perm-toggles">'+
+    '<label><input type="checkbox" class="perm-toggle" data-perm="canSend"> 允许发言</label>'+
+    '<label><input type="checkbox" class="perm-toggle" data-perm="canMentionAll"> 允许全员广播</label>'+
+    '<label><input type="checkbox" class="perm-toggle" data-perm="push"> 允许实时推送</label>'+
+    '<label><input type="checkbox" class="perm-toggle" data-perm="allowResume"> 允许自动冷唤醒</label></div></div>'+
+    '<div class="role-actions">'+
+    '<button class="btn small role-save-btn" data-member="'+esc(m["key"])+'">保存配置</button>'+
+    '<button class="btn small role-cancel-btn" type="button">取消</button>'+
+    '<button class="btn small danger member-remove-btn" type="button" data-member="'+esc(m["key"])+'">移出房间</button></div>'+
     '<div class="role-error"></div></div>'+
     '<div class="member-sub m-cwd">'+esc(m.cwd||"（未发现工作目录）")+'</div>'+
     '<div class="member-meta"><span>'+esc(m.id)+'</span><span class="m-ack">ack '+esc(m.ack)+'</span></div>'+
@@ -811,6 +1012,14 @@ function updateMemberCards(members,cursors){
         var rr=resolveMemberRole(m);var rst=roleStyle(rr);
         roleEl.textContent=rst.icon+" "+rr;roleEl.className="role-badge "+rst.cls;
       }
+      var permEl=card.querySelector(".member-role-row .perm-badge");
+      if(permEl){
+        var pp=memberPermissions(m);
+        permEl.textContent=PERM_LABELS[pp.accessLevel]||PERM_LABELS.member;
+        permEl.className="perm-badge perm-"+pp.accessLevel;
+      }
+      var modelEl=card.querySelector(".member-role-row .model-tag");
+      if(modelEl)modelEl.textContent=modelLabel(m);
     }
   });
   list.querySelectorAll(".member-card").forEach(function(card){
@@ -985,6 +1194,263 @@ function openMemberInPanel(key){
   details.scrollIntoView({behavior:"smooth",block:"center"});
 }
 
+var PERM_PRESET_VALUES={
+  admin:{canSend:true,canMentionAll:true,allowResume:true},
+  member:{canSend:true,canMentionAll:true,allowResume:false},
+  observer:{canSend:false,canMentionAll:false,allowResume:false}
+};
+function existingMemberMap(){
+  var map={};
+  (state.members||[]).forEach(function(m){if(m&&m["key"])map[m["key"]]=true;});
+  return map;
+}
+async function refreshCurrentRoom(){
+  if(!state.room)return;
+  var room=state.room,token=state.roomToken;
+  try{
+    var data=await fetchJSON("/api/rooms/"+encodeURIComponent(room));
+    if(token!==state.roomToken||state.room!==room)return;
+    state.meta=data.meta||state.meta;
+    state.cursors=data.cursors||{};
+    var tl=$("timeline");
+    var nearBottom=tl?(tl.scrollHeight-tl.scrollTop-tl.clientHeight)<160:false;
+    var incoming=(data.events||[]).filter(function(e){
+      return !hasEventSeq(e.seq)&&Number(e.seq)>state.lastSeq;
+    });
+    incoming.sort(function(a,b){return Number(a.seq)-Number(b.seq);});
+    incoming.forEach(function(e){
+      appendEvent(e);
+      if(Number(e.seq)>state.lastSeq)state.lastSeq=Number(e.seq);
+    });
+    if((data.lastSeq||0)>state.lastSeq)state.lastSeq=data.lastSeq;
+    renderRoomHead();
+    updateMemberCards(data.members||[],data.cursors||{});
+    updateRoomItem(room,state.lastSeq);
+    if(incoming.length&&tl&&nearBottom)tl.scrollTop=tl.scrollHeight;
+  }catch(e){
+    var live=$("liveText");if(live)live.textContent="刷新失败："+e.message;
+  }
+}
+async function saveMemberConfig(key,cfg){
+  if(!state.room)return false;
+  var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
+  var errEl=card?card.querySelector(".role-error"):null;
+  if(errEl)errEl.textContent="";
+  try{
+    var res=await fetch("/api/rooms/"+encodeURIComponent(state.room)+"/member-config",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(Object.assign({member:key},cfg))
+    });
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    (state.members||[]).forEach(function(m){
+      if(m["key"]!==key)return;
+      m.role=data.role;
+      m.displayRole=data.displayRole||data.role;
+      m.model=data.model||"";
+      m.configuredModel=data.model||"";
+      m.push=data.push!==false;
+      if(data.permissions)m.permissions=data.permissions;
+      if(data.accessLevel)m.accessLevel=data.accessLevel;
+    });
+    updateMemberCards(state.members,state.cursors);
+    var ed=card?card.querySelector(".role-editor"):null;
+    if(ed)ed.classList.add("hidden");
+    return true;
+  }catch(e){
+    if(errEl)errEl.textContent="保存失败："+e.message;
+    return false;
+  }
+}
+async function removeMember(key){
+  if(!state.room)return;
+  var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
+  var errEl=card?card.querySelector(".role-error"):null;
+  if(errEl)errEl.textContent="";
+  try{
+    var res=await fetch("/api/rooms/"+encodeURIComponent(state.room)+"/members",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:"remove",member:key})
+    });
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    state.members=(state.members||[]).filter(function(m){return m["key"]!==key;});
+    updateMemberCards(state.members,state.cursors);
+  }catch(e){
+    if(errEl)errEl.textContent="移出失败："+e.message;
+  }
+}
+async function openNewRoomModal(){
+  state.newRoomSelected={};
+  setModalError("newRoomError","");
+  var nameEl=$("newRoomName");if(nameEl)nameEl.value="";
+  var topicEl=$("newRoomTopic");if(topicEl)topicEl.value="";
+  var hopsEl=$("newRoomMaxHops");if(hopsEl)hopsEl.value="4";
+  var filterEl=$("newRoomMemberFilter");if(filterEl)filterEl.value="";
+  showModal("newRoomModal");
+  renderCatalogInto("newRoomMembers",state.newRoomSelected,null,"");
+  await loadCatalog(false);
+  if(!(state.catalog||[]).length)await loadCatalog(true);
+  renderCatalogInto("newRoomMembers",state.newRoomSelected,null,"");
+}
+async function submitNewRoom(){
+  var nameEl=$("newRoomName"),topicEl=$("newRoomTopic"),hopsEl=$("newRoomMaxHops");
+  var room=String((nameEl&&nameEl.value)||"").trim();
+  var topic=String((topicEl&&topicEl.value)||"");
+  var hops=Number((hopsEl&&hopsEl.value)||4);
+  setModalError("newRoomError","");
+  if(!room){setModalError("newRoomError","请填写房间名");return;}
+  if(!Number.isFinite(hops)||Math.floor(hops)!==hops||hops<1||hops>1000){
+    setModalError("newRoomError","maxHops 需为 1-1000 的整数");return;
+  }
+  var members=[];
+  (state.catalog||[]).forEach(function(item){
+    if(state.newRoomSelected[item["key"]])members.push({key:item["key"],platform:item.platform,id:item.id});
+  });
+  try{
+    var res=await fetch("/api/rooms",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({room:room,topic:topic,maxHops:hops,members:members})
+    });
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    closeModal("newRoomModal");
+    await loadRooms();
+    await selectRoom(room);
+  }catch(e){setModalError("newRoomError","创建失败："+e.message);}
+}
+function openRoomConfigModal(){
+  if(!state.room)return;
+  var meta=state.meta||{};
+  var nameEl=$("editRoomName");if(nameEl)nameEl.value=state.room;
+  var topicEl=$("editRoomTopic");if(topicEl)topicEl.value=meta.topic||"";
+  var hopsEl=$("editRoomMaxHops");if(hopsEl)hopsEl.value=meta.maxHops||4;
+  var confirmEl=$("deleteRoomConfirm");if(confirmEl)confirmEl.value="";
+  var deleteBtn=$("deleteRoomBtn");if(deleteBtn)deleteBtn.disabled=true;
+  var dn=$("deleteRoomName");if(dn)dn.textContent=state.room;
+  setModalError("roomConfigError","");setModalError("deleteRoomError","");
+  showModal("roomConfigModal");
+}
+async function submitRoomConfig(){
+  if(!state.room)return;
+  var topicEl=$("editRoomTopic"),hopsEl=$("editRoomMaxHops");
+  var topic=String((topicEl&&topicEl.value)||"");
+  var hops=Number((hopsEl&&hopsEl.value)||4);
+  setModalError("roomConfigError","");
+  if(!Number.isFinite(hops)||Math.floor(hops)!==hops||hops<1||hops>1000){
+    setModalError("roomConfigError","maxHops 需为 1-1000 的整数");return;
+  }
+  try{
+    var res=await fetch("/api/rooms/"+encodeURIComponent(state.room)+"/config",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({topic:topic,maxHops:hops})
+    });
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    state.meta=data.meta||state.meta;
+    renderRoomHead();
+    await loadRooms();
+    closeModal("roomConfigModal");
+  }catch(e){setModalError("roomConfigError","保存失败："+e.message);}
+}
+async function submitDeleteRoom(){
+  if(!state.room)return;
+  var confirmEl=$("deleteRoomConfirm");
+  var confirm=String((confirmEl&&confirmEl.value)||"");
+  setModalError("deleteRoomError","");
+  if(confirm!==state.room){
+    setModalError("deleteRoomError","请输入完整房间名以确认删除");return;
+  }
+  var room=state.room;
+  try{
+    var res=await fetch("/api/rooms/"+encodeURIComponent(room)+"/delete",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({confirm:confirm})
+    });
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    closeModal("roomConfigModal");
+    var rooms=await loadRooms();
+    var next=null;
+    (rooms||[]).forEach(function(r){if(!next&&r.room!==room)next=r.room;});
+    if(next){await selectRoom(next);return;}
+    state.room=null;state.roomToken++;state.meta=null;state.members=[];
+    state.eventsRef=[];state.lastSeq=0;
+    var tl=$("timeline");if(tl)tl.innerHTML='<div class="empty">请选择或新建房间</div>';
+    var ml=$("memberList");if(ml)ml.innerHTML="";
+    var ms=$("memberStrip");if(ms)ms.innerHTML="";
+    var rn=$("roomName");if(rn)rn.textContent="请选择房间";
+    var rm=$("roomMeta");if(rm)rm.textContent="";
+    var tr=$("topRoom");if(tr)tr.textContent="—";
+    var tt=$("topTopic");if(tt)tt.textContent="";
+    history.replaceState(null,"","/");
+  }catch(e){setModalError("deleteRoomError","删除失败："+e.message);}
+}
+function renderAddMemberCatalog(){
+  var filterEl=$("addMemberFilter");
+  renderCatalogInto("addMemberCatalog",state.addMemberSelected,
+    existingMemberMap(),filterEl?filterEl.value:"");
+}
+async function openAddMemberModal(){
+  if(!state.room)return;
+  state.addMemberSelected={};
+  setModalError("addMemberError","");
+  var roleEl=$("addMemberRole");if(roleEl)roleEl.value="";
+  var presetEl=$("addMemberPreset");if(presetEl)presetEl.value="member";
+  var filterEl=$("addMemberFilter");if(filterEl)filterEl.value="";
+  showModal("addMemberModal");
+  renderAddMemberCatalog();
+  await loadCatalog(false);
+  if(!(state.catalog||[]).length)await loadCatalog(true);
+  renderAddMemberCatalog();
+}
+async function submitAddMember(){
+  if(!state.room)return;
+  setModalError("addMemberError","");
+  var members=[];
+  var existing=existingMemberMap();
+  (state.catalog||[]).forEach(function(item){
+    if(state.addMemberSelected[item["key"]]&&!existing[item["key"]]){
+      members.push({key:item["key"],platform:item.platform,id:item.id});
+    }
+  });
+  if(!members.length){setModalError("addMemberError","请先勾选要拉入的成员");return;}
+  var roleEl=$("addMemberRole");
+  var role=String((roleEl&&roleEl.value)||"").trim();
+  var presetEl=$("addMemberPreset");
+  var preset=String((presetEl&&presetEl.value)||"member");
+  var payload={action:"add",members:members,permissions:{accessLevel:preset}};
+  if(role)payload.role=role;
+  try{
+    var res=await fetch("/api/rooms/"+encodeURIComponent(state.room)+"/members",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(payload)
+    });
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    closeModal("addMemberModal");
+    await refreshCurrentRoom();
+  }catch(e){setModalError("addMemberError","拉人失败："+e.message);}
+}
+
 async function saveMemberRole(key,role){
   if(!state.room)return;
   var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
@@ -1017,9 +1483,56 @@ function bindEvents(){
   });
   $("roomSearch").addEventListener("input",function(){state.search=this.value||"";renderRooms();});
   $("exportMdBtn").addEventListener("click",exportMarkdown);
-  $("refreshBtn").addEventListener("click",function(){loadRooms();if(state.room)selectRoom(state.room);});
+  $("refreshBtn").addEventListener("click",function(){loadRooms();if(state.room)refreshCurrentRoom();});
   $("toggleRight").addEventListener("click",function(){$("rightPanel").classList.toggle("collapsed");});
   $("closeRight").addEventListener("click",function(){$("rightPanel").classList.add("collapsed");});
+  $("newRoomBtn").addEventListener("click",openNewRoomModal);
+  $("newRoomSubmit").addEventListener("click",submitNewRoom);
+  $("manageRoomBtn").addEventListener("click",openRoomConfigModal);
+  $("saveRoomConfigBtn").addEventListener("click",submitRoomConfig);
+  $("deleteRoomBtn").addEventListener("click",submitDeleteRoom);
+  $("deleteRoomConfirm").addEventListener("input",function(){
+    var btn=$("deleteRoomBtn");
+    if(btn)btn.disabled=String(this.value||"")!==String(state.room||"");
+  });
+  $("addMemberBtn").addEventListener("click",openAddMemberModal);
+  $("addMemberSubmit").addEventListener("click",submitAddMember);
+  $("newRoomMemberFilter").addEventListener("input",function(){
+    renderCatalogInto("newRoomMembers",state.newRoomSelected,null,this.value||"");
+  });
+  $("newRoomRefreshCatalog").addEventListener("click",async function(){
+    await loadCatalog(true);
+    var f=$("newRoomMemberFilter");
+    renderCatalogInto("newRoomMembers",state.newRoomSelected,null,f?f.value:"");
+  });
+  $("newRoomMembers").addEventListener("change",function(ev){
+    var cb=ev.target.closest("input[data-catalog-key]");if(!cb)return;
+    var key=cb.getAttribute("data-catalog-key");
+    if(cb.checked)state.newRoomSelected[key]=true;else delete state.newRoomSelected[key];
+  });
+  $("addMemberFilter").addEventListener("input",renderAddMemberCatalog);
+  $("addMemberRefreshCatalog").addEventListener("click",async function(){
+    await loadCatalog(true);
+    renderAddMemberCatalog();
+  });
+  $("addMemberCatalog").addEventListener("change",function(ev){
+    var cb=ev.target.closest("input[data-catalog-key]");if(!cb)return;
+    var key=cb.getAttribute("data-catalog-key");
+    if(cb.checked)state.addMemberSelected[key]=true;else delete state.addMemberSelected[key];
+  });
+  document.addEventListener("click",function(ev){
+    var closer=ev.target.closest("[data-close]");
+    if(closer){closeModal(closer.getAttribute("data-close"));return;}
+    if(ev.target.classList&&ev.target.classList.contains("modal-backdrop")){
+      ev.target.classList.add("hidden");
+    }
+  });
+  document.addEventListener("keydown",function(ev){
+    if(ev.key!=="Escape")return;
+    ["newRoomModal","roomConfigModal","addMemberModal"].forEach(function(id){
+      var el=$(id);if(el&&!el.classList.contains("hidden"))el.classList.add("hidden");
+    });
+  });
   $("roleFilterBar").addEventListener("click",function(ev){
     var pill=ev.target.closest(".role-pill");if(!pill)return;
     state.roleFilter=pill.getAttribute("data-role")||"";
@@ -1088,6 +1601,20 @@ function bindEvents(){
         if(inp&&!editor.classList.contains("hidden")){
           var em=memberInfo(editCard.getAttribute("data-member"));
           inp.value=(em&&em.role&&em.role!=="member")?em.role:"";
+          var modelInput=editor.querySelector(".model-input");
+          if(modelInput)modelInput.value=(em&&(em.configuredModel||""))||"";
+          var perms=memberPermissions(em);
+          editor.querySelectorAll(".perm-toggle").forEach(function(cb){
+            var name=cb.getAttribute("data-perm");
+            if(name==="push")cb.checked=!(em&&em.push===false);
+            else cb.checked=!!perms[name];
+          });
+          editor.setAttribute("data-access-level",perms.accessLevel);
+          var modelSel=editor.querySelector(".model-preset-select");
+          if(modelSel){
+            var mv=modelInput?modelInput.value:"";
+            modelSel.value=MODEL_PRESETS.indexOf(mv)>=0?mv:"";
+          }
           inp.focus();
         }
       }
@@ -1114,8 +1641,62 @@ function bindEvents(){
     var saveRole=ev.target.closest(".role-save-btn");
     if(saveRole){
       var sEditor=saveRole.closest(".role-editor");
-      var sInput=sEditor?sEditor.querySelector(".role-input"):null;
-      saveMemberRole(saveRole.getAttribute("data-member"),((sInput&&sInput.value)||"").trim());
+      if(!sEditor)return;
+      var roleInput=sEditor.querySelector(".role-input:not(.model-input)");
+      var sModelInput=sEditor.querySelector(".model-input");
+      var checks={};
+      sEditor.querySelectorAll(".perm-toggle").forEach(function(cb){
+        checks[cb.getAttribute("data-perm")]=!!cb.checked;
+      });
+      var perms={
+        accessLevel:deriveAccessLevel(checks.canSend,checks.canMentionAll,checks.allowResume),
+        canSend:!!checks.canSend,
+        canMentionAll:!!checks.canMentionAll,
+        allowResume:!!checks.allowResume
+      };
+      var cfg={model:((sModelInput&&sModelInput.value)||"").trim(),
+        push:!!checks.push,permissions:perms};
+      var roleValue=((roleInput&&roleInput.value)||"").trim();
+      if(roleValue)cfg.role=roleValue;
+      saveMemberConfig(saveRole.getAttribute("data-member"),cfg);
+      return;
+    }
+    var modelPreset=ev.target.closest(".model-preset");
+    if(modelPreset){
+      var mEditor=modelPreset.closest(".role-editor");
+      var mInput=mEditor?mEditor.querySelector(".model-input"):null;
+      var mSelect=mEditor?mEditor.querySelector(".model-preset-select"):null;
+      var mVal=modelPreset.getAttribute("data-model")||"";
+      if(mInput)mInput.value=mVal;
+      if(mSelect)mSelect.value=MODEL_PRESETS.indexOf(mVal)>=0?mVal:"";
+      return;
+    }
+    var modelClear=ev.target.closest(".model-clear-btn");
+    if(modelClear){
+      var cEditorM=modelClear.closest(".role-editor");
+      var cInput=cEditorM?cEditorM.querySelector(".model-input"):null;
+      var cSelect=cEditorM?cEditorM.querySelector(".model-preset-select"):null;
+      if(cInput)cInput.value="";
+      if(cSelect)cSelect.value="";
+      return;
+    }
+    var permPreset=ev.target.closest(".perm-preset");
+    if(permPreset){
+      var ppEditor=permPreset.closest(".role-editor");
+      var preset=permPreset.getAttribute("data-preset")||"member";
+      var vals=PERM_PRESET_VALUES[preset]||PERM_PRESET_VALUES.member;
+      if(ppEditor){
+        ppEditor.setAttribute("data-access-level",preset);
+        ppEditor.querySelectorAll(".perm-toggle").forEach(function(cb){
+          var name=cb.getAttribute("data-perm");
+          if(name!=="push")cb.checked=!!vals[name];
+        });
+      }
+      return;
+    }
+    var removeBtn=ev.target.closest(".member-remove-btn");
+    if(removeBtn){
+      removeMember(removeBtn.getAttribute("data-member"));
       return;
     }
     var f=ev.target.closest(".filter-btn");
@@ -1140,6 +1721,25 @@ function bindEvents(){
       var details=document.querySelector('.member-trace[data-member="'+cssEsc(key)+'"]');
       if(details)ensureMemberTrace(details,true);
       return;
+    }
+  });
+  ml.addEventListener("change",function(ev){
+    var t=ev.target;
+    if(t.classList&&t.classList.contains("model-preset-select")){
+      var editor=t.closest(".role-editor");
+      var inp=editor?editor.querySelector(".model-input"):null;
+      if(inp)inp.value=t.value||"";
+      return;
+    }
+    if(t.classList&&t.classList.contains("perm-toggle")){
+      var pe=t.closest(".role-editor");
+      if(!pe)return;
+      var checks={};
+      pe.querySelectorAll(".perm-toggle").forEach(function(cb){
+        checks[cb.getAttribute("data-perm")]=!!cb.checked;
+      });
+      pe.setAttribute("data-access-level",
+        deriveAccessLevel(checks.canSend,checks.canMentionAll,checks.allowResume));
     }
   });
 }

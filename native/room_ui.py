@@ -276,6 +276,41 @@ def platform_label(platform, entrypoint=None):
     return PLATFORM_LABELS.get(p, p)
 
 
+CATALOG_FIELDS = ("key", "platform", "platformLabel", "id", "title",
+                  "cwd", "state", "model")
+
+
+def catalog_sessions(data):
+    """把发现器缓存映射收敛为 UI 可用的只读会话白名单（绝不带凭据）。"""
+    items = []
+    for key, info in (data or {}).items():
+        if not isinstance(info, dict):
+            continue
+        platform = str(info.get("platform") or "").strip()
+        sid = str(info.get("id") or "").strip()
+        if not platform or not sid:
+            if ":" in str(key):
+                p, _, s = str(key).partition(":")
+                platform = platform or p
+                sid = sid or s
+        if not platform or not sid:
+            continue
+        label = platform_label(platform, info.get("entrypoint"))
+        items.append({
+            "key": str(key),
+            "platform": platform,
+            "platformLabel": label,
+            "id": sid,
+            "title": str(info.get("title") or ""),
+            "cwd": str(info.get("cwd") or ""),
+            "state": str(info.get("state") or "idle"),
+            "model": str(info.get("model") or ""),
+        })
+    items.sort(key=lambda item: (item["platformLabel"].lower(),
+                                 item["key"].lower()))
+    return items
+
+
 def _role_is_default(role):
     text = str(role or "").strip()
     return not text or text == "member"
@@ -376,6 +411,9 @@ def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
                         "state": "idle" if push else "pull"}
         role = member.get("role") or "member"
         label = platform_label(platform, info.get("entrypoint"))
+        configured_model = str(member.get("model") or "").strip()
+        detected_model = info.get("model") or ""
+        permissions = room_mod.member_permissions(member)
         out.append({
             "key": key,
             "platform": platform,
@@ -392,7 +430,11 @@ def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
             "state": info.get("state") or ("idle" if push else "pull"),
             "lastActivity": info.get("lastActivity"),
             "entrypoint": info.get("entrypoint"),
-            "model": info.get("model"),
+            "model": configured_model or detected_model,
+            "configuredModel": configured_model,
+            "detectedModel": detected_model,
+            "permissions": permissions,
+            "accessLevel": permissions.get("accessLevel"),
             "ack": int((cursors or {}).get(key) or 0),
             "joinedAt": member.get("joinedAt"),
         })
@@ -558,16 +600,27 @@ class RoomUIHandler(BaseHTTPRequestHandler):
     def _route_post(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path == "/api/rooms":
+            return self._create_room()
         prefix = "/api/rooms/"
         if path.startswith(prefix):
             rest = path[len(prefix):]
             parts = rest.split("/")
-            if len(parts) == 2 and parts[0] and parts[1] == "member-role":
+            if len(parts) == 2 and parts[0]:
                 room = urllib.parse.unquote(parts[0])
-                return self._member_role(room)
-            if len(parts) == 2 and parts[0] and parts[1] == "send":
-                room = urllib.parse.unquote(parts[0])
-                return self._send_message(room)
+                action = parts[1]
+                if action == "member-role":
+                    return self._member_role(room)
+                if action == "member-config":
+                    return self._member_config(room)
+                if action == "members":
+                    return self._room_members(room)
+                if action == "config":
+                    return self._room_config(room)
+                if action == "delete":
+                    return self._room_delete(room)
+                if action == "send":
+                    return self._send_message(room)
         return self._send_json(405, {"ok": False, "error": "method_not_allowed"})
 
     def _member_role(self, room):
@@ -617,6 +670,428 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             "displayRole": display_role,
             "detail": {"member": member, "role": entry.get("role"),
                        "displayRole": display_role}})
+
+    def _forbidden_origin(self):
+        if not self._local_origin_ok():
+            self._send_json(403, {"ok": False, "error": "forbidden_origin"})
+            return True
+        return False
+
+    def _parse_member_spec(self, room_mod, item):
+        """解析并校验单个成员规格 -> (spec, error_code, detail)。"""
+        if isinstance(item, str):
+            raw = item.strip()
+            platform, sep, sid = raw.partition(":")
+            platform, sid = platform.strip(), sid.strip()
+            if not sep or not platform or not sid:
+                return None, "invalid_member", "member must be platform:id"
+            data = {"platform": platform, "id": sid}
+        elif isinstance(item, dict):
+            data = dict(item)
+            platform = data.get("platform")
+            sid = data.get("id")
+            key = data.get("key")
+            if ((not platform or not sid) and isinstance(key, str)
+                    and ":" in key):
+                p, _, s = key.partition(":")
+                platform = platform or p.strip()
+                sid = sid or s.strip()
+            if (not isinstance(platform, str) or not platform.strip()
+                    or not isinstance(sid, str) or not sid.strip()):
+                return None, "invalid_member", "platform and id are required"
+            platform, sid = platform.strip(), sid.strip()
+            normalized_key = "%s:%s" % (platform, sid)
+            if key not in (None, "") and key != normalized_key:
+                return None, "invalid_member", "member key mismatch"
+            data["platform"] = platform
+            data["id"] = sid
+        else:
+            return None, "invalid_member", "member must be object or string"
+        spec = {"platform": data["platform"], "id": data["id"],
+                "key": "%s:%s" % (data["platform"], data["id"])}
+        if "role" in data and data["role"] is not None:
+            if not isinstance(data["role"], str):
+                return None, "invalid_role", "role must be a string"
+            try:
+                role = room_mod.clean_role(data["role"])
+            except room_mod.RoomError as exc:
+                return None, "invalid_role", str(exc)
+            if role:
+                spec["role"] = role
+        if "model" in data and data["model"] is not None:
+            if not isinstance(data["model"], str):
+                return None, "invalid_model", "model must be a string"
+            try:
+                spec["model"] = room_mod.validate_model(data["model"])
+            except room_mod.RoomError as exc:
+                return None, "invalid_model", str(exc)
+        if "push" in data and data["push"] is not None:
+            if not isinstance(data["push"], bool):
+                return None, "invalid_push", "push must be a boolean"
+            spec["push"] = data["push"]
+        if "permissions" in data and data["permissions"] is not None:
+            if not isinstance(data["permissions"], dict):
+                return None, "invalid_permissions", \
+                    "permissions must be an object"
+            try:
+                spec["permissions"] = room_mod.normalize_permissions(
+                    data["permissions"])
+            except room_mod.RoomError as exc:
+                return None, "invalid_permissions", str(exc)
+        return spec, None, None
+
+    def _validate_member_defaults(self, room_mod, data):
+        defaults = {}
+        if data.get("role") is not None:
+            if not isinstance(data["role"], str):
+                return None, ("invalid_role", "role must be a string")
+            try:
+                role = room_mod.clean_role(data["role"])
+            except room_mod.RoomError as exc:
+                return None, ("invalid_role", str(exc))
+            if role:
+                defaults["role"] = role
+        if data.get("model") is not None:
+            if not isinstance(data["model"], str):
+                return None, ("invalid_model", "model must be a string")
+            try:
+                defaults["model"] = room_mod.validate_model(data["model"])
+            except room_mod.RoomError as exc:
+                return None, ("invalid_model", str(exc))
+        if data.get("push") is not None:
+            if not isinstance(data["push"], bool):
+                return None, ("invalid_push", "push must be a boolean")
+            defaults["push"] = data["push"]
+        if data.get("permissions") is not None:
+            if not isinstance(data["permissions"], dict):
+                return None, ("invalid_permissions",
+                              "permissions must be an object")
+            try:
+                defaults["permissions"] = room_mod.normalize_permissions(
+                    data["permissions"])
+            except room_mod.RoomError as exc:
+                return None, ("invalid_permissions", str(exc))
+        return defaults, None
+
+    def _create_room(self):
+        if self._forbidden_origin():
+            return
+        data = self._read_json_body()
+        room_mod = room_module()
+        room = data.get("room")
+        if not isinstance(room, str):
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_room_name"})
+        try:
+            room_mod.validate_room_name(room)
+        except Exception as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_room_name",
+                "detail": str(exc)})
+        topic = data.get("topic", "")
+        if topic is None:
+            topic = ""
+        if not isinstance(topic, str):
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_topic"})
+        try:
+            room_mod.validate_topic(topic)
+        except room_mod.RoomError as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_topic", "detail": str(exc)})
+        raw_hops = data.get("maxHops", room_mod.DEFAULT_MAX_HOPS)
+        if raw_hops is None:
+            raw_hops = room_mod.DEFAULT_MAX_HOPS
+        try:
+            max_hops = room_mod.validate_max_hops(raw_hops)
+        except room_mod.RoomError as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_max_hops",
+                "detail": str(exc)})
+        raw_members = data.get("members", [])
+        if raw_members is None:
+            raw_members = []
+        if not isinstance(raw_members, list):
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_members"})
+        members = []
+        for item in raw_members:
+            spec, error, detail = self._parse_member_spec(room_mod, item)
+            if error:
+                return self._send_json(400, {
+                    "ok": False, "error": error, "detail": detail})
+            members.append(spec)
+        try:
+            meta = room_mod.create_room(
+                room, topic=topic, members=members, max_hops=max_hops)
+        except room_mod.RoomError as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "room_error", "detail": str(exc)})
+        return self._send_json(200, {
+            "ok": True, "action": "room", "status": "created",
+            "room": room, "meta": meta,
+            "detail": {"created": bool(meta.get("created")),
+                       "members": len(meta.get("members") or [])}})
+
+    def _room_config(self, room):
+        if self._forbidden_origin():
+            return
+        room_mod = room_module()
+        try:
+            room_mod.validate_room_name(room)
+        except Exception as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_room_name",
+                "detail": str(exc)})
+        if room_mod.read_meta(room) is None:
+            return self._send_json(404, {
+                "ok": False, "error": "room_not_found", "room": room})
+        data = self._read_json_body()
+        topic = data.get("topic", None)
+        max_hops = data.get("maxHops", None)
+        if topic is None and max_hops is None:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_config"})
+        if topic is not None:
+            if not isinstance(topic, str):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_topic"})
+            try:
+                room_mod.validate_topic(topic)
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_topic",
+                    "detail": str(exc)})
+        if max_hops is not None:
+            try:
+                room_mod.validate_max_hops(max_hops)
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_max_hops",
+                    "detail": str(exc)})
+        try:
+            meta = room_mod.update_room(
+                room, topic=topic, max_hops=max_hops)
+        except room_mod.RoomError as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "room_error", "detail": str(exc)})
+        return self._send_json(200, {
+            "ok": True, "action": "room", "status": "updated",
+            "room": room, "meta": meta})
+
+    def _room_delete(self, room):
+        if self._forbidden_origin():
+            return
+        room_mod = room_module()
+        try:
+            room_mod.validate_room_name(room)
+        except Exception as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_room_name",
+                "detail": str(exc)})
+        if room_mod.read_meta(room) is None:
+            return self._send_json(404, {
+                "ok": False, "error": "room_not_found", "room": room})
+        data = self._read_json_body()
+        confirm = data.get("confirm")
+        if not isinstance(confirm, str) or confirm != room:
+            return self._send_json(400, {
+                "ok": False, "error": "confirm_mismatch"})
+        try:
+            result = room_mod.delete_room(room)
+        except room_mod.RoomError as exc:
+            return self._send_json(404, {
+                "ok": False, "error": "room_not_found",
+                "detail": str(exc)})
+        return self._send_json(200, {
+            "ok": True, "action": "room", "status": "deleted",
+            "room": room, "detail": result})
+
+    def _room_members(self, room):
+        if self._forbidden_origin():
+            return
+        room_mod = room_module()
+        try:
+            room_mod.validate_room_name(room)
+        except Exception as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_room_name",
+                "detail": str(exc)})
+        meta = room_mod.read_meta(room)
+        if meta is None:
+            return self._send_json(404, {
+                "ok": False, "error": "room_not_found", "room": room})
+        data = self._read_json_body()
+        action = data.get("action")
+        if action not in ("add", "remove"):
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_action"})
+        raw_items = data.get("members")
+        if raw_items is None and "member" in data:
+            raw_items = [data.get("member")]
+        if raw_items is None:
+            raw_items = []
+        if not isinstance(raw_items, list) or not raw_items:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_members"})
+        existing = {
+            m.get("key") or room_mod.member_key(
+                m.get("platform"), m.get("id"))
+            for m in meta.get("members") or []}
+        if action == "add":
+            defaults, bad = self._validate_member_defaults(room_mod, data)
+            if bad:
+                return self._send_json(400, {
+                    "ok": False, "error": bad[0], "detail": bad[1]})
+            specs = []
+            for item in raw_items:
+                spec, error, detail = self._parse_member_spec(room_mod, item)
+                if error:
+                    return self._send_json(400, {
+                        "ok": False, "error": error, "detail": detail})
+                for field, value in defaults.items():
+                    if field not in spec:
+                        spec[field] = value
+                specs.append(spec)
+            try:
+                new_meta = room_mod.join_room(room, specs)
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "room_error",
+                    "detail": str(exc)})
+            added = [spec["key"] for spec in specs]
+            return self._send_json(200, {
+                "ok": True, "action": "room", "status": "updated",
+                "room": room, "meta": new_meta, "added": added,
+                "members": [m.get("key") for m in
+                            new_meta.get("members") or []]})
+        keys = []
+        for item in raw_items:
+            if isinstance(item, str):
+                key = item.strip()
+            elif isinstance(item, dict):
+                spec, error, detail = self._parse_member_spec(room_mod, item)
+                if error:
+                    return self._send_json(400, {
+                        "ok": False, "error": error, "detail": detail})
+                key = spec["key"]
+            else:
+                key = ""
+            if not key:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_member"})
+            if key not in existing:
+                return self._send_json(403, {
+                    "ok": False, "error": "member_not_in_room",
+                    "room": room, "member": key})
+            keys.append(key)
+        try:
+            result = room_mod.leave_room(
+                room, [{"key": key} for key in keys])
+        except room_mod.RoomError as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "room_error", "detail": str(exc)})
+        new_meta = result.get("meta") or {}
+        return self._send_json(200, {
+            "ok": True, "action": "room", "status": "updated",
+            "room": room, "meta": new_meta,
+            "removed": result.get("removed", 0), "members": keys})
+
+    def _member_config(self, room):
+        if self._forbidden_origin():
+            return
+        room_mod = room_module()
+        try:
+            room_mod.validate_room_name(room)
+        except Exception as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_room_name",
+                "detail": str(exc)})
+        meta = room_mod.read_meta(room)
+        if meta is None:
+            return self._send_json(404, {
+                "ok": False, "error": "room_not_found", "room": room})
+        data = self._read_json_body()
+        member = data.get("member")
+        if not isinstance(member, str) or not member.strip():
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_member"})
+        member = member.strip()
+        keys = {
+            m.get("key") or room_mod.member_key(
+                m.get("platform"), m.get("id"))
+            for m in meta.get("members") or []}
+        if member not in keys:
+            return self._send_json(403, {
+                "ok": False, "error": "member_not_in_room",
+                "room": room, "member": member})
+        kwargs = {}
+        if "role" in data:
+            if not isinstance(data["role"], str):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_role"})
+            try:
+                room_mod.validate_role(data["role"])
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_role",
+                    "detail": str(exc)})
+            kwargs["role"] = data["role"]
+        if "model" in data:
+            if not isinstance(data["model"], str):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_model"})
+            try:
+                room_mod.validate_model(data["model"])
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_model",
+                    "detail": str(exc)})
+            kwargs["model"] = data["model"]
+        if "push" in data:
+            if not isinstance(data["push"], bool):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_push"})
+            kwargs["push"] = data["push"]
+        if "permissions" in data:
+            if not isinstance(data["permissions"], dict):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_permissions"})
+            try:
+                room_mod.normalize_permissions(data["permissions"])
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_permissions",
+                    "detail": str(exc)})
+            kwargs["permissions"] = data["permissions"]
+        try:
+            entry = room_mod.set_member_config(room, member, **kwargs)
+        except room_mod.RoomError as exc:
+            return self._send_json(400, {
+                "ok": False, "error": "invalid_config",
+                "detail": str(exc)})
+        try:
+            first_sender = _first_broadcast_sender(
+                room_mod.read_events(room))
+        except Exception:
+            first_sender = ""
+        display_role = resolve_member_display_role(entry, first_sender)
+        permissions = room_mod.member_permissions(entry)
+        return self._send_json(200, {
+            "ok": True, "action": "room", "status": "updated",
+            "room": room, "member": member,
+            "role": entry.get("role"),
+            "displayRole": display_role,
+            "model": entry.get("model") or "",
+            "push": bool(entry.get("push", True)),
+            "permissions": permissions,
+            "accessLevel": permissions.get("accessLevel"),
+            "memberConfig": entry,
+            "detail": {"member": member, "role": entry.get("role"),
+                       "displayRole": display_role,
+                       "model": entry.get("model") or "",
+                       "push": bool(entry.get("push", True)),
+                       "permissions": permissions}})
 
     def _enriched_event(self, room_mod, room, seq):
         meta = room_mod.read_meta(room) or {}
@@ -748,6 +1223,18 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query)
         if path in ("/", "/index.html"):
             return self._send_html(PAGE_HTML)
+        if path == "/api/catalog":
+            refresh = str((query.get("refresh") or [""])[0]).strip().lower()
+            try:
+                data = (refresh_catalog_sync()
+                        if refresh in ("1", "true", "yes") else get_catalog())
+            except Exception:
+                data = {}
+            sessions = catalog_sessions(data)
+            return self._send_json(200, {
+                "ok": True, "action": "catalog", "status": "received",
+                "sessions": sessions, "catalog": sessions,
+                "count": len(sessions)})
         if path == "/api/rooms":
             return self._send_json(200, {
                 "ok": True, "action": "room", "status": "received",
