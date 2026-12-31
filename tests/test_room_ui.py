@@ -211,6 +211,19 @@ class _UICase(unittest.TestCase):
             "if(typeof setCatalogPlatform==='function')globalThis.__ui.setCatalogPlatform=setCatalogPlatform;"
             "if(typeof refreshCatalogView==='function')globalThis.__ui.refreshCatalogView=refreshCatalogView;"
             "if(typeof renderPlatFilters==='function')globalThis.__ui.renderPlatFilters=renderPlatFilters;"
+            "if(typeof renderMarkdown==='function')globalThis.__ui.renderMarkdown=renderMarkdown;"
+            "if(typeof fuzzyMatch==='function')globalThis.__ui.fuzzyMatch=fuzzyMatch;"
+            "if(typeof commandItems==='function')globalThis.__ui.commandItems=commandItems;"
+            "if(typeof filterCommandItems==='function')globalThis.__ui.filterCommandItems=filterCommandItems;"
+            "if(typeof mentionQueryAt==='function')globalThis.__ui.mentionQueryAt=mentionQueryAt;"
+            "if(typeof mentionMatches==='function')globalThis.__ui.mentionMatches=mentionMatches;"
+            "if(typeof renderMentionPopup==='function')globalThis.__ui.renderMentionPopup=renderMentionPopup;"
+            "if(typeof pickMention==='function')globalThis.__ui.pickMention=pickMention;"
+            "if(typeof syncUnread==='function')globalThis.__ui.syncUnread=syncUnread;"
+            "if(typeof markRoomRead==='function')globalThis.__ui.markRoomRead=markRoomRead;"
+            "if(typeof renderRooms==='function')globalThis.__ui.renderRooms=renderRooms;"
+            "if(typeof setOnlyFrom==='function')globalThis.__ui.setOnlyFrom=setOnlyFrom;"
+            "if(typeof clearAllFilters==='function')globalThis.__ui.clearAllFilters=clearAllFilters;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -238,6 +251,14 @@ globalThis.window = {innerWidth: 1360, addEventListener: function(){}};
 globalThis.location = {search: ""};
 globalThis.history = {replaceState: function(){}};
 if(!globalThis.navigator) globalThis.navigator = {};
+globalThis.__lsStore = {};
+globalThis.localStorage = {
+  getItem: function(k){
+    return Object.prototype.hasOwnProperty.call(globalThis.__lsStore, k) ? globalThis.__lsStore[k] : null;
+  },
+  setItem: function(k, v){ globalThis.__lsStore[k] = String(v); },
+  removeItem: function(k){ delete globalThis.__lsStore[k]; }
+};
 """
         full = prelude + "\n" + script + "\n" + probe + "\n"
         path = os.path.join(self.tmp.name, "probe.js")
@@ -1880,6 +1901,370 @@ for(const m of msgs){
 console.log('OK');
 """
         self.run_ui_probe(probe)
+
+
+class InteractionUiTests(_UICase):
+    """Linear/Slack 风格交互升级：命令面板、引用回复、@补全、Markdown、未读红点。"""
+
+    def test_ui_render_markdown_xss_and_code_blocks(self):
+        probe = r"""
+const ui = globalThis.__ui;
+if(typeof ui.renderMarkdown !== 'function') throw new Error('renderMarkdown is not exported');
+const src = [
+  '### 今日进展',
+  '- 完成 **Markdown** 渲染',
+  '- 行内 `code_span` 测试',
+  '',
+  '1. 第一步',
+  '2. 第二步',
+  '',
+  '普通段落 **加粗** 与 `inline`',
+  '',
+  '```js',
+  'const a = 1 < 2 && x;',
+  '```',
+  '',
+  '<img src=x onerror=alert(1)> <script>alert(2)</script>'
+].join('\n');
+const out = ui.renderMarkdown(src);
+if(out.indexOf('<h3') < 0 || out.indexOf('今日进展') < 0) throw new Error('heading not rendered: ' + out);
+if(out.indexOf('<ul') < 0 || out.indexOf('<li>完成 <strong>Markdown</strong> 渲染</li>') < 0) throw new Error('unordered list/bold wrong: ' + out);
+if(out.indexOf('<ol') < 0 || out.indexOf('<li>第一步</li>') < 0) throw new Error('ordered list wrong: ' + out);
+if(out.indexOf('<code class="md-inline">code_span</code>') < 0 ||
+   out.indexOf('<code class="md-inline">inline</code>') < 0) throw new Error('inline code wrong: ' + out);
+if(out.indexOf('<strong>加粗</strong>') < 0) throw new Error('bold wrong: ' + out);
+if(out.indexOf('md-code') < 0 || out.indexOf('md-code-lang">js<') < 0 ||
+   out.indexOf('md-copy-btn') < 0) throw new Error('code block chrome missing: ' + out);
+if(out.indexOf('const a = 1 &lt; 2 &amp;&amp; x;') < 0) throw new Error('code block content must stay escaped: ' + out);
+if(/<img/i.test(out) || /<script/i.test(out)) throw new Error('xss payload leaked: ' + out);
+if(out.indexOf('&lt;img src=x onerror=alert(1)&gt;') < 0) throw new Error('escaped text missing: ' + out);
+const badLang = ui.renderMarkdown('```js" onmouseover="alert(1)\ncode()\n```');
+if(badLang.indexOf('onmouseover="') >= 0) throw new Error('lang attribute injection: ' + badLang);
+if(ui.renderMarkdown('') !== '') throw new Error('empty markdown should be empty');
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_event_html_hover_bar_and_markdown_body(self):
+        probe = r"""
+const ui = globalThis.__ui;
+ui.state.members = [{key:"claude:s1", platform:"claude", id:"s1", title:"群聊测试",
+  role:"主控", displayRole:"主控", platformLabel:"Claude Code", push:true,
+  state:"live", ack:0}];
+ui.state.eventsRef = [];
+const ts = 1798514188000;
+const body = "**重点** 与 `inline`\n```python\nprint('<x>')\n```\n<img src=x onerror=alert(1)>";
+const h = ui.eventHtml({seq:3, eventId:"evt_abc", from:"claude:s1", tsMs:ts,
+  body:body, displayRole:"主控", platformLabel:"Claude Code", deliveries:[]});
+if(h.indexOf('data-event-id="evt_abc"') < 0) throw new Error('missing data-event-id: ' + h);
+if(h.indexOf('class="msg-hover-bar"') < 0) throw new Error('missing hover bar: ' + h);
+if(!/msg-hover-bar[\s\S]*data-act="reply"[\s\S]*data-act="copy"[\s\S]*data-act="only"[\s\S]*<\/div>/.test(h)){
+  throw new Error('hover bar actions/order wrong: ' + h);
+}
+if(h.indexOf('引用回复') < 0 || h.indexOf('复制') < 0 || h.indexOf('只看 TA') < 0){
+  throw new Error('hover bar labels missing: ' + h);
+}
+if(h.indexOf('class="msg-body md"') < 0) throw new Error('msg-body not markdown-rendered: ' + h);
+if(h.indexOf('<strong>重点</strong>') < 0) throw new Error('bold not rendered: ' + h);
+if(h.indexOf('md-code-lang">python<') < 0) throw new Error('code fence not rendered: ' + h);
+if(h.indexOf('&lt;x&gt;') < 0) throw new Error('code content not escaped: ' + h);
+if(h.indexOf('<img') >= 0) throw new Error('xss leaked through eventHtml: ' + h);
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_command_palette_mention_and_reply_dom_structure(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in ('id="cmdKBtn"', '⌘K 命令', 'id="cmdKModal"',
+                      'id="cmdKInput"', 'id="cmdKList"', 'id="cmdKPalette"',
+                      'class="cmd-palette"', 'id="mentionPopup"',
+                      'class="mention-popup', 'id="replyStrip"',
+                      'id="replyCancel"', 'id="onlyFromClear"',
+                      'class="msg-hover-bar"', 'data-act="reply"',
+                      'data-act="copy"', 'data-act="only"'):
+            self.assertIn(token, html)
+        self.assertRegex(html, r'id="cmdKModal"[^>]*role="dialog"')
+        self.assertLess(html.index('id="mentionPopup"'),
+                        html.index('id="composerBody"'))
+        self.assertLess(html.index('id="replyStrip"'),
+                        html.index('id="composerBody"'))
+        self.assertIsNone(re.search(r"<details[^>]*\bopen\b", html))
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+
+    def test_ui_command_palette_builds_rooms_and_actions(self):
+        probe = r"""
+const ui = globalThis.__ui;
+if(typeof ui.commandItems !== 'function' || typeof ui.filterCommandItems !== 'function'){
+  throw new Error('command palette helpers not exported');
+}
+ui.state.rooms = [{room:"alpha", topic:"Alpha 主题", members:2, lastSeq:5},
+                  {room:"beta", topic:"", members:1, lastSeq:2}];
+ui.state.room = "alpha";
+const items = ui.commandItems();
+const titles = items.map(function(it){ return it.title; });
+["切换房间: alpha", "切换房间: beta", "新建房间", "拉人入群",
+ "管理当前房间", "导出当前房间 Markdown", "清空所有筛选", "刷新房间与成员目录"
+].forEach(function(t){
+  if(titles.indexOf(t) < 0) throw new Error('missing command ' + t + ': ' + JSON.stringify(titles));
+});
+const filtered = ui.filterCommandItems("新建");
+if(filtered.length !== 1 || filtered[0].title !== "新建房间"){
+  throw new Error('fuzzy filter failed: ' + JSON.stringify(filtered.map(function(x){return x.title;})));
+}
+const roomHits = ui.filterCommandItems("beta");
+if(!roomHits.some(function(it){ return it.title === "切换房间: beta"; })){
+  throw new Error('room fuzzy match failed: ' + JSON.stringify(roomHits.map(function(x){return x.title;})));
+}
+if(typeof ui.fuzzyMatch !== 'function') throw new Error('fuzzyMatch not exported');
+if(!ui.fuzzyMatch("新建", "新建房间") || ui.fuzzyMatch("间房", "新建房间")){
+  throw new Error('fuzzyMatch subsequence semantics wrong');
+}
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_mention_popup_filters_members_and_autochecks_target(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+if(typeof ui.mentionQueryAt !== 'function' || typeof ui.pickMention !== 'function'){
+  throw new Error('mention helpers not exported');
+}
+const hit = ui.mentionQueryAt("hello @cla", 10);
+if(!hit || hit.query !== "cla" || hit.start !== 6) throw new Error('mentionQueryAt wrong: ' + JSON.stringify(hit));
+if(ui.mentionQueryAt("hello @", 7).query !== "") throw new Error('empty query should match all');
+if(ui.mentionQueryAt("email@x", 7) !== null) throw new Error('@ inside word must not trigger');
+ui.state.members = [
+  {key:"claude:s1", platform:"claude", id:"s1", title:"群聊测试",
+   role:"主控", displayRole:"主控", platformLabel:"Claude Code", push:true,
+   state:"live", ack:0},
+  {key:"codex:t2", platform:"codex", id:"t2", title:"",
+   role:"member", displayRole:"协作成员", platformLabel:"Codex", push:true,
+   state:"idle", ack:0}
+];
+const ta = {value:"hello @cla", selectionStart:10, selectionEnd:10, focus:function(){},
+  setSelectionRange:function(a, b){ this.selectionStart = a; this.selectionEnd = b; }};
+els["composerBody"] = ta;
+const pop = {innerHTML:"", classList:{add:function(){}, remove:function(){}, toggle:function(){}}};
+els["mentionPopup"] = pop;
+const box = {innerHTML:""};
+els["composerTargets"] = box;
+ui.state.composerAll = true;
+ui.state.composerSelected = {};
+ui.renderMentionPopup(false);
+if(pop.innerHTML.indexOf("mention-item") < 0 ||
+   pop.innerHTML.indexOf("Claude Code") < 0 ||
+   pop.innerHTML.indexOf("role-badge") < 0 ||
+   pop.innerHTML.indexOf("mention-avatar") < 0){
+  throw new Error('mention popup structure missing: ' + pop.innerHTML);
+}
+if(pop.innerHTML.indexOf("Codex") >= 0) throw new Error('mention popup must be filtered by query: ' + pop.innerHTML);
+if(ui.pickMention(0) !== true) throw new Error('pickMention failed');
+if(ta.value !== "hello @Claude Code ") throw new Error('mention text not inserted: ' + JSON.stringify(ta.value));
+if(ui.state.composerAll !== false || ui.state.composerSelected["claude:s1"] !== true){
+  throw new Error('target checkbox state not updated: ' + JSON.stringify(ui.state.composerSelected));
+}
+if(!/data-member="claude:s1" checked/.test(box.innerHTML)){
+  throw new Error('matching target checkbox not auto-checked: ' + box.innerHTML);
+}
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_unread_badges_from_polling_and_cleared_on_enter(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+if(typeof ui.syncUnread !== 'function' || typeof ui.markRoomRead !== 'function' ||
+   typeof ui.renderRooms !== 'function'){
+  throw new Error('unread helpers not exported');
+}
+els["roomList"] = {innerHTML:""};
+ui.state.room = "alpha";
+ui.state.rooms = [{room:"alpha", topic:"", members:1, lastSeq:5},
+                  {room:"beta", topic:"", members:1, lastSeq:3}];
+ui.state.readSeq = {};
+ui.state.unread = {};
+ui.syncUnread(ui.state.rooms);
+if(ui.state.unread.beta) throw new Error('first sight must baseline, not badge: ' + JSON.stringify(ui.state.unread));
+ui.state.rooms[1].lastSeq = 5;
+ui.syncUnread(ui.state.rooms);
+if(ui.state.unread.beta !== 2) throw new Error('unread count wrong: ' + JSON.stringify(ui.state.unread));
+if(ui.state.unread.alpha) throw new Error('current room must never be unread');
+ui.renderRooms();
+if(els.roomList.innerHTML.indexOf("unread-badge") < 0 ||
+   els.roomList.innerHTML.indexOf(">2<") < 0 ||
+   els.roomList.innerHTML.indexOf("has-unread") < 0){
+  throw new Error('unread badge missing: ' + els.roomList.innerHTML);
+}
+const stored = JSON.parse(globalThis.localStorage.getItem("patchbay.roomReadSeq.v1") || "{}");
+if(stored.beta !== 3) throw new Error('read seq not persisted: ' + JSON.stringify(stored));
+ui.state.room = "beta";
+ui.markRoomRead("beta", 5);
+if(ui.state.unread.beta) throw new Error('entering room must clear unread');
+if(els.roomList.innerHTML.indexOf("unread-badge") >= 0) throw new Error('badge not removed after read: ' + els.roomList.innerHTML);
+const stored2 = JSON.parse(globalThis.localStorage.getItem("patchbay.roomReadSeq.v1") || "{}");
+if(stored2.beta !== 5) throw new Error('read seq not updated: ' + JSON.stringify(stored2));
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_only_ta_filter_and_clear_all_filters(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+if(typeof ui.setOnlyFrom !== 'function' || typeof ui.clearAllFilters !== 'function'){
+  throw new Error('filter helpers not exported');
+}
+function cls(){
+  var s = new Set();
+  return {add:function(c){s.add(c);}, remove:function(c){s.delete(c);},
+    contains:function(c){return s.has(c);},
+    toggle:function(c, v){ if(v === undefined){ if(s.has(c)) s.delete(c); else s.add(c); } else if(v) s.add(c); else s.delete(c); }};
+}
+els["onlyFromClear"] = {classList:cls()};
+els["onlyFromName"] = {textContent:""};
+els["msgSearch"] = {value:"needle"};
+els["roleFilterBar"] = {innerHTML:""};
+els["platFilterBar"] = {innerHTML:""};
+ui.state.members = [{key:"claude:s1", platform:"claude", id:"s1", title:"群聊测试",
+  role:"主控", displayRole:"主控", platformLabel:"Claude Code", push:true,
+  state:"live", ack:0}];
+ui.state.eventsRef = [];
+ui.state.roleFilter = "";
+ui.state.platFilter = "";
+ui.state.msgQuery = "";
+function mkMsg(from, role, plat){
+  var c = new Set();
+  return {getAttribute:function(n){
+      return ({"data-from":from, "data-role":role, "data-plat":plat, "data-search":from})[n] || "";
+    },
+    classList:{toggle:function(k, v){ if(v) c.add(k); else c.delete(k); }, contains:function(k){ return c.has(k); }}};
+}
+const msgs = [mkMsg("claude:s1", "主控", "claude"), mkMsg("codex:t2", "协作成员", "codex")];
+els["timeline"] = {querySelectorAll:function(sel){ return sel === ".msg" ? msgs : []; }};
+ui.setOnlyFrom("claude:s1");
+if(ui.state.onlyFrom !== "claude:s1") throw new Error('onlyFrom state wrong');
+if(els.onlyFromName.textContent !== "群聊测试") throw new Error('onlyFrom chip name wrong: ' + els.onlyFromName.textContent);
+if(els.onlyFromClear.classList.contains("hidden")) throw new Error('onlyFrom chip must show');
+ui.applyRoleFilter();
+if(msgs[0].classList.contains("filtered-out")) throw new Error('target member message must stay');
+if(!msgs[1].classList.contains("filtered-out")) throw new Error('other member message must hide');
+ui.state.roleFilter = "主控";
+ui.state.platFilter = "claude";
+ui.state.msgQuery = "needle";
+ui.clearAllFilters();
+if(ui.state.roleFilter !== "" || ui.state.platFilter !== "" ||
+   ui.state.msgQuery !== "" || ui.state.onlyFrom !== ""){
+  throw new Error('filters not cleared: ' + JSON.stringify({r:ui.state.roleFilter,p:ui.state.platFilter,q:ui.state.msgQuery,o:ui.state.onlyFrom}));
+}
+if(els.msgSearch.value !== "") throw new Error('msgSearch input not cleared');
+if(!els.onlyFromClear.classList.contains("hidden")) throw new Error('onlyFrom chip must hide');
+for(const m of msgs){ if(m.classList.contains("filtered-out")) throw new Error('clearAllFilters must restore all messages'); }
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_composer_reply_to_forwarded_and_cleared(self):
+        probe = r"""
+(async function(){
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+function el(extra){
+  var s = new Set();
+  return Object.assign({value:"", checked:false, textContent:"", innerHTML:"",
+    disabled:false,
+    classList:{add:function(c){s.add(c);}, remove:function(c){s.delete(c);},
+      toggle:function(c, v){ if(v === undefined){ if(s.has(c)) s.delete(c); else s.add(c); } else if(v) s.add(c); else s.delete(c); },
+      contains:function(c){return s.has(c);}}},
+    extra || {});
+}
+els["composerBody"] = el({value:"引用回复内容"});
+els["composerLive"] = el({checked:true});
+els["composerResume"] = el({checked:false});
+els["composerRole"] = el({value:""});
+els["composerStatus"] = el({textContent:""});
+els["sendBtn"] = el({disabled:false});
+els["replyStrip"] = el({});
+els["replyStripText"] = el({textContent:"正在回复 #1（群聊测试）"});
+["topRoom","topTopic","roomName","roomMeta","memberStrip","memberCount",
+ "memberList","roomList","liveText"].forEach(function(id){ els[id] = el({}); });
+const timeline = {scrollTop:0, scrollHeight:100, clientHeight:100,
+  querySelector:function(){return null;}, querySelectorAll:function(){return [];},
+  insertAdjacentHTML:function(pos, html){ this._html = html; }};
+Object.defineProperty(timeline, "innerHTML", {get:function(){return "";}, set:function(v){}});
+els["timeline"] = timeline;
+ui.state.room = "demo";
+ui.state.roomToken = 1;
+ui.state.lastSeq = 2;
+ui.state.meta = {topic:"t", maxHops:4};
+ui.state.members = [{key:"claude:s1", platform:"claude", id:"s1", title:"群聊测试",
+  role:"主控", displayRole:"主控", platformLabel:"Claude Code", push:true,
+  state:"live", ack:0}];
+ui.state.rooms = [{room:"demo", topic:"t", members:1, lastSeq:2}];
+ui.state.eventsRef = [{seq:1, eventId:"evt_parent", from:"claude:s1",
+  tsMs:1798514188000, body:"old", displayRole:"主控", explicitRole:"主控",
+  platformLabel:"Claude Code", deliveries:[]}];
+ui.state.composerAll = true;
+ui.state.composerSelected = {};
+ui.state.replyTo = {eventId:"evt_parent", seq:1, from:"claude:s1", name:"群聊测试"};
+let captured = null;
+globalThis.fetch = async function(url, opts){
+  captured = {url:url, opts:opts};
+  return {ok:true, status:200, json:async function(){
+    return {ok:true, action:"room", status:"queued", room:"demo", seq:3,
+      event:{seq:3, eventId:"evt_child", replyTo:"evt_parent", from:"user:ui",
+        tsMs:1798514189000, body:"引用回复内容", displayRole:"人类指挥官",
+        explicitRole:"", platformLabel:"Web 监控台", deliveries:[], to:null}};
+  }};
+};
+await ui.sendComposerMessage();
+if(!captured) throw new Error("send was not called");
+const sentBody = JSON.parse(captured.opts.body);
+if(sentBody.replyTo !== "evt_parent") throw new Error("replyTo not forwarded: " + JSON.stringify(sentBody));
+if(ui.state.replyTo !== null) throw new Error("reply state must clear after send");
+if(!els["replyStrip"].classList.contains("hidden")) throw new Error("reply strip must hide after send");
+if(els["replyStripText"].textContent !== "") throw new Error("reply strip text must clear");
+console.log("OK");
+})().catch(function(e){ console.error(e); process.exit(1); });
+"""
+        self.run_ui_probe(probe)
+
+    def test_post_send_reply_to_passthrough_and_validation(self):
+        origin = "http://127.0.0.1:%d" % self.port
+        before = len(self.room.read_events("demo"))
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "引用回复", "to": None, "noPush": True,
+             "replyTo": self.event1},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        evt = data["event"]
+        self.assertEqual(evt["replyTo"], self.event1)
+        self.assertEqual(evt["hop"], 2)
+        self.assertEqual(data["detail"]["replyTo"], self.event1)
+        raw = self.room.read_events("demo")[-1]
+        self.assertEqual(raw["replyTo"], self.event1)
+        self.assertEqual(len(self.room.read_events("demo")), before + 1)
+        after = len(self.room.read_events("demo"))
+        for payload in (
+                {"body": "x", "replyTo": 123},
+                {"body": "x", "replyTo": ["evt_parent"]},
+                {"body": "x", "replyTo": "evt_missing"}):
+            status, data = self.post_json(
+                "/api/rooms/demo/send", payload, {"Origin": origin})
+            self.assertEqual(status, 400, (payload, data))
+            self.assertEqual(data["error"], "invalid_reply_to", (payload, data))
+        self.assertEqual(len(self.room.read_events("demo")), after)
+        status, data = self.post_json(
+            "/api/rooms/demo/send",
+            {"body": "无引用", "to": None, "noPush": True, "replyTo": ""},
+            {"Origin": origin})
+        self.assertEqual(status, 200, data)
+        self.assertIsNone(data["event"].get("replyTo"))
 
 
 class LauncherTests(unittest.TestCase):
