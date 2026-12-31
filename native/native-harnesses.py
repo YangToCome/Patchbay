@@ -1069,6 +1069,15 @@ def _batch_command(script, args):
     return [script] + list(args)
 
 
+# 冷唤醒 CLI 把消息写入本地会话存储（SQLite / JSONL）后进程即退出，已打开
+# 的桌面端窗口不会自动热刷新。成功回执必须如实标注，提示用户重新点开会话。
+_COLD_RESUME_CHANNELS = {
+    channel: platform for platform, channel in _CHANNEL.items()
+    if platform not in ("stepcode", "pi", "minimax")}
+_COLD_RESUME_VISIBILITY_NOTE = (
+    "该会话经后台冷唤醒写入，桌面端不会自动热刷新，请重新点开该会话查看")
+
+
 def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
     """跑一次冷唤醒 CLI：退出码 0 且 stderr 无报错才算 sent。
 
@@ -1107,8 +1116,15 @@ def _run_cli(cmd, body, timeout, channel, env=None, cwd=None):
             return _verdict("failed", channel,
                             reason="%s_cli_reported_error" % reason,
                             **detail)
-        return _verdict("sent", channel, delivery="cli-resume", exitCode=0,
-                        evidence=stdout)
+        verdict = _verdict("sent", channel, delivery="cli-resume",
+                           exitCode=0, evidence=stdout)
+        platform = _COLD_RESUME_CHANNELS.get(channel)
+        if platform:
+            verdict["detail"].update({
+                "visibleInDesktop": False,
+                "reason": "%s_cold_resume_reopen_to_view" % platform,
+                "note": _COLD_RESUME_VISIBILITY_NOTE})
+        return verdict
     return _verdict("failed", channel,
                     reason="%s_cli_failed" % reason,
                     exitCode=proc.returncode,
