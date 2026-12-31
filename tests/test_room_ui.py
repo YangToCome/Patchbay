@@ -206,6 +206,11 @@ class _UICase(unittest.TestCase):
             "applyReceiptUpdates:applyReceiptUpdates,"
             "pollTick:pollTick,"
             "updateComposerWakeState:updateComposerWakeState};"
+            # 新增钩子按条件导出：缺失时既有探针仍能运行，新增用例显式失败（TDD RED）
+            "if(typeof cleanCwd==='function')globalThis.__ui.cleanCwd=cleanCwd;"
+            "if(typeof setCatalogPlatform==='function')globalThis.__ui.setCatalogPlatform=setCatalogPlatform;"
+            "if(typeof refreshCatalogView==='function')globalThis.__ui.refreshCatalogView=refreshCatalogView;"
+            "if(typeof renderPlatFilters==='function')globalThis.__ui.renderPlatFilters=renderPlatFilters;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -1674,6 +1679,205 @@ ui.state.composerAll = false;
 ui.state.composerSelected = {};
 if(ui.composerTargetsSummary() !== "未选单项=全体广播") throw new Error("empty summary wrong");
 console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+
+class AppleHigUiTests(_UICase):
+    """Apple HIG visual language and Agent-tool filtering (2026-12-31)."""
+
+    def test_ui_apple_hig_visual_tokens(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in (
+                "--bg:#121214", "--bg2:#18181b", "--panel:#1f1f23",
+                "--panel2:#27272b", "--line:rgba(255,255,255,0.09)",
+                "--acc:#0a84ff", "#f5f5f7", "#007aff",
+                "rgba(0,0,0,0.08)", "blur(20px) saturate(180%)",
+                "0 24px 60px rgba(0,0,0,0.45)",
+                '"-apple-system"', '"SF Pro Text"', '"Segoe UI Variable"',
+                '"Microsoft YaHei UI"', "0 0 0 3px rgba(10,132,255,0.28)",
+                "::-webkit-scrollbar", 'class="catalog-plat-bar"',
+                'id="newRoomPlatBar"', 'id="addMemberPlatBar"',
+                'id="newRoomSelectedCount"', 'id="addMemberSelectedCount"',
+                'id="platFilterBar"'):
+            self.assertIn(token, html)
+        for btn_id in ("newRoomSubmit", "addMemberSubmit", "sendBtn",
+                       "saveRoomConfigBtn"):
+            self.assertRegex(
+                html,
+                r'class="btn[^"]*\bprimary\b[^"]*"[^>]*id="%s"' % btn_id)
+        self.assertIsNone(re.search(r"<details[^>]*\bopen\b", html))
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+
+    def test_ui_clean_cwd_helper_cleans_file_urls(self):
+        probe = r"""
+const ui = globalThis.__ui;
+if(typeof ui.cleanCwd !== 'function') throw new Error('cleanCwd is not exported');
+const cases = [
+  ['["file:///d%3A/Work/Demo"]', 'D:/Work/Demo'],
+  [["file:///d%3A/Work/Demo"], 'D:/Work/Demo'],
+  ['file:///D:/Work/Demo', 'D:/Work/Demo'],
+  ['C:\\work\\agy', 'C:/work/agy'],
+  ['["file:///d%3A/Work/Demo","file:///e%3A/other"]', 'D:/Work/Demo'],
+  ['', ''],
+  [null, '']
+];
+for(const pair of cases){
+  const got = ui.cleanCwd(pair[0]);
+  if(got !== pair[1]) throw new Error('cleanCwd(' + JSON.stringify(pair[0]) + ')=' + got + ' expected ' + pair[1]);
+}
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_catalog_item_two_line_layout_and_clean_cwd(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const item = ui.catalogItemHtml({key:'codex:t1', platform:'codex',
+  platformLabel:'Codex', id:'t1', title:'完整的会话标题',
+  cwd:'["file:///d%3A/Work/Demo"]', state:'live', model:'gpt-5.4'},
+  {}, 'new');
+if(item.indexOf('catalog-line1') < 0 || item.indexOf('catalog-line2') < 0){
+  throw new Error('catalog item must use two-line layout: ' + item);
+}
+if(item.indexOf('完整的会话标题') < 0) throw new Error('full title missing');
+if(item.indexOf('data-catalog-key="codex:t1"') < 0) throw new Error('checkbox hook missing');
+if(item.indexOf('D:/Work/Demo') < 0) throw new Error('cwd not cleaned: ' + item);
+if(item.indexOf('file:///') >= 0 || item.indexOf('d%3A') >= 0){
+  throw new Error('raw cwd leaked into item: ' + item);
+}
+if(item.indexOf('state-dot') < 0) throw new Error('state dot missing');
+if(item.indexOf('st-live') < 0) throw new Error('state class missing');
+if(item.indexOf('gpt-5.4') < 0) throw new Error('model tag missing');
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_catalog_platform_pills_filter_combined_with_search(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+if(typeof ui.setCatalogPlatform !== 'function'){
+  throw new Error('setCatalogPlatform is not exported');
+}
+function el(){ return {innerHTML:'', textContent:'', value:''}; }
+els['newRoomMembers'] = el();
+els['newRoomPlatBar'] = el();
+els['newRoomSelectedCount'] = el();
+els['newRoomMemberFilter'] = el();
+ui.state.catalog = [
+  {key:'agy:a1', platform:'agy', platformLabel:'Antigravity', id:'a1',
+   title:'A会话', cwd:'C:/work/agy', state:'live'},
+  {key:'codex:c1', platform:'codex', platformLabel:'Codex', id:'c1',
+   title:'C会话一', cwd:'C:/work/codex', state:'idle'},
+  {key:'codex:c2', platform:'codex', platformLabel:'Codex', id:'c2',
+   title:'C会话二', cwd:'C:/work/codex2', state:'idle'}
+];
+ui.state.newRoomSelected = {};
+ui.state.catalogPlat = {};
+ui.setCatalogPlatform('newRoomMembers', '');
+const bar = els['newRoomPlatBar'].innerHTML;
+if(bar.indexOf('全部 (3)') < 0) throw new Error('missing all pill: ' + bar);
+if(bar.indexOf('data-plat="agy"') < 0 || bar.indexOf('Antigravity (1)') < 0){
+  throw new Error('missing agy pill: ' + bar);
+}
+if(bar.indexOf('data-plat="codex"') < 0 || bar.indexOf('Codex (2)') < 0){
+  throw new Error('missing codex pill: ' + bar);
+}
+if(els['newRoomMembers'].innerHTML.indexOf('agy:a1') < 0){
+  throw new Error('all list should include agy');
+}
+ui.setCatalogPlatform('newRoomMembers', 'codex');
+let list = els['newRoomMembers'].innerHTML;
+if(list.indexOf('agy:a1') >= 0) throw new Error('codex filter leaked agy: ' + list);
+if(list.indexOf('codex:c1') < 0 || list.indexOf('codex:c2') < 0){
+  throw new Error('codex filter dropped items: ' + list);
+}
+els['newRoomMemberFilter'].value = '二';
+ui.setCatalogPlatform('newRoomMembers', 'codex');
+list = els['newRoomMembers'].innerHTML;
+if(list.indexOf('codex:c2') < 0 || list.indexOf('codex:c1') >= 0){
+  throw new Error('platform + search must combine: ' + list);
+}
+ui.state.newRoomSelected = {'codex:c1':true, 'codex:c2':true};
+ui.setCatalogPlatform('newRoomMembers', 'codex');
+if(els['newRoomSelectedCount'].textContent !== '已选 2 个会话'){
+  throw new Error('selected count wrong: ' + els['newRoomSelectedCount'].textContent);
+}
+console.log('OK');
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_timeline_platform_filter_combines_with_role_and_search(self):
+        probe = r"""
+const ui = globalThis.__ui;
+const els = globalThis.__els;
+if(typeof ui.renderPlatFilters !== 'function'){
+  throw new Error('renderPlatFilters is not exported');
+}
+function mkMsg(attrs){
+  const classes = new Set();
+  return {
+    attrs: Object.assign({}, attrs),
+    getAttribute: function(n){ return this.attrs[n] === undefined ? null : this.attrs[n]; },
+    setAttribute: function(n,v){ this.attrs[n]=String(v); },
+    classList: {
+      toggle: function(c, force){
+        if(force === undefined){ if(classes.has(c)) classes.delete(c); else classes.add(c); }
+        else if(force) classes.add(c); else classes.delete(c);
+      },
+      contains: function(c){ return classes.has(c); }
+    }
+  };
+}
+const msgs = [
+  mkMsg({'data-role':'主控','data-from':'claude:s1','data-plat':'claude','data-search':'alpha'}),
+  mkMsg({'data-role':'主控','data-from':'codex:x1','data-plat':'codex','data-search':'alpha'}),
+  mkMsg({'data-role':'开发执行','data-from':'claude:s1','data-plat':'claude','data-search':'beta'})
+];
+els['timeline'] = { querySelectorAll: function(sel){ return sel === '.msg' ? msgs : []; } };
+els['platFilterBar'] = {innerHTML:''};
+ui.state.members = [
+  {key:'claude:s1', platform:'claude', title:'Claude 会话'},
+  {key:'codex:x1', platform:'codex', title:'Codex 会话'}
+];
+ui.state.eventsRef = [];
+ui.state.roleFilter = '';
+ui.state.msgQuery = '';
+ui.state.platFilter = '';
+ui.renderPlatFilters();
+const bar = els['platFilterBar'].innerHTML;
+if(bar.indexOf('全部工具') < 0 || bar.indexOf('data-plat="claude"') < 0 ||
+   bar.indexOf('data-plat="codex"') < 0){
+  throw new Error('platform filter bar missing: ' + bar);
+}
+ui.state.platFilter = 'codex';
+ui.applyRoleFilter();
+if(!msgs[0].classList.contains('filtered-out')){
+  throw new Error('claude message must hide under codex filter');
+}
+if(msgs[1].classList.contains('filtered-out')){
+  throw new Error('codex message must stay under codex filter');
+}
+ui.state.roleFilter = '主控';
+ui.state.msgQuery = 'alpha';
+ui.applyRoleFilter();
+if(msgs[1].classList.contains('filtered-out')){
+  throw new Error('platform + role + search must stack and keep the codex match');
+}
+if(!msgs[2].classList.contains('filtered-out')){
+  throw new Error('non-matching message must hide when filters stack');
+}
+ui.state.platFilter = '';
+ui.state.roleFilter = '';
+ui.state.msgQuery = '';
+ui.applyRoleFilter();
+for(const m of msgs){
+  if(m.classList.contains('filtered-out')) throw new Error('clearing filters should restore all');
+}
+console.log('OK');
 """
         self.run_ui_probe(probe)
 
