@@ -4,6 +4,28 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased — 2026-12-31
+
+### Added
+
+- Room governance and management in `hcb room ui`: the left rail now has `+ 新建房间`
+  (room name, Topic, maxHops and a filtered local ten-tool session picker), the room header has
+  `⚙️ 管理房间` (edit Topic/maxHops and a typed-name danger zone for deletion), and the member
+  drawer has `+ 拉人入群` plus per-member `⚙️ 配置` (role, model, push and permission toggles with
+  `保存配置` / `移出房间`). All operations update in place without closing expanded `<details>`.
+- Backend room governance in `native/room.py`: atomic `update_room`, whitelist-only
+  `delete_room`, `set_member_config` (`role` / `model` / `push` / `permissions`), backward-
+  compatible `DEFAULT_PERMISSIONS` with `admin` / `member` / `observer` presets, and real guards
+  in `send_event` (`member_send_forbidden`, `member_broadcast_forbidden`) and `fan_out`
+  (`allowResume` cold-wake control). Codex `--codex-resume` now forwards a configured member
+  `model` as `--codex-model`.
+- Loopback room APIs: `GET /api/catalog` (read-only ten-tool session whitelist without any
+  credential fields), `POST /api/rooms`, `POST /api/rooms/<room>/config`,
+  `POST /api/rooms/<room>/delete` (requires `confirm == room`), `POST /api/rooms/<room>/members`
+  (`add` / `remove`) and `POST /api/rooms/<room>/member-config`, with the existing
+  `/member-role` endpoint retained for compatibility. Every write endpoint requires the local
+  loopback Origin/Host check and the standard `MAX_POST_BYTES` limit.
+
 ## v0.3.0 — 2026-12-30
 
 The room and harness expansion release: ten-harness routing and identity isolation, the Codex

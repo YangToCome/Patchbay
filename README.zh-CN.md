@@ -99,12 +99,16 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   Patchbay 在读取鉴权密钥、打开管道之前就返回 `failed`。
 - **多智能体房间总线**：`hcb room` 把每条消息写进追加写日志，向有实时通道的成员扇出，其余成员用
   `--wait` 拉取；跳数预算与幂等键杜绝回环与重复推送。
+- **监控台房间治理**：`hcb room ui` 可在窗口内新建、配置与删除房间，从本机十工具目录拉人/踢人，并为
+  每个成员配置角色、模型与推送方式。`admin` / `member` / `observer` 权限预设与 `canSend`、
+  `canMentionAll`、`allowResume` 细粒度开关都由后端真实拦截，而非只做界面展示；Codex 成员配置的模型
+  会在显式冷唤醒时透传为 `--codex-model`。
 - **自身身份与回邮信封**：`hcb list --self` 确定性识别当前 AI 会话；`hcb send` 为 AI 会话前置单行
   `[hcb from=... reply="hcb send ..."]` 信封，收信方可直接回信（普通终端不注入）。
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 8,053 行标准库 Python（2026-12-30 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 8,746 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -112,8 +116,9 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 
 `python hcb.py --version` 输出 `hcb 0.3.0`。本版本新增独立群聊监控台（`hcb room ui`，含角色徽章、
 关键词搜索、Markdown 导出与回环人类发言框）、Codex Desktop 实时 `codex queue` 通道、房间角色体系与
-在线设角色、Codex 冷唤醒桌面可见性提示，并包含十工具路由与身份隔离修复。完整版本历史见
-[CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
+在线设角色、Codex 冷唤醒桌面可见性提示，并包含十工具路由与身份隔离修复。`main` 上另有一项未发布的
+房间治理增强：窗口内新建/管理房间、成员模型与权限配置（见 [CHANGELOG.md](CHANGELOG.md) 的
+`Unreleased` 章节）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -329,10 +334,15 @@ hcb room history demo --limit 20
 兜底。每条消息卡片顶部以醒目的角色徽章（如 `🎯 主控`、`⚖️ 首相（工程侧）`）加工具全称
 （`Antigravity`、`Claude Code`、`Codex`、`WorkBuddy` 等）为主身份，会话标题、短 ID 与时间退居次要行；
 成员未显式设角色时，按房间首条广播（`发起人 / 主控`）、内置 `roles/huanguan` / `roles/shouxiang`
-协议标记或推送模式（`协作成员` / `拉取成员`）自动推断。消息流顶部提供按角色筛选的快捷胶囊；
-右侧成员卡片上的 `✏️ 设角色` 按钮调用仅限本机的
-`POST /api/rooms/<room>/member-role`（严格校验回环 Origin/Host），原子更新 `meta.json` 并实时局部
-刷新角色徽章，绝不关闭已展开的折叠框。底部发言框以 `user:ui`（显示为 `👤 人类指挥官` / `Web 监控台`）
+协议标记或推送模式（`协作成员` / `拉取成员`）自动推断。消息流顶部提供按角色筛选的快捷胶囊。左侧新增
+`+ 新建房间`（房间名、Topic、maxHops 与本机十工具会话勾选，支持筛选/刷新）；房间头部新增
+`⚙️ 管理房间`（修改 Topic/maxHops，危险区需输入房间名二次确认删除）；右侧新增 `+ 拉人入群`，每张成员卡
+展示角色徽章、权限档位徽章（`👑 主控` / `🤝 协作` / `👁️ 只读`）与模型标签（`🧠 gpt-5.4` 或
+`🧠 客户端默认`）。成员卡 `⚙️ 配置` 面板可改角色、模型、推送与四项权限开关，`保存配置` / `移出房间`
+均原地更新且不关闭已展开的折叠框。回环 API 新增 `GET /api/catalog`（不含凭据的本机会话白名单）以及
+`POST /api/rooms`、`/config`、`/delete`（需输入房间名 `confirm`）、`/members`（`add`/`remove`）与
+`/member-config`，旧 `/member-role` 保持兼容；`send_event` 会拦截禁言成员的发言与未授权全员广播，
+`fan_out` 不会冷唤醒 `allowResume=false` 的成员。底部发言框以 `user:ui`（显示为 `👤 人类指挥官` / `Web 监控台`）
 调用仅限回环的 `POST /api/rooms/<room>/send`，校验房间、非空且不超过 32 KiB 的正文、房间成员目标、
 角色与 JSON 类型；默认勾选 `仅落盘不推送（安全）`，即使显式取消勾选，后端也始终传 `resume=False`，
 网页按钮绝不冷唤醒会话。发送成功只增量追加新消息，不关闭已展开的折叠框。角色胶囊旁的
