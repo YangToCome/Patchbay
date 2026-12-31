@@ -4,6 +4,49 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## [0.4.1] - 2026-12-31
+
+The compact chat and branded desktop installer release: a Slack / Discord-style compact message
+stream and minimalist room-header member strip in `hcb room ui`, Apple-style Patchbay brand icons
+with Simplified Chinese / English NSIS and MSI installer visuals, and automatic
+`~/.hcb/desktop.json` repository discovery for installed desktop clients.
+
+### Added
+
+- **Compact chat stream** in `hcb room ui`: each message renders a 32px avatar on the left with a
+  single-line combined header on the right (role badge, full tool name, lightweight
+  `#seq · HH:MM:SS`); the redundant `.msg-tools` / `复制正文` row is gone; `▶ 执行详情` and
+  `▶ 投递回执` are compact side-by-side 22px pills that expand to full width; `user:ui` messages
+  use a soft blue background. The `.msg-trace`, `.msg-receipts`, `.role-badge`, `.msg-avatar`,
+  `.msg-head` and `.msg-meta` DOM contracts are preserved.
+- **Minimal room-header member strip**: `.member-strip` wraps (`flex-wrap: wrap; overflow: visible`)
+  with no horizontal scrollbar; each member pill is a single 22px layer with a 7px status dot
+  (online green / busy orange / offline gray), platform-colored short name (`Antigravity`, `Claude`,
+  `Codex`, `WorkBuddy`, `ZCode`, ...) and muted role text (`· 主控` / `· 协作` / custom role)
+  instead of nested `.role-badge` / `.badge` blocks. Full session title and ID live in the `title`
+  tooltip; clicking a pill opens the right panel, scrolls to and highlights the matching member card.
+- **Apple-style Patchbay brand identity**: the stdlib-only `desktop/scripts/gen-icons.py` generates a
+  blue-to-purple gradient rounded-square matrix-node icon as multi-size `icon.ico`
+  (16/32/48/64/128/256), `icon.png`, `32x32.png`, `128x128.png`, `128x128@2x.png`, plus 24-bit
+  `nsis-header.bmp` (150×57) and `nsis-sidebar.bmp` (164×314). `tauri.conf.json` wires
+  `bundle.icon` and `bundle.windows.nsis` (`installerIcon`, `headerImage`, `sidebarImage`,
+  `languages: ["SimpChinese", "English"]`) for unified branded NSIS / MSI visuals.
+- **Desktop repository auto-discovery**: `hcb room ui` records the checkout root in
+  `~/.hcb/desktop.json` (`repoRoot`, path only, merging other keys atomically); the desktop client
+  resolves `PATCHBAY_ROOT` → `desktop.json` `repoRoot` → upward `hcb.py` probe, so installed builds
+  find the checkout without environment variables. An invalid `desktop.json` value is ignored while
+  an explicit invalid `PATCHBAY_ROOT` still errors.
+
+### Changed
+
+- Hop tags (`hop N/M`, hidden on the first hop) and the `#seq · HH:MM:SS` timestamp share the
+  single-line message meta row; trace and receipt summaries read `▶ 执行详情` and `▶ 投递回执`.
+- `desktop/src-tauri` adds `serde_json` plus the `read_desktop_repo_root` /
+  `write_desktop_repo_root` / `remember_repo_root` helpers and 3 pure-Rust unit tests (11 total).
+- **Windows installer**: the Tauri v2 bundler produces the branded NSIS installer
+  `Patchbay_0.4.1_x64-setup.exe`, the MSI package `Patchbay_0.4.1_x64_en-US.msi` and the portable
+  `patchbay-desktop.exe`, attached to GitHub Release `v0.4.1` as assets; binaries stay out of Git.
+
 ## [0.4.0] - 2026-12-31
 
 The native desktop and interaction release: a Linear / Slack / Raycast-style room UI upgrade
@@ -36,13 +79,6 @@ Windows installer published as a GitHub Release asset.
 - `POST /api/rooms/<room>/send` accepts an optional `replyTo` event id (string; empty means
   none), forwards it to `room_mod.send_event(..., reply_to=...)`, echoes it in
   `detail.replyTo`, and returns `invalid_reply_to` for bad types or unknown parent events.
-- Compact chat stream in `hcb room ui`: each message renders a 32px avatar on the left with a
-  single-line combined header on the right (role badge, full tool name, lightweight
-  `#seq · HH:MM:SS`); the redundant `.msg-tools` / `复制正文` row is gone; `▶ 执行详情` and
-  `▶ 投递回执` are compact side-by-side pills that expand to full width, the member strip wraps
-  without a scrollbar (7px status dot + platform-colored name + muted role per pill), and `user:ui`
-  messages use a soft blue background. The
-  `.msg-trace`, `.msg-receipts`, `.role-badge` and `.msg-avatar` DOM contracts are preserved.
 
 ### Changed
 
@@ -50,51 +86,32 @@ Windows installer published as a GitHub Release asset.
   render and live updates, removing raw `["file:///..."]` noise.
 - Message bodies render through `renderMarkdown()` instead of the previous inline code
   replacement.
-- Hop tags (`hop N/M`, hidden on the first hop) and the `#seq · HH:MM:SS` timestamp share the
-  single-line message meta row; trace and receipt summaries read `▶ 执行详情` and `▶ 投递回执`.
 
 ### Native desktop client (Tauri v2 + Rust)
 
 - New optional `desktop/` Tauri v2 + Rust desktop shell (`patchbay-desktop.exe`) that wraps the
   local room console in a native WebView2 window without changing the zero-dependency Python core.
-  On launch it resolves the repository in this order: `PATCHBAY_ROOT`, then `repoRoot` in
-  `~/.hcb/desktop.json` (path only; `hcb room ui` records it on startup), then walking up to
-  `hcb.py`; an invalid `PATCHBAY_ROOT` is an error while an invalid `desktop.json` value is
-  ignored. It then allocates a free loopback port, spawns
-  `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open` hidden (`CREATE_NO_WINDOW` on
-  Windows; `PATCHBAY_PYTHON` overrides the interpreter), polls `/api/rooms`, and navigates the
-  main window to `http://127.0.0.1:<port>/`.
+  On launch it resolves the repository via `PATCHBAY_ROOT` or by walking up to `hcb.py`, allocates
+  a free loopback port, spawns `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`
+  hidden (`CREATE_NO_WINDOW` on Windows; `PATCHBAY_PYTHON` overrides the interpreter), polls
+  `/api/rooms`, and navigates the main window to `http://127.0.0.1:<port>/`.
 - Native system tray (`TrayIconBuilder`) with `显示主窗口`, `重新加载` and `退出 Patchbay`; left
   click restores and focuses the window; closing the window with `X` hides it to the tray while the
   background bus keeps running; tray quit and `RunEvent::Exit` call `kill()` + `wait()` on the
   Python child so no orphan process is left behind. The window opens centered at 1360×860 (minimum
   960×640) with the title `Patchbay — 多智能体协作控制台`.
-- `desktop/src-tauri` ships `Cargo.toml` (tauri 2 + tray-icon + image-png + serde_json),
-  `tauri.conf.json`, `build.rs`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs` with
-  pure-Rust unit tests (`cargo test`: repo-root detection including `desktop.json`, port
-  allocation, server args, loopback HTTP probe, kill+wait), branded PNG/ICO icons and NSIS
-  bitmaps, a self-contained startup splash `desktop/dist/index.html` and a minimal
-  `desktop/package.json`.
-- Brand assets are generated by the stdlib-only `desktop/scripts/gen-icons.py` (`zlib` +
-  `struct`): a blue-to-purple gradient rounded-square matrix-node icon as multi-size `icon.ico`
-  (16/32/48/64/128/256), `icon.png`, `32x32.png`, `128x128.png`, `128x128@2x.png`, plus 24-bit
-  `nsis-header.bmp` (150×57) and `nsis-sidebar.bmp` (164×314). `tauri.conf.json` configures
-  `bundle.windows.nsis` with `installerIcon`, `headerImage`, `sidebarImage` and
-  `languages: ["SimpChinese", "English"]`.
-- Installed desktop clients find the checkout automatically: `hcb room ui` records the repository
-  root in `~/.hcb/desktop.json` (`repoRoot`, merging other keys atomically), and `src/lib.rs`
-  resolves `PATCHBAY_ROOT` → `desktop.json` `repoRoot` → upward `hcb.py` probe.
-- `tests/test_desktop.py` adds 13 stdlib-only contract tests for the scaffold, config identity,
-  Rust safety contracts, branded multi-size icons, NSIS branding config and BMP headers,
-  reproducible icon generation, `~/.hcb/desktop.json` path discovery and `.gitignore`;
-  `.gitignore` now excludes `desktop/src-tauri/target/`, `desktop/src-tauri/gen/` and
-  `desktop/node_modules/`.
+- `desktop/src-tauri` ships `Cargo.toml` (tauri 2 + tray-icon + image-png), `tauri.conf.json`,
+  `build.rs`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs` with pure-Rust unit tests
+  (`cargo test`: repo-root detection, port allocation, server args, loopback HTTP probe,
+  kill+wait), minimal built-in PNG/ICO icons, a self-contained startup splash
+  `desktop/dist/index.html` and a minimal `desktop/package.json`.
+- `tests/test_desktop.py` adds 9 stdlib-only contract tests for the scaffold, config identity,
+  Rust safety contracts, icons and `.gitignore`; `.gitignore` now excludes
+  `desktop/src-tauri/target/`, `desktop/src-tauri/gen/` and `desktop/node_modules/`.
 - **Windows installer**: the Tauri v2 bundler produces the NSIS installer
   `Patchbay_0.4.0_x64-setup.exe` and the MSI package `Patchbay_0.4.0_x64_en-US.msi` alongside the
   portable `patchbay-desktop.exe`. All three are attached to GitHub Release `v0.4.0` as assets;
-  binaries stay out of Git (only the sources and `Cargo.lock` are tracked). The branded rebuild in
-  this tree produces `Patchbay_0.4.0_x64-setup.exe` (2,198,555 bytes / 2.10 MiB) and
-  `Patchbay_0.4.0_x64_en-US.msi` (3,301,376 bytes / 3.15 MiB).
+  binaries stay out of Git (only the sources and `Cargo.lock` are tracked).
 
 ## v0.3.5 — 2026-12-31
 

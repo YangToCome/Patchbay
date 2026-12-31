@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.4.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/version-v0.4.1-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.1)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **把任意两个 AI 编码会话接起来。**
@@ -137,15 +137,13 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 
 ## 当前版本
 
-**v0.4.0** —— 2026-12-31 —— [Release v0.4.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)
+**v0.4.1** —— 2026-12-31 —— [Release v0.4.1](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.1)
 
-`python hcb.py --version` 输出 `hcb 0.4.0`。本版本带来 Linear / Slack / Raycast 风格的监控台 UI 交互大升级
-（全局 `Ctrl+K` 命令面板、`@` 提及自动补全、悬停引用回复/复制/只看 TA、零 CDN Markdown 渲染、左侧未读红点与
-`cleanCwd` 路径清洗），以及全新的 **Tauri v2 + Rust 原生桌面客户端**：系统托盘、自动托管本机后台服务
-（启动、`/api/rooms` 就绪探测、`kill()` + `wait()` 回收子进程）与 Windows 安装包
-（`Patchbay_0.4.0_x64-setup.exe` NSIS、`Patchbay_0.4.0_x64_en-US.msi` MSI，以及便携版
-`patchbay-desktop.exe`），均作为 GitHub Release 附件发布。`main` 当前还包含紧凑聊天流、品牌图标与 NSIS 安装包
-视觉统一，以及 `~/.hcb/desktop.json` 仓库路径自动定位。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
+`python hcb.py --version` 输出 `hcb 0.4.1`。本版本带来 Slack / Discord 风格紧凑消息流与极简房间头成员条
+（自动换行无滚动条、7px 状态圆点、平台色短名、浅灰角色、点击聚焦右侧成员卡），Apple 风格 Patchbay 品牌图标与
+简体中文/英文 NSIS、MSI 安装包视觉统一，以及安装版 Tauri v2 桌面客户端通过 `~/.hcb/desktop.json` 自动定位
+仓库（`Patchbay_0.4.1_x64-setup.exe` NSIS、`Patchbay_0.4.1_x64_en-US.msi` MSI，以及便携版
+`patchbay-desktop.exe`）。完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目未配置 CI。
 
 ## 运行环境
 
@@ -199,7 +197,7 @@ Patchbay 是源码安装，升级就是一次 Git 操作。固定到最新已发
 
 ```bash
 git fetch --tags
-git checkout v0.4.0
+git checkout v0.4.1
 ```
 
 或者跟踪 `main` 获取发布后的提交：
@@ -213,12 +211,12 @@ git pull
 
 ### Windows 安装包（Tauri v2 桌面客户端）
 
-预编译的 Windows 安装包发布在 [v0.4.0 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.0)：
+预编译的 Windows 安装包发布在 [v0.4.1 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.1)：
 
 | 附件 | 说明 |
 |---|---|
-| `Patchbay_0.4.0_x64-setup.exe` | NSIS 安装包（推荐） |
-| `Patchbay_0.4.0_x64_en-US.msi` | MSI 安装包（WiX） |
+| `Patchbay_0.4.1_x64-setup.exe` | NSIS 安装包（推荐） |
+| `Patchbay_0.4.1_x64_en-US.msi` | MSI 安装包（WiX） |
 | `patchbay-desktop.exe` | 免安装便携版 |
 
 桌面客户端是基于 Rust 的原生外壳，复用本机 Python 群聊监控台，不内置 Python 与仓库源码。
@@ -666,7 +664,7 @@ git diff --check
 
 Patchbay 遵循 [Semantic Versioning](https://semver.org/)。运行时版本单一来源是 `hcb.py:__version__`；
 `hcb --version` 输出该值，版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目处于 `0.x` 阶段：私有
-harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.4.0`）并
+harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.4.1`）并
 查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.3.0`）；
 没有迁移步骤或需要转换的状态。同一 minor 系列内 `hcb list --json` 只增字段、不删除既有键。
 `1.0` 之前不承诺支持周期；修复只落在最新发布版本上。
