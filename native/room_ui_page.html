@@ -241,6 +241,7 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .config-note{font-size:10px;color:var(--dim);margin-top:3px;line-height:1.45}
 .model-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;align-items:center}
 .model-presets select{background:var(--panel);border:1px solid var(--line);border-radius:5px;color:var(--text);font:inherit;font-size:11px;padding:2px 5px}
+.model-empty-hint{flex:1 1 100%;color:var(--muted);font-size:10px;line-height:1.45;white-space:normal}
 .perm-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}
 .perm-toggles{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--text)}
 .perm-toggles label{display:flex;align-items:center;gap:5px;cursor:pointer}
@@ -498,7 +499,8 @@ var state={
   receiptsRev:null, readSeq:{}, unread:{}, onlyFrom:"",
   replyTo:null, cmdOpen:false, cmdIndex:0, cmdItems:[],
   mentionOpen:false, mentionIndex:0, mentionItems:[],
-  mentionQuery:"", mentionStart:0, roomsPolling:false
+  mentionQuery:"", mentionStart:0, roomsPolling:false,
+  models:{byPlatform:{}, all:[], loaded:false}, modelsLoading:null
 };
 var READ_SEQ_KEY="patchbay.roomReadSeq.v1";
 var PLAT={agy:"Antigravity",claude:"Claude Code",codex:"Codex",zcode:"ZCode",
@@ -619,7 +621,73 @@ function roleBadgeHtml(role){
   return '<span class="role-badge '+st.cls+'">'+st.icon+' '+esc(text)+'</span>';
 }
 var PERM_LABELS={admin:"👑 主控",member:"🤝 协作",observer:"👁️ 只读"};
-var MODEL_PRESETS=["gpt-5.4","gpt-5.3-codex","claude-opus-4-6","claude-sonnet-4-6"];
+function modelListForPlatform(platform){
+  var by=(state.models&&state.models.byPlatform)||{};
+  var list=Array.isArray(by[platform])?by[platform]:[];
+  return list.filter(function(x){return typeof x==="string"&&x.trim();});
+}
+function memberModelOptions(m){
+  var list=modelListForPlatform(m&&m.platform).slice();
+  ["configuredModel","model","detectedModel"].forEach(function(k){
+    var v=String((m&&m[k])||"").trim();
+    if(v&&list.indexOf(v)<0)list.push(v);
+  });
+  return list;
+}
+function modelPickerHtml(m){
+  var models=memberModelOptions(m);
+  if(!models.length){
+    return '<select class="model-preset-select" disabled aria-label="本地发现的模型"><option value="">未探测到本地模型</option></select>'+
+      '<span class="model-empty-hint">未探测到该工具的本地模型，可直接手动输入</span>';
+  }
+  var opts='<option value="">客户端默认 / 自动探测</option>'+
+    models.map(function(x){return '<option value="'+esc(x)+'">'+esc(x)+'</option>';}).join("");
+  var chips=models.map(function(x){
+    return '<button class="btn small model-preset" type="button" data-model="'+esc(x)+'">'+esc(x)+'</button>';
+  }).join("");
+  return '<select class="model-preset-select" aria-label="本地发现的模型">'+opts+'</select>'+chips;
+}
+function setModelSelectValue(sel,val){
+  if(!sel)return;
+  var v=String(val||"");
+  var opts=sel.options||[];
+  var ok=false;
+  for(var i=0;i<opts.length;i++){if(opts[i].value===v){ok=true;break;}}
+  sel.value=ok?v:"";
+}
+async function loadModels(force){
+  if(!force&&state.models&&state.models.loaded)return state.models;
+  if(state.modelsLoading)return state.modelsLoading;
+  state.modelsLoading=(async function(){
+    try{
+      var data=await fetchJSON("/api/models");
+      var by=(data&&data.byPlatform&&typeof data.byPlatform==="object")?data.byPlatform:{};
+      state.models={byPlatform:by,all:Array.isArray(data&&data.all)?data.all:[],loaded:true};
+    }catch(e){
+      state.models={byPlatform:{},all:[],loaded:false};
+    }finally{
+      state.modelsLoading=null;
+    }
+    refreshModelPickers();
+    return state.models;
+  })();
+  return state.modelsLoading;
+}
+function refreshModelPickers(){
+  if(typeof document==="undefined"||!document.querySelectorAll)return;
+  document.querySelectorAll(".member-card").forEach(function(card){
+    var key=card.getAttribute("data-member");
+    var m=memberInfo(key);
+    var box=card.querySelector(".model-presets");
+    if(!m||!box)return;
+    var editor=card.querySelector(".role-editor");
+    var input=editor?editor.querySelector(".model-input"):null;
+    var val=input?String(input.value||""):"";
+    box.innerHTML=modelPickerHtml(m);
+    var sel=box.querySelector(".model-preset-select");
+    if(sel)setModelSelectValue(sel,val);
+  });
+}
 function memberPermissions(m){
   var p=(m&&m.permissions&&typeof m.permissions==="object")?m.permissions:{};
   var lvl=p.accessLevel;
@@ -1202,6 +1270,7 @@ async function refreshRoomsAndCatalog(){
   await loadRooms();
   if(state.room)await refreshCurrentRoom();
   try{await loadCatalog(true);}catch(e){}
+  try{await loadModels(true);}catch(e){}
   if(state.room)await refreshCurrentRoom();
   if(live)live.textContent="房间与成员目录已刷新";
 }
@@ -1678,13 +1747,7 @@ function memberCardHtml(m){
   var presets=ROLE_PRESETS.map(function(r){
     return '<button class="btn small role-preset" data-role="'+esc(r)+'">'+esc(r)+'</button>';
   }).join("");
-  var modelOptions='<option value="">客户端默认 / 自动探测</option>'+
-    MODEL_PRESETS.map(function(x){
-      return '<option value="'+esc(x)+'">'+esc(x)+'</option>';
-    }).join("");
-  var modelChips=MODEL_PRESETS.map(function(x){
-    return '<button class="btn small model-preset" type="button" data-model="'+esc(x)+'">'+esc(x)+'</button>';
-  }).join("");
+  var modelPicker=modelPickerHtml(m);
   return '<div class="member-card" data-member="'+esc(m["key"])+'">'+
     '<div class="member-head">'+badge(m.platform)+
     '<span class="plat-name plat-'+esc(m.platform)+'">'+esc(platformName)+'</span>'+
@@ -1698,7 +1761,7 @@ function memberCardHtml(m){
     '<input class="role-input" maxlength="40" placeholder="自定义角色名（≤40 字）">'+
     '<button class="btn small role-default-btn" data-member="'+esc(m["key"])+'">恢复默认</button></div>'+
     '<div class="config-section"><div class="config-title">模型</div>'+
-    '<div class="model-presets"><select class="model-preset-select">'+modelOptions+'</select>'+modelChips+'</div>'+
+    '<div class="model-presets">'+modelPicker+'</div>'+
     '<input class="role-input model-input" maxlength="80" placeholder="模型名（≤80 字，留空=自动探测）">'+
     '<button class="btn small model-clear-btn" type="button">清空</button>'+
     '<div class="config-note">Codex 冷唤醒实效，其余桌面工具以客户端当前模型为准</div></div>'+
@@ -2289,6 +2352,7 @@ function bindEvents(){
   });
   $("newRoomRefreshCatalog").addEventListener("click",async function(){
     await loadCatalog(true);
+    await loadModels(true);
     refreshCatalogView("newRoomMembers");
   });
   $("newRoomMembers").addEventListener("change",function(ev){
@@ -2304,6 +2368,7 @@ function bindEvents(){
   });
   $("addMemberRefreshCatalog").addEventListener("click",async function(){
     await loadCatalog(true);
+    await loadModels(true);
     renderAddMemberCatalog();
   });
   $("addMemberCatalog").addEventListener("change",function(ev){
@@ -2513,10 +2578,8 @@ function bindEvents(){
           });
           editor.setAttribute("data-access-level",perms.accessLevel);
           var modelSel=editor.querySelector(".model-preset-select");
-          if(modelSel){
-            var mv=modelInput?modelInput.value:"";
-            modelSel.value=MODEL_PRESETS.indexOf(mv)>=0?mv:"";
-          }
+          if(modelSel)setModelSelectValue(modelSel,modelInput?modelInput.value:"");
+          loadModels(false);
           inp.focus();
         }
       }
@@ -2570,7 +2633,7 @@ function bindEvents(){
       var mSelect=mEditor?mEditor.querySelector(".model-preset-select"):null;
       var mVal=modelPreset.getAttribute("data-model")||"";
       if(mInput)mInput.value=mVal;
-      if(mSelect)mSelect.value=MODEL_PRESETS.indexOf(mVal)>=0?mVal:"";
+      setModelSelectValue(mSelect,mVal);
       return;
     }
     var modelClear=ev.target.closest(".model-clear-btn");
@@ -2660,6 +2723,7 @@ async function boot(){
   state.readSeq=loadReadSeq();state.unread={};
   bindEvents();
   applyNarrowLayout(true);
+  try{await loadModels(false);}catch(e){}
   var qp=new URLSearchParams(location.search);
   var want=qp.get("room");
   var rooms=await loadRooms();

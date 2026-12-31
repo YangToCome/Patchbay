@@ -14,6 +14,9 @@ import glob
 import importlib.util
 import json
 import os
+import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -24,6 +27,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_HOST = "127.0.0.1"
+HOME = os.path.expanduser("~")
+CODEX_HOME = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+CLAUDE_CONFIG_DIR = (os.environ.get("CLAUDE_CONFIG_DIR")
+                     or os.path.join(HOME, ".claude"))
+ZCODE_HOME = os.path.join(HOME, ".zcode")
+CODEX_CONFIG_PATH = os.path.join(CODEX_HOME, "config.toml")
+CLAUDE_SETTINGS_PATH = os.path.join(CLAUDE_CONFIG_DIR, "settings.json")
+ZCODE_DB_PATH = os.path.join(ZCODE_HOME, "cli", "db", "db.sqlite")
 CATALOG_TTL = 30.0
 TRACE_DEFAULT_LIMIT = 120
 TRACE_MAX_LIMIT = 600
@@ -390,6 +401,186 @@ def enrich_events(events, members, first_sender=None):
     return out
 
 
+def _clean_model_name(value):
+    """仅接受短小、单行的模型名称字符串；其它一律丢弃。"""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or len(text) > 120:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return ""
+    return text
+
+
+def _read_codex_config_models(path=None):
+    """只读提取 ~/.codex/config.toml 的 model = "..." 行，不输出其它配置。"""
+    path = CODEX_CONFIG_PATH if path is None else path
+    out = []
+    try:
+        if not path or not os.path.isfile(path):
+            return out
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if (not stripped or stripped.startswith("#")
+                        or stripped.startswith("[")):
+                    continue
+                match = re.match(r'^model\s*=\s*["\']([^"\']+)["\']', stripped)
+                if not match:
+                    continue
+                name = _clean_model_name(match.group(1))
+                if name and name not in out:
+                    out.append(name)
+    except Exception:
+        return []
+    return out
+
+
+def _read_claude_settings_models(path=None):
+    """只读提取 ~/.claude/settings.json 顶层的 model 字段，忽略其它键。"""
+    path = CLAUDE_SETTINGS_PATH if path is None else path
+    try:
+        if not path or not os.path.isfile(path):
+            return []
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return []
+        name = _clean_model_name(data.get("model"))
+        return [name] if name else []
+    except Exception:
+        return []
+
+
+def _collect_model_names(obj, out, depth=0):
+    """从 zcode 消息 JSON 中只提取模型名字段。"""
+    if depth > 4 or not isinstance(obj, dict):
+        return
+    keys = ("modelID", "modelId", "model_id", "modelName", "model_name", "model")
+    if depth > 0:
+        keys = keys + ("id", "name")
+    for key in keys:
+        value = obj.get(key)
+        if isinstance(value, str):
+            name = _clean_model_name(value)
+            if name and name not in out:
+                out.append(name)
+        elif isinstance(value, dict):
+            _collect_model_names(value, out, depth + 1)
+
+
+def _read_zcode_recent_models(path=None):
+    """只读打开 ~/.zcode/cli/db/db.sqlite，提取最近会话/消息用过的模型名。"""
+    path = ZCODE_DB_PATH if path is None else path
+    out = []
+    con = None
+    try:
+        if not path or not os.path.isfile(path):
+            return []
+        uri = ("file:" + urllib.parse.quote(path.replace("\\", "/"), safe="/:")
+               + "?mode=ro")
+        con = sqlite3.connect(uri, uri=True)
+        tables = {row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "message" in tables:
+            cols = {row[1] for row in con.execute("PRAGMA table_info(message)")}
+            order = ("time_created DESC, rowid DESC"
+                     if "time_created" in cols else "rowid DESC")
+            if "data" in cols:
+                rows = con.execute(
+                    "SELECT data FROM message WHERE data IS NOT NULL ORDER BY "
+                    + order + " LIMIT 200").fetchall()
+                for (raw,) in rows:
+                    if len(out) >= 20:
+                        break
+                    try:
+                        obj = json.loads(raw) if isinstance(raw, str) else None
+                    except Exception:
+                        continue
+                    if isinstance(obj, dict):
+                        _collect_model_names(obj, out)
+            for col in ("model", "model_id", "modelID", "model_name"):
+                if col not in cols:
+                    continue
+                rows = con.execute(
+                    "SELECT %s FROM message WHERE %s IS NOT NULL AND %s != '' "
+                    "ORDER BY %s LIMIT 20" % (col, col, col, order)).fetchall()
+                for (val,) in rows:
+                    name = _clean_model_name(val)
+                    if name and name not in out:
+                        out.append(name)
+                break
+        if "session" in tables:
+            cols = {row[1] for row in con.execute("PRAGMA table_info(session)")}
+            order = ("time_updated DESC"
+                     if "time_updated" in cols else "rowid DESC")
+            for col in ("model", "model_id", "modelID", "model_name"):
+                if col not in cols:
+                    continue
+                rows = con.execute(
+                    "SELECT %s FROM session WHERE %s IS NOT NULL AND %s != '' "
+                    "ORDER BY %s LIMIT 20" % (col, col, col, order)).fetchall()
+                for (val,) in rows:
+                    name = _clean_model_name(val)
+                    if name and name not in out:
+                        out.append(name)
+                break
+    except Exception:
+        return out if out else []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return out
+
+
+def discover_models(catalog=None):
+    """聚合本机真实存在的模型名（只读、只含模型名称字符串）。"""
+    by_platform = {}
+
+    def add(platform, model):
+        p = str(platform or "").strip()
+        name = _clean_model_name(model)
+        if not p or not name:
+            return
+        models = by_platform.setdefault(p, [])
+        if name not in models:
+            models.append(name)
+
+    try:
+        if catalog is None:
+            catalog = get_catalog()
+    except Exception:
+        catalog = {}
+    if isinstance(catalog, dict):
+        for key, item in catalog.items():
+            if not isinstance(item, dict):
+                continue
+            platform = item.get("platform")
+            if not platform and isinstance(key, str) and ":" in key:
+                platform = key.split(":", 1)[0]
+            add(platform, item.get("model"))
+    for platform, reader in (("codex", _read_codex_config_models),
+                             ("claude", _read_claude_settings_models),
+                             ("zcode", _read_zcode_recent_models)):
+        try:
+            for name in reader() or []:
+                add(platform, name)
+        except Exception:
+            continue
+    sorted_by_platform = {
+        p: sorted(models, key=lambda s: s.lower())
+        for p, models in sorted(by_platform.items())
+    }
+    all_models = sorted(
+        {m for models in sorted_by_platform.values() for m in models},
+        key=lambda s: s.lower())
+    return {"byPlatform": sorted_by_platform, "all": all_models}
+
+
 def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
     catalog = catalog or {}
     out = []
@@ -443,12 +634,15 @@ def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
 
 # ------------------------------------------------------------------ 独立窗口启动
 
-def _find_app_browser():
-    """查找本机 Edge / Chrome 可执行文件（优先 Edge）。"""
+def _find_app_browser(platform=None, isfile=None, which=None):
+    """查找本机 Edge / Chrome 可执行文件（Windows / macOS / Linux 三端）。"""
+    platform = sys.platform if platform is None else platform
+    isfile = os.path.isfile if isfile is None else isfile
+    which = shutil.which if which is None else which
     override = os.environ.get("HCB_UI_BROWSER")
-    if override and os.path.isfile(override):
+    if override and isfile(override):
         return override
-    if os.name == "nt":
+    if platform.startswith("win"):
         try:
             import winreg
             for hive in (winreg.HKEY_CURRENT_USER,
@@ -462,27 +656,48 @@ def _find_app_browser():
                         val, _ = winreg.QueryValueEx(key, None)
                         winreg.CloseKey(key)
                         val = os.path.expandvars(str(val).strip('"'))
-                        if val and os.path.isfile(val):
+                        if val and isfile(val):
                             return val
                     except Exception:
                         continue
         except Exception:
             pass
-    bases = []
-    for env_name in ("PROGRAMFILES(X86)", "PROGRAMFILES",
-                     "LOCALAPPDATA"):
-        base = os.environ.get(env_name)
-        if base:
-            bases.append(base)
-    rels = (
-        ("Microsoft", "Edge", "Application", "msedge.exe"),
-        ("Google", "Chrome", "Application", "chrome.exe"),
-    )
-    for base in bases:
-        for rel in rels:
-            candidate = os.path.join(base, *rel)
-            if os.path.isfile(candidate):
+        bases = []
+        for env_name in ("PROGRAMFILES(X86)", "PROGRAMFILES",
+                         "LOCALAPPDATA"):
+            base = os.environ.get(env_name)
+            if base:
+                bases.append(base)
+        rels = (
+            ("Microsoft", "Edge", "Application", "msedge.exe"),
+            ("Google", "Chrome", "Application", "chrome.exe"),
+        )
+        for base in bases:
+            for rel in rels:
+                candidate = os.path.join(base, *rel)
+                if isfile(candidate):
+                    return candidate
+        return None
+    if platform == "darwin":
+        home = os.path.expanduser("~")
+        candidates = (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            os.path.join(home, "Applications", "Google Chrome.app",
+                         "Contents", "MacOS", "Google Chrome"),
+            os.path.join(home, "Applications", "Microsoft Edge.app",
+                         "Contents", "MacOS", "Microsoft Edge"),
+        )
+        for candidate in candidates:
+            if isfile(candidate):
                 return candidate
+        return None
+    for name in ("google-chrome", "google-chrome-stable", "chromium",
+                 "chromium-browser", "microsoft-edge",
+                 "microsoft-edge-stable"):
+        found = which(name)
+        if found:
+            return found
     return None
 
 
@@ -1259,6 +1474,15 @@ class RoomUIHandler(BaseHTTPRequestHandler):
                 "ok": True, "action": "catalog", "status": "received",
                 "sessions": sessions, "catalog": sessions,
                 "count": len(sessions)})
+        if path == "/api/models":
+            try:
+                models = discover_models()
+            except Exception:
+                models = {"byPlatform": {}, "all": []}
+            return self._send_json(200, {
+                "ok": True, "action": "models",
+                "byPlatform": models.get("byPlatform") or {},
+                "all": models.get("all") or []})
         if path == "/api/rooms":
             return self._send_json(200, {
                 "ok": True, "action": "room", "status": "received",
