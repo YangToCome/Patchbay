@@ -252,10 +252,10 @@ class ReadmeRoomBusTests(unittest.TestCase):
     def test_changelog_records_the_current_release_capabilities(self):
         hcb = support.load("hcb")
         text = read("CHANGELOG.md")
-        release_heading = "## v%s" % hcb.__version__
-        self.assertTrue("## Unreleased" in text or release_heading in text,
-                        "CHANGELOG.md has neither ## Unreleased nor %s"
-                        % release_heading)
+        release_headings = ("## Unreleased", "## v%s" % hcb.__version__,
+                            "## [%s]" % hcb.__version__)
+        self.assertTrue(any(item in text for item in release_headings),
+                        "CHANGELOG.md has none of %s" % (release_headings,))
         for token in ("hcb room", "WorkBuddy", "OpenCode", "StepCode",
                       "PI-Desktop", "MiniMax"):
             self.assertIn(token, text, "CHANGELOG.md missing %s" % token)

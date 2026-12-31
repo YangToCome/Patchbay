@@ -44,7 +44,7 @@ class DesktopScaffoldTests(unittest.TestCase):
 
     def test_versions_track_hcb_version(self):
         version = _hcb_version()
-        self.assertEqual(version, "0.3.5")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
         cargo = _read(SRC_TAURI / "Cargo.toml")
         self.assertRegex(cargo, r'(?m)^version\s*=\s*"%s"'
                          % re.escape(version))

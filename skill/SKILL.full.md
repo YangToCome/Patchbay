@@ -236,7 +236,18 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   提及补全（头像/角色徽章/完整工具名，`↑↓` 与 `Enter`/`Tab` 选择，插入 `@<工具名> ` 并自动勾选对应收件人）；
   消息正文由零 CDN、先转义后渲染的 `renderMarkdown` 输出（fenced 代码块带语言标签与复制按钮、行内代码、加粗、
   `###` 标题、有序/无序列表）；左侧房间列表由 3 秒轮询计算未读红点数字（已读 `lastSeq` 存内存与 `localStorage`，
-  进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。
+  进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。原生桌面客户端（v0.4.0）：`desktop/` 是 Tauri v2
+  （Rust）Windows 外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。启动时按 `PATCHBAY_ROOT` 或从
+  exe/cwd 向上探测 `hcb.py` 定位仓库，绑定 `127.0.0.1:0` 取随机空闲端口，以 `CREATE_NO_WINDOW` 隐藏窗口
+  拉起 `python hcb.py room ui --host 127.0.0.1 --port <port> --no-open`（`PATCHBAY_PYTHON` 可覆盖），轮询
+  `GET /api/rooms` 返回 200 后把主窗口（1360×860、最小 960×640、居中、标题 `Patchbay — 多智能体协作控制台`）
+  导航到 `http://127.0.0.1:<port>/`；系统托盘 `显示主窗口`/`重新加载`/`退出 Patchbay`，左键单击恢复聚焦，
+  `CloseRequested` 时 `prevent_close()` + `hide()` 隐藏到托盘，托盘退出与 `RunEvent::Exit` 均
+  `child.kill()` + `child.wait()` 回收子进程。构建：Rust 1.92+ 与 MSVC Build Tools，在 `desktop/` 运行
+  `npx @tauri-apps/cli@2 build`（或 `cargo build --release` 便携版）。v0.4.0 GitHub Release 附件：
+  `Patchbay_0.4.0_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.0_x64_en-US.msi`（MSI）、
+  `patchbay-desktop.exe`（便携版）；目标机需 Python 3.9+ 与仓库源码，exe 在仓库外时用 `PATCHBAY_ROOT` 指向
+  含 `hcb.py` 的目录。构建产物 `desktop/src-tauri/target/` 不入库。
 
 ## 5. 各 Harness 已知原生限制（Claude 入站策略于 2026-12-28 复核）
 
