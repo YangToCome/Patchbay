@@ -258,6 +258,7 @@ class _UICase(unittest.TestCase):
             "if(typeof jumpToEvent==='function')globalThis.__ui.jumpToEvent=jumpToEvent;"
             "if(typeof selectRoom==='function')globalThis.__ui.selectRoom=selectRoom;"
             "if(typeof appendEvent==='function')globalThis.__ui.appendEvent=appendEvent;"
+            "if(typeof setReplyTo==='function')globalThis.__ui.setReplyTo=setReplyTo;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -3589,6 +3590,24 @@ console.log("OK");
 
 
 class PromoRoomUiTests(_UICase):
+    def test_reply_composer_hides_technical_ids_until_enabled(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui,els=globalThis.__els;
+ui.state.uiSettings={theme:"system",notifications:false,collapseLongMessages:true,developerDetails:false};
+ui.state.members=[{key:"codex:session123456789",platform:"codex",id:"session123456789",role:"member"}];
+els.replyStrip={classList:{add:function(){},remove:function(){}}};els.replyStripText={textContent:""};
+ui.setReplyTo({eventId:"evt",seq:42,from:"codex:session123456789"});
+if(els.replyStripText.textContent.includes("#42")||els.replyStripText.textContent.includes("session")){
+ throw new Error("clean reply strip exposes machine details: "+els.replyStripText.textContent);
+}
+await ui.updateUiSettings({developerDetails:true});
+if(!els.replyStripText.textContent.includes("#42"))throw new Error("developer reply strip did not update");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
     def test_poll_does_not_notify_history_while_room_load_is_pending(self):
         probe = r"""
 (async function(){
