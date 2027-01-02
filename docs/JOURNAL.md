@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第四十三轮：跨平台 CI 与 Release 项目压缩包（2027-01-02，未发布）
+
+**触发与目标**：GitHub Actions `#53276244739` 在 Linux/macOS 上因 `_pid_alive()` 调用 `ctypes.WinDLL` 失败；注册表 `DisplayIcon` 中的 Windows 路径在 POSIX `os.path` 下无法拆出安装目录。基于本地 `main` 的 `7540b3a` 创建 `fix/cross-platform-ci-and-release-archive`，修复两处跨平台问题，并让后续新标签版桌面 Release 附带完整项目源压缩包。
+
+**实现**：`native/native-harnesses.py::_pid_alive()` 仅在 Windows 使用 Win32 API，POSIX 改用 `os.kill(pid, 0)` 区分进程不存在、权限不足及其他异常；`_dir_from_executable()` 改用 `ntpath.dirname()`。发布流水线等待三端构建完成后，用 `git archive` 从标签提交生成 `patchbay-<tag>-project.zip`，再上传至现有 GitHub Release。双语 README 和未发布变更记录同步说明该附件。
+
+**验证**：新增 POSIX PID 回归测试的四种结果及 DisplayIcon 路径测试在修复前失败，修复后对应模块 27、67 项通过；`python -m unittest discover -s tests` 全部 522 项通过；本地 `git archive` 生成的 ZIP 含 86 个条目、前缀正确、校验通过，不含 `.git` 或构建缓存；`git diff --check` 通过。未安装 `actionlint`，也未实际触发 GitHub Release 上传（本轮不 push、不打 tag）。
+
+**提交**：按 `test(harnesses)` → `fix(harnesses)` → `ci(release)` → `docs(release)` 分开提交；测试、修复与流水线提交分别为 `a70a1c0`、`81788d9`、`7842788`。版本保持 `0.4.3`，`stash@{0}` 保持原样。
+
 ## 第四十二轮：清爽聊天流与全局设置（2027-01-02，未发布）
 
 **基线**：用户选择同步 `origin/main` 后再继续；其已发布基线为 `0.4.3`，与本地头像功能合并后从 `main` 创建 `feat/room-ui-promo-redesign-and-settings`。本轮不修改版本、不推送、不创建标签，保留 `stash@{0}`。

@@ -514,7 +514,8 @@ POSIX 下外壳按 `PATH` 优先探测 `python3` 再回退 `python`，`PATCHBAY_
 或 `Microsoft Edge.app`、Linux 查找 `google-chrome` / `chromium` / `microsoft-edge`，找不到时回退
 `webbrowser.open`。`.github/workflows/release-desktop.yml` 在 Ubuntu、macOS、Windows 三端运行 Python
 与 Rust 测试；`v*` 标签或手动 `workflow_dispatch` 触发 `build-desktop` 矩阵构建 Windows x64、macOS
-aarch64/x64 与 Linux x64 安装包，并在标签触发时自动上传 GitHub Release。
+aarch64/x64 与 Linux x64 安装包，并在标签触发时自动上传 GitHub Release。后续新推送的 `v*` 标签版
+Release 还会附带 `patchbay-<tag>-project.zip`，由 `git archive` 从标签源码生成，不含 `.git` 与未跟踪构建缓存。
 
 ## 怎么工作
 

@@ -213,7 +213,9 @@ sandbox policy. It does not verify that a peer read or answered a message.
   `tauri.linux.conf.json` (deb/appimage); `.github/workflows/release-desktop.yml` runs Python
   unittest and Rust `cargo test` on Ubuntu, macOS and Windows, builds Windows x64, macOS
   aarch64/x64 and Linux x64 bundles on `v*` tags (or `workflow_dispatch`), and uploads them to
-  the GitHub Release.
+  the GitHub Release. Future releases built from new `v*` tags will also attach
+  `patchbay-<tag>-project.zip`, made from the tagged source with `git archive` and without `.git` or
+  untracked build caches.
 - **Self identity and reply envelope**: `hcb list --self` identifies the calling AI session;
   `hcb send` prefixes a single-line `[hcb from=... reply="hcb send ..."]` header for AI callers so
   the receiver can answer directly (plain terminals are left untouched).
