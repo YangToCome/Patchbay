@@ -63,8 +63,8 @@ CLI, ten harnesses, and a shared room whenever several agents need to work toget
 ### 30-second quick start
 
 **Option A — Desktop app (no commands to type).** Download the installer for your OS from
-[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2) — Windows
-`Patchbay_0.4.2_x64-setup.exe`, macOS `.dmg`, or Linux `.AppImage` / `.deb` — install it and open
+[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3) — Windows
+`Patchbay_0.4.3_x64-setup.exe`, macOS `.dmg`, or Linux `.AppImage` / `.deb` — install it and open
 Patchbay. The desktop client reuses Python 3.9+ and a local Patchbay checkout, which it locates
 automatically on first launch.
 
