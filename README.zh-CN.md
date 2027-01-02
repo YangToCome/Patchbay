@@ -55,8 +55,8 @@ Patchbay 把你桌面上已经开着的 AI 编码工具连成一张网。它不�
 ### 30 秒快速上手
 
 **方式一：图形化桌面客户端（零命令）。** 从
-[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2) 下载对应系统安装包 ——
-Windows `Patchbay_0.4.2_x64-setup.exe`、macOS `.dmg`、Linux `.AppImage` / `.deb` —— 安装并打开
+[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3) 下载对应系统安装包 ——
+Windows `Patchbay_0.4.3_x64-setup.exe`、macOS `.dmg`、Linux `.AppImage` / `.deb` —— 安装并打开
 Patchbay。桌面客户端复用本机 Python 3.9+ 与一份 Patchbay 源码检出，首次启动会自动定位。
 
 1. 点击 `+ 新建房间`，勾选本机已打开的 AI 会话。
