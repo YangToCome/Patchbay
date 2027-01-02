@@ -28,6 +28,15 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   event enrichment returns `avatarUrl`. The monitor renders SVG/custom images in messages, member
   cards, mention suggestions and a 44px config preview, falls back to the platform initial if an
   image fails, and lets members upload or restore their default logo without closing expanded traces.
+- **Release project archive**: future tag-triggered desktop releases attach `patchbay-<tag>-project.zip`,
+  generated from the tagged source with `git archive`; it contains tracked project files without
+  `.git` or untracked local build caches.
+
+### Fixed
+
+- **Cross-platform harness discovery**: POSIX PID checks use `os.kill(pid, 0)` and distinguish a
+  missing process, permission denial and other errors; Windows uninstall `DisplayIcon` and
+  `UninstallString` values use Windows path rules on every host platform.
 
 ## [0.4.3] - 2027-01-02
 

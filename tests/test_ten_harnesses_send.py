@@ -14,6 +14,7 @@ Covers branch ``feature/ten-harness-one-to-one-send``:
 """
 import json
 import os
+import posixpath
 import sqlite3
 import tempfile
 import threading
@@ -657,14 +658,16 @@ class RegistryDiscoveryTests(_TempCase):
         self.assertEqual(self.harnesses._install_dirs(("ZCode",)), [base])
 
     def test_display_icon_path_yields_the_install_dir(self):
-        self.assertEqual(
-            self.harnesses._dir_from_executable(
-                r"C:\Apps\WorkBuddy\versions\5.13.2\WorkBuddy-app.exe,0"),
-            r"C:\Apps\WorkBuddy\versions\5.13.2")
-        self.assertEqual(
-            self.harnesses._dir_from_executable(
-                r'"C:\Apps\ZCode\unins000.exe" --uninstall'),
-            r"C:\Apps\ZCode")
+        posix_os = mock.Mock(path=posixpath)
+        with mock.patch.object(self.harnesses, "os", posix_os):
+            self.assertEqual(
+                self.harnesses._dir_from_executable(
+                    r"C:\Apps\WorkBuddy\versions\5.13.2\WorkBuddy-app.exe,0"),
+                r"C:\Apps\WorkBuddy\versions\5.13.2")
+            self.assertEqual(
+                self.harnesses._dir_from_executable(
+                    r'"C:\Apps\ZCode\unins000.exe" --uninstall'),
+                r"C:\Apps\ZCode")
 
     def test_unknown_tool_yields_no_cli(self):
         self._registry([])
