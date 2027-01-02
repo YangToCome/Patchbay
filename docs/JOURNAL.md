@@ -8,6 +8,20 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十八轮：成员推理强度配置与 Codex 冷唤醒透传（2027-01-02，未发布，留在 main）
+
+**现场记录**：`quad-demo` 房间的 Codex 冷唤醒虽已可透传成员模型 `--codex-model`，但成员仍无法为冷唤醒单独指定推理强度，监控台也缺少对应配置项与可见反馈。工作分支 `feat/room-member-reasoning-effort`，基于 `main` 的 `b67fb5f`。
+
+**实现**：
+- 后端 `native/room.py`：新增 `VALID_REASONING_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")` 与 `validate_reasoning_effort()`；`set_member_config()` 新增可选 `reasoning_effort=None`，仅接受白名单字符串（`""` 表示清除/恢复自动），写入 `meta.json` 成员 `reasoningEffort`。
+- 监控台 API `native/room_ui.py`：`enrich_members()` 返回 `reasoningEffort`（未配置为 `""`）；`POST /api/rooms/<room>/member-config` 接受可选字符串 `reasoningEffort`，非法值返回 `400 invalid_reasoning_effort`，响应顶层、`detail` 与 `memberConfig` 均回传 `reasoningEffort`。
+- 冷唤醒透传：`native/native-send.py` 的 `resume_codex(..., reasoning_effort=None)` 在值非空时向 `codex exec resume` 加 `-c model_reasoning_effort=<level>`，CLI 新增 `--codex-reasoning-effort`；`hcb.py` 的 `do_send()` 将新旧 CLI 参数转发给 `native-send.py`，`_room_pusher()` 在 Codex `--codex-resume` 回退路径读取成员 `reasoningEffort` 并追加 `--codex-reasoning-effort <level>`（空值不传）。
+- 前端 `native/room_ui_page.html`：成员 `⚙️ 配置` 的「模型」下方新增「推理强度」下拉（自动 / 低 (low) / 中 (medium) / 高 (high) / 超高 (xhigh) / 极限 (max)），固定提示「Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准」；成员卡模型标签旁按非空值显示 `⚡ <level>` 徽章；抽出 `readMemberConfigEditor()` 与 `updateMemberCardDom()`，保存时提交 `reasoningEffort` 并就地更新卡片徽章，不清空/不关闭已展开的 `<details>`。
+
+**验证**：TDD 先提交测试 `9c0ce7f test(room): cover member reasoning effort storage, passthrough and UI`，实现提交 `c1a4bcc feat(room): add member reasoning effort config and Codex passthrough`；`python -m unittest discover -s tests` 495 项通过（新增 `test_room.py` 2 项、`test_room_ui.py` 1 项扩展、`test_codex_queue.py` 2 项、`test_room_hybrid.py` 1 项、`test_cli.py` 1 项，总数 488→495），`git diff --check` 通过，内联前端脚本 `node --check` 返回 0。全程未唤醒真实模型，未读取任何凭据。
+
+**范围**：按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回 `main`；`stash@{0}` 保持不动，版本保持 `0.4.1`，未推送、未打标签。
+
 ## 第三十七轮：WorkBuddy / CodeBuddy 冷唤醒 runner 鉴权定位与修复（2026-12-31，未发布，留在 main）
 
 **现场记录**：用户在 `quad-demo` 勾选唤醒离线成员给 `workbuddy:60a5ebf1-...` 发消息（seq 37/39）时 `workbuddy-resume` 报 `Authentication required. Please use /login command to sign in to your account`；11:38 的 seq 25 回帖曾被视为成功唤醒。紧急排查分支 `fix/workbuddy-cli-auth-runner`。

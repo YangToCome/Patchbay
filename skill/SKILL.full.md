@@ -100,8 +100,8 @@ python hcb.py send --minimax <sessionId> "消息正文"              # 仅房间
 `[hcb from=<platform>:<sender_id> reply="hcb send <sender_id> \"...\""]` + `\n` + 正文。
 普通人工终端（无 `--from` 且无法确定性识别）直接投递原始正文，不会注入 `from=unknown` 噪音头。
 
-默认遵循目标 Harness 自身的模型与沙箱配置，**不会**替对方选择模型或绕过审批。
-`--codex-model` / `--bypass-sandbox` 仅在 `--codex-resume` 模式下生效，且必须显式传入。
+默认遵循目标 Harness 自身的模型、推理强度与沙箱配置，**不会**替对方选择模型或绕过审批。
+`--codex-model` / `--codex-reasoning-effort` / `--bypass-sandbox` 仅在 `--codex-resume` 模式下生效，且必须显式传入。
 
 ### 如何理解 send 的返回结果
 
@@ -208,12 +208,15 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
 - **角色与房间治理**：`room create --members "<platform>:<id>@<角色>"`、`join --role`、`send --role` 与
   `room role` 写入 `meta.json` 成员角色；重入成员未传角色时保留既有角色。`room ui` 支持窗口内
   `+ 新建房间`（本机十工具会话勾选）、`⚙️ 管理房间`（Topic/maxHops 与输入房间名二次确认删除）和
-  `+ 拉人入群`；成员卡 `⚙️ 配置` 可改角色、模型、推送与权限。后端 `send_event` 对 `canSend=false`
+  `+ 拉人入群`；成员卡 `⚙️ 配置` 可改角色、模型、推理强度、推送与权限（推理强度白名单
+  `""`/`low`/`medium`/`high`/`xhigh`/`max`，空串恢复自动；卡片模型标签旁显示 `⚡ <level>` 徽章，
+  保存配置不关闭已展开的 `<details>`）。后端 `send_event` 对 `canSend=false`
   的成员返回 `member_send_forbidden`，对 `canMentionAll=false` 的全员广播返回
   `member_broadcast_forbidden`；`fan_out` 不会把 `allowResume=false` 的成员放入冷唤醒路径。
   `admin`/`member`/`observer` 是权限预设，`permissions` 仍可细粒度覆盖。对应回环 API 为
   `GET /api/catalog`、`POST /api/rooms`、`/config`、`/delete`、`/members`、`/member-config`，旧
-  `/member-role` 保持兼容。Codex 冷唤醒会透传成员配置的 `--codex-model`。`room ui` 仍以角色徽章加
+  `/member-role` 保持兼容。Codex 冷唤醒会透传成员配置的 `--codex-model` 与 `reasoningEffort`
+  （`--codex-reasoning-effort` → `-c model_reasoning_effort=<level>`，空值不传）。`room ui` 仍以角色徽章加
   工具全称展示每条消息，顶部可按角色、按 Agent 工具（`#platFilterBar`）筛选并与关键词搜索三重叠加；
   `+ 新建房间` / `+ 拉人入群` 弹窗目录带 `.catalog-plat-bar` 工具胶囊（`全部 (N)` + 各工具计数，与搜索
   叠加）和双行会话项（平台标签、完整标题、绿/灰状态点胶囊、`cleanCwd` 清洗后的目录与短 ID），底部
@@ -245,7 +248,9 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `~/.zcode/cli/db/db.sqlite` 最近模型、Antigravity `antigravity_state.pbtxt` 模型字段与最近 brain
   `transcript.jsonl` 的 `model`（过滤 `<synthetic>`/`MODEL_PLACEHOLDER_*`），按 `m.platform` 动态渲染
   `.model-preset-select` 与快捷胶囊（含已配置 `m.model`，带缓存并随刷新目录刷新；无模型时提示
-  「未探测到该工具的本地模型，可直接手动输入」）。原生桌面客户端（v0.4.1）：
+  「未探测到该工具的本地模型，可直接手动输入」）。成员 `⚙️ 配置` 的模型下方另有「推理强度」下拉
+  （自动 / 低 (low) / 中 (medium) / 高 (high) / 超高 (xhigh) / 极限 (max)），固定提示
+  「Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准」，仅 Codex 冷唤醒透传；保存配置就地更新卡片。原生桌面客户端（v0.4.1）：
   `desktop/` 是 Tauri v2（Rust）Windows/macOS/Linux 三端外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。
   启动时按 `PATCHBAY_ROOT`、
   `~/.hcb/desktop.json` 的 `repoRoot`（`hcb room ui` 启动时写入）、exe/cwd 向上探测 `hcb.py` 的优先级

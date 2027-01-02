@@ -114,10 +114,15 @@ sandbox policy. It does not verify that a peer read or answered a message.
   blocks members already online) and leaves the rest for `--wait` polling, and stops reply loops with
   a hop budget and an idempotency key.
 - **Room governance in the monitor**: `hcb room ui` can create, configure and delete rooms in the
-  window, pull local ten-tool sessions in or out, and configure each member's role, model and push
-  mode. Permission presets (`admin` / `member` / `observer`) plus fine-grained `canSend`,
+  window, pull local ten-tool sessions in or out, and configure each member's role, model,
+  reasoning effort and push mode. Permission presets (`admin` / `member` / `observer`) plus fine-grained `canSend`,
   `canMentionAll` and `allowResume` switches are enforced by the backend, not just displayed; a
-  configured Codex model is forwarded as `--codex-model` on explicit cold resume. The monitor's
+  configured Codex model is forwarded as `--codex-model` on explicit cold resume, and the optional
+  member reasoning effort (`""` / `low` / `medium` / `high` / `xhigh` / `max`, where empty clears to
+  automatic) is forwarded as `--codex-reasoning-effort <level>` (`codex exec -c
+  model_reasoning_effort=<level>`). The monitor's `推理强度` picker under `模型` carries the note
+  `Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准`, and a non-empty value shows a `⚡ <level>`
+  badge beside the model tag while saving never closes an expanded `<details>`. The monitor's
   `POST /api/rooms/<room>/send` returns at once (`status: "queued"`, `pendingFanout: true`) while a
   background daemon thread runs the parallel fan-out and writes the final receipt, which the UI
   pulls incrementally through the `receiptsRev` cursor.
@@ -174,8 +179,8 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 9,631 lines of standard-library Python across `hcb.py` and
-  `native/*.py` (counted 2026-12-31 with `wc -l hcb.py native/*.py`).
+  packages. The working tree contains 9,678 lines of standard-library Python across `hcb.py` and
+  `native/*.py` (counted 2027-01-02 with `wc -l hcb.py native/*.py`).
 
 ## Current version
 
@@ -725,7 +730,7 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 488 cases (counted 2026-12-31 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 495 cases (counted 2027-01-02 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v
