@@ -136,6 +136,27 @@ class DesktopLockProbeTests(_CodexCase):
 
 
 class QueueSendTests(_CodexCase):
+    def test_old_cli_thread_parse_error_uses_desktop_cli(self):
+        _make_queue_db(self.queue_db, [])
+        rejected = subprocess.CompletedProcess([], 2, b"", b"unexpected argument '--thread' found")
+        accepted = subprocess.CompletedProcess([], 0, RECEIPT, b"")
+        with mock.patch.object(self.send, "_desktop_queue_exe", return_value="desktop-cli"), \
+                mock.patch.object(self.send.subprocess, "run", side_effect=[rejected, accepted]) as run:
+            status, payload = self.capture(self.send.queue_codex, TID, "hello")
+        self.assertEqual(status, "sent")
+        self.assertEqual(payload["detail"]["queuedMessageId"], QUEUED_ID)
+        self.assertEqual(run.call_args_list[1].args[0],
+                         ["desktop-cli", "queue", "--thread", TID, "--message", "hello"])
+
+    def test_other_queue_errors_do_not_resend(self):
+        rejected = subprocess.CompletedProcess([], 2, b"", b"unknown thread")
+        with mock.patch.object(self.send, "_desktop_queue_exe") as lookup, \
+                mock.patch.object(self.send.subprocess, "run", return_value=rejected) as run:
+            status, _ = self.capture(self.send.queue_codex, TID, "hello")
+        self.assertEqual(status, "failed")
+        lookup.assert_not_called()
+        self.assertEqual(run.call_count, 1)
+
     def test_open_desktop_thread_sends_via_codex_queue(self):
         self.hold_lock()
         _make_queue_db(self.queue_db, [])  # row already consumed by desktop
