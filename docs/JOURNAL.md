@@ -8,6 +8,14 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第四十四轮：应用真实头像（2027-01-02，未发布）
+
+**目标**：根据视觉验收反馈，将七款应用的默认头像替换为本机安装包中的官方图标，保留其余平台的离线 SVG。
+
+**实现**：从已安装的 Antigravity、Claude、Codex、WorkBuddy、ZCode、MiniMax Code 和 OpenCode 提取图标并归一为透明 128×128 PNG；`/api/platform-icon/<platform>` 优先返回对应 PNG，文件缺失或无 PNG 签名时返回原有 SVG；未知平台仍返回 404。头像使用现有方形图像的 `object-fit: cover`。源图来自各应用本机安装资源，未从网络下载。
+
+**验证**：新增路由契约测试在实现前七个平台均失败；实现后房间 UI 测试 106 项通过。全量测试首次因治理 API 测试出现 Windows 连接重置而失败，该测试单独重跑通过；全量重跑 523 项通过。`git diff --check` 通过。预览启动器无法读取本仓库内的启动配置，故未完成实际浏览器视觉验收；需由请求方二次验收。
+
 ## 第四十三轮：跨平台 CI 与 Release 项目压缩包（2027-01-02，未发布）
 
 **触发与目标**：GitHub Actions `#53276244739` 在 Linux/macOS 上因 `_pid_alive()` 调用 `ctypes.WinDLL` 失败；注册表 `DisplayIcon` 中的 Windows 路径在 POSIX `os.path` 下无法拆出安装目录。基于本地 `main` 的 `7540b3a` 创建 `fix/cross-platform-ci-and-release-archive`，修复两处跨平台问题，并让后续新标签版桌面 Release 附带完整项目源压缩包。

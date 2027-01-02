@@ -1766,12 +1766,12 @@ class RoomUIHandler(AVATAR_ROUTES.AvatarRoutesMixin, BaseHTTPRequestHandler):
         if path.startswith("/api/platform-icon/"):
             platform = urllib.parse.unquote(
                 path[len("/api/platform-icon/"):])
-            svg = icons_module().platform_icon_svg(platform)
-            if svg is None or "/" in platform:
+            icon = icons_module().platform_icon_asset(platform)
+            if icon is None or "/" in platform:
                 return self._send_json(404, {
                     "ok": False, "error": "platform_icon_not_found"})
-            return self._send_bytes(
-                200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8")
+            body, content_type = icon
+            return self._send_bytes(200, body, content_type)
         if path == "/api/models":
             try:
                 models = discover_models()

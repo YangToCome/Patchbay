@@ -243,7 +243,7 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   机器格式 `@` 显示可读成员名，引用条展示发送者和摘要并跳转原消息。超过 8 行或 380 字符的消息默认折叠，
   切换不关闭已展开的执行详情和投递回执。顶栏 `⚙️ 设置` 将系统/浅色/深色主题、窗口未聚焦时的新 AI 回复
   桌面通知、长消息折叠和开发者细节保存到浏览器本地；消息序号、hop 和会话 ID 默认隐藏。
-  成员卡片、消息和 `@` 提及列表默认使用 12 个离线 SVG 工具/人工/未知 Logo；成员可在 `⚙️ 配置` 上传 PNG/JPEG/WebP/GIF（≤2 MiB；解码后最长边 ≤4096 px、总像素 ≤400 万）或恢复默认，历史头像即时更新且不关闭已展开的 `<details>`。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
+  成员卡片、消息和 `@` 提及列表优先使用七款应用的离线官方 PNG，其余使用 SVG 兜底；成员可在 `⚙️ 配置` 上传 PNG/JPEG/WebP/GIF（≤2 MiB；解码后最长边 ≤4096 px、总像素 ≤400 万）或恢复默认，历史头像即时更新且不关闭已展开的 `<details>`。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
   `~/.codex/config.toml`、`~/.codex/models_cache.json` slug、最近 Codex rollout 的 turn 模型、
   `~/.claude/settings.json`（仅 `model`）、最近 30 个 Claude 项目会话尾部 `message.model`、
   `~/.zcode/cli/db/db.sqlite` 最近模型、Antigravity `antigravity_state.pbtxt` 模型字段与最近 brain

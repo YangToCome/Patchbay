@@ -151,6 +151,16 @@ class _UICase(unittest.TestCase):
         conn.close()
         return resp.status, body
 
+    def get_bytes(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        status = resp.status
+        content_type = resp.getheader("Content-Type")
+        body = resp.read()
+        conn.close()
+        return status, content_type, body
+
     def get_json(self, path):
         status, body = self.get(path)
         return status, json.loads(body)
@@ -3226,23 +3236,51 @@ class AvatarApiTests(_UICase):
         return (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", header)
                 + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
-    def test_platform_icon_route_serves_offline_svg_for_all_platforms(self):
-        expected = {
-            "agy", "claude", "codex", "workbuddy", "zcode",
-            "dsh", "minimax", "opencode", "stepcode", "pi", "user",
-            "unknown",
-        }
-        self.assertTrue(expected.issubset(set(self.ui.PLATFORM_LABELS)))
-        for platform in sorted(expected):
+    def test_platform_icon_route_prefers_png_and_keeps_svg_fallbacks(self):
+        wb_platform = next(
+            key for key, label in self.ui.PLATFORM_LABELS.items()
+            if label == "WorkBuddy")
+        official_png_platforms = (
+            "agy", "claude", "codex", wb_platform, "zcode", "minimax",
+            "opencode",
+        )
+        for platform in official_png_platforms:
             with self.subTest(platform=platform):
-                status, body = self.get("/api/platform-icon/" + platform)
+                status, content_type, body = self.get_bytes(
+                    "/api/platform-icon/" + platform)
                 self.assertEqual(status, 200)
-                self.assertIn("<svg", body)
-                self.assertNotIn("<script", body)
-                self.assertNotIn("<image", body)
-                self.assertNotIn("href=", body)
+                self.assertEqual(content_type, "image/png")
+                self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        svg_fallback_platforms = ("dsh", "stepcode", "pi", "user", "unknown")
+        for platform in svg_fallback_platforms:
+            with self.subTest(platform=platform):
+                status, content_type, body = self.get_bytes(
+                    "/api/platform-icon/" + platform)
+                self.assertEqual(status, 200)
+                self.assertEqual(content_type, "image/svg+xml; charset=utf-8")
+                self.assertIn(b"<svg", body)
+                self.assertNotIn(b"<script", body)
+                self.assertNotIn(b"<image", body)
+                self.assertNotIn(b"href=", body)
+
         status, _ = self.get("/api/platform-icon/not-a-platform")
         self.assertEqual(status, 404)
+
+    def test_missing_or_invalid_png_uses_svg_fallback(self):
+        icons = self.ui.icons_module()
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(icons, "_ICON_ASSET_DIR", directory):
+                for content in (None, b"not a png"):
+                    with self.subTest(content=content):
+                        if content is not None:
+                            with open(os.path.join(directory, "claude.png"), "wb") as fh:
+                                fh.write(content)
+                        status, content_type, body = self.get_bytes(
+                            "/api/platform-icon/claude")
+                        self.assertEqual(status, 200)
+                        self.assertEqual(content_type, "image/svg+xml; charset=utf-8")
+                        self.assertIn(b"<svg", body)
 
     def test_member_avatar_upload_serves_bytes_and_enriches_cards_and_events(self):
         png = self._png()

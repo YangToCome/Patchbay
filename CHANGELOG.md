@@ -8,15 +8,18 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ### Added
 
+- **Official platform icons**: seven applications use packaged offline PNG icons; other platforms
+  and missing files or files without a PNG signature retain the existing SVG fallback.
+
 - **Readable room chat and global settings**: the monitor uses the Patchbay double-ring mark and
   system/light/dark themes, with left-aligned AI replies and right-aligned gradient `user:ui` bubbles.
   Long messages collapse by default; recipient identifiers display as readable names and replies show
   a clickable sender/excerpt preview. The topbar settings persist appearance, optional desktop reply
   notifications, folding and developer details in browser `localStorage`. Loading history does not
   generate notifications, and updating settings preserves expanded trace and receipt details.
-- **Offline application logos and custom room-member avatars**: `native/room_ui_icons.py` ships 12
-  self-contained SVG marks for the ten harnesses, `user` and `unknown`; `GET /api/platform-icon/<platform>`
-  serves them as `image/svg+xml` without external assets. `native/room_ui_avatars.py` adds
+- **Offline application logos and custom room-member avatars**: `native/room_ui_icons.py` provides
+  SVG fallback marks for the ten harnesses, `user` and `unknown`; `GET /api/platform-icon/<platform>`
+  serves packaged PNGs where available and otherwise SVG without external assets. `native/room_ui_avatars.py` adds
   `POST /api/rooms/<room>/member-avatar` (local-origin, valid-room and room-member guarded) for PNG,
   JPEG, WebP and GIF uploads up to 2 MiB, from a data URL or strict base64 + MIME. The browser must
   decode each image before upload; the server checks image structure and caps dimensions at 4096 px
@@ -25,7 +28,7 @@ All notable changes to Patchbay are recorded in this file. Versions follow
   member-derived filename, and `GET /api/rooms/<room>/avatars/<filename>` serves only whitelisted
   image filenames after path and content checks. `native/room.py::set_member_config()` persists a
   validated local `avatar` URL; `reset: true` clears it and restores the platform logo. Member and
-  event enrichment returns `avatarUrl`. The monitor renders SVG/custom images in messages, member
+  event enrichment returns `avatarUrl`. The monitor renders platform/custom images in messages, member
   cards, mention suggestions and a 44px config preview, falls back to the platform initial if an
   image fails, and lets members upload or restore their default logo without closing expanded traces.
 - **Release project archive**: future tag-triggered desktop releases attach `patchbay-<tag>-project.zip`,
