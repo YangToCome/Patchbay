@@ -392,6 +392,28 @@ def _queued_item_pending(queued_id):
             con.close()
 
 
+def _desktop_queue_exe():
+    """Locate the registered Windows desktop CLI even when the UI has a stale PATH."""
+    if os.name != "nt":
+        return None
+    shell = os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell",
+                         "v1.0", "powershell.exe")
+    try:
+        result = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+             "(Get-AppxPackage -Name OpenAI.Codex).InstallLocation"],
+            capture_output=True, timeout=8, env=child_env(),
+            stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+        root = result.stdout.decode("utf-8-sig").strip()
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode or not os.path.isabs(root):
+        return None
+    exe = os.path.join(root, "app", "resources", "codex.exe")
+    return exe if os.path.isfile(exe) else None
+
+
 def queue_codex(tid, text, settle_window=None):
     """经官方 ``codex queue`` 向正打开的桌面窗口实时投递，并结构化核验消费。"""
     if settle_window is None:
@@ -404,10 +426,14 @@ def queue_codex(tid, text, settle_window=None):
     before = _rollout_snapshot(rollouts)
     cmd = [CODEX_EXE, "queue", "--thread", tid, "--message", text]
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=30,
-                           env=child_env(),
-                           stdin=subprocess.DEVNULL,
-                           creationflags=CREATE_NO_WINDOW)
+        opts = dict(capture_output=True, timeout=30, env=child_env(),
+                    stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+        p = subprocess.run(cmd, **opts)
+        # Only a parser rejection proves that the first CLI did not enqueue.
+        if p.returncode == 2 and b"unexpected argument '--thread'" in p.stderr:
+            desktop = _desktop_queue_exe()
+            if desktop and os.path.normcase(desktop) != os.path.normcase(cmd[0]):
+                p = subprocess.run([desktop, *cmd[1:]], **opts)
     except subprocess.TimeoutExpired:
         return emit("failed", "codex-queue", tid,
                     {"reason": "codex_queue_timeout"})

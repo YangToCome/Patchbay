@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.4.2-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2)
+[![Version](https://img.shields.io/badge/version-v0.4.3-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **把任意两个 AI 编码会话接起来。**
@@ -55,8 +55,8 @@ Patchbay 把你桌面上已经开着的 AI 编码工具连成一张网。它不�
 ### 30 秒快速上手
 
 **方式一：图形化桌面客户端（零命令）。** 从
-[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2) 下载对应系统安装包 ——
-Windows `Patchbay_0.4.2_x64-setup.exe`、macOS `.dmg`、Linux `.AppImage` / `.deb` —— 安装并打开
+[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3) 下载对应系统安装包 ——
+Windows `Patchbay_0.4.3_x64-setup.exe`、macOS `.dmg`、Linux `.AppImage` / `.deb` —— 安装并打开
 Patchbay。桌面客户端复用本机 Python 3.9+ 与一份 Patchbay 源码检出，首次启动会自动定位。
 
 1. 点击 `+ 新建房间`，勾选本机已打开的 AI 会话。
@@ -184,13 +184,14 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 
 ## 当前版本
 
-**v0.4.2** —— 2027-01-02 —— [Release v0.4.2](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2)
+**v0.4.3** —— 2027-01-02 —— [Release v0.4.3](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3)
 
-`python hcb.py --version` 输出 `hcb 0.4.2`。本版本为房间监控台带来本机真实模型动态发现
-（`GET /api/models`）与成员推理强度配置及 Codex 冷唤醒透传（`--codex-reasoning-effort`），完成
-Windows/macOS/Linux 三端桌面兼容与 GitHub Actions 三端自动构建流水线，并修复 WorkBuddy/CodeBuddy
-冷唤醒 runner 鉴权自动选择。桌面端预编译包随 GitHub Release 发布（Windows：
-`Patchbay_0.4.2_x64-setup.exe` NSIS、`Patchbay_0.4.2_x64_en-US.msi` MSI、便携版
+`python hcb.py --version` 输出 `hcb 0.4.3`。本版本修复 PATH 上的 `codex` CLI 较旧时 Codex Desktop
+队列投递（`codex-queue`）失败的问题：当 `codex queue --thread …` 被解析器拒绝
+（`unexpected argument '--thread'`，退出码 2）时，Patchbay 自动改用 Windows 应用包登记的桌面版 CLI
+（`Get-AppxPackage -Name OpenAI.Codex` → `app\resources\codex.exe`）重试同一命令，并以该次重试的
+结构化回执判定 `queued`/`sent`；其他排队错误绝不重发。桌面端预编译包随 GitHub Release 发布（Windows：
+`Patchbay_0.4.3_x64-setup.exe` NSIS、`Patchbay_0.4.3_x64_en-US.msi` MSI、便携版
 `patchbay-desktop.exe`；macOS `dmg`/`app` 与 Linux `deb`/`appimage` 由 CI 构建）。完整版本历史见
 [CHANGELOG.md](CHANGELOG.md)。桌面 CI 流水线见 `.github/workflows/release-desktop.yml`。
 
@@ -248,7 +249,7 @@ Patchbay 是源码安装，升级就是一次 Git 操作。固定到最新已发
 
 ```bash
 git fetch --tags
-git checkout v0.4.2
+git checkout v0.4.3
 ```
 
 或者跟踪 `main` 获取发布后的提交：
@@ -262,11 +263,11 @@ git pull
 
 ### 桌面安装包（Tauri v2 桌面客户端）
 
-预编译桌面安装包发布在 [v0.4.2 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2)：
+预编译桌面安装包发布在 [v0.4.3 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3)：
 
 | 平台 | 附件 |
 |---|---|
-| Windows | `Patchbay_0.4.2_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.2_x64_en-US.msi`（MSI 安装包）、`patchbay-desktop.exe`（便携版） |
+| Windows | `Patchbay_0.4.3_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.3_x64_en-US.msi`（MSI 安装包）、`patchbay-desktop.exe`（便携版） |
 | macOS | aarch64 与 x64 的 `dmg` / `app` 安装包（由发布流水线构建） |
 | Linux | x64 的 `deb` / `AppImage` 安装包（由发布流水线构建） |
 
@@ -729,8 +730,8 @@ git diff --check
 
 Patchbay 遵循 [Semantic Versioning](https://semver.org/)。运行时版本单一来源是 `hcb.py:__version__`；
 `hcb --version` 输出该值，版本历史见 [CHANGELOG.md](CHANGELOG.md)。项目处于 `0.x` 阶段：私有
-harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.4.2`）并
-查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.4.1`）；
+harness 协议可能随时变化，升级前请固定到某个 tag（`git fetch --tags && git checkout v0.4.3`）并
+查阅变更记录；只有需要发布后提交时才跟踪 `main`。回滚时切回上一个 tag（`git checkout v0.4.2`）；
 没有迁移步骤或需要转换的状态。同一 minor 系列内 `hcb list --json` 只增字段、不删除既有键。
 `1.0` 之前不承诺支持周期；修复只落在最新发布版本上。
 
