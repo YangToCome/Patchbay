@@ -5,6 +5,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Optional existing v* tag to backfill release assets (e.g. v0.4.2)"
+        required: false
+        type: string
+        default: ""
+      skip_tests:
+        description: "Skip unit tests when backfilling historical tags"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -15,6 +26,7 @@ env:
 jobs:
   test:
     name: Test (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch' || inputs.skip_tests != true
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,6 +38,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_tag || github.ref }}
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
         run: |
@@ -50,6 +64,7 @@ jobs:
   build-desktop:
     name: Build desktop (${{ matrix.name }})
     needs: test
+    if: always() && (needs.test.result == 'success' || needs.test.result == 'skipped')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -74,6 +89,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_tag || github.ref }}
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
         run: |
@@ -93,27 +110,27 @@ jobs:
           workspaces: desktop/src-tauri -> target
           key: ${{ matrix.name }}
       - name: Install Tauri CLI
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.target_tag != ''
         working-directory: desktop
         run: npm install --no-save --no-package-lock @tauri-apps/cli@2
-      - name: Build desktop bundles (manual run)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Build desktop bundles (manual dry-run)
+        if: github.event_name == 'workflow_dispatch' && inputs.target_tag == ''
         working-directory: desktop
         run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
-      - name: Build and upload release assets (tag)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      - name: Build and upload release assets (tag or backfill)
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.target_tag != ''
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: Patchbay ${{ github.ref_name }}
+          tagName: ${{ inputs.target_tag || github.ref_name }}
+          releaseName: Patchbay ${{ inputs.target_tag || github.ref_name }}
           releaseBody: |
-            See the assets below to install Patchbay ${{ github.ref_name }} on Windows, macOS and Linux.
+            See the assets below to install Patchbay ${{ inputs.target_tag || github.ref_name }} on Windows, macOS and Linux.
 
             The desktop client reuses a local Patchbay checkout and Python 3.9+.
-            Full release history: https://github.com/YangToCome/Patchbay/blob/${{ github.ref_name }}/CHANGELOG.md
+            Full release history: https://github.com/YangToCome/Patchbay/blob/${{ inputs.target_tag || github.ref_name }}/CHANGELOG.md
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
@@ -121,15 +138,17 @@ jobs:
   project-archive:
     name: Upload project archive
     needs: build-desktop
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.target_tag != ''
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_tag || github.ref }}
       - name: Create and upload project archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ inputs.target_tag || github.ref_name }}
         run: |
           archive="patchbay-${TAG_NAME}-project.zip"
           git archive \
