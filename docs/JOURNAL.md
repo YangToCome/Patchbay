@@ -8,6 +8,14 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第三十九轮：v0.4.2 正式发布与三端自动打包（2027-01-02，已发布）
+
+**发布内容**：将 `hcb.py:__version__` 升级为 `0.4.2`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `desktop/src-tauri/Cargo.lock` 根包为 `0.4.2`；`CHANGELOG.md` 定版 `## [0.4.2] - 2027-01-02`，涵盖本机真实模型动态发现 `GET /api/models`、Windows/macOS/Linux 三端兼容与 GitHub Actions 三端自动构建流水线、WorkBuddy/CodeBuddy 冷唤醒 runner 鉴权自动选择修复，以及成员推理强度配置与 Codex 冷唤醒 `--codex-reasoning-effort` 透传。双语 README 徽章、当前版本、升级标签与桌面安装包指引同步到 v0.4.2；`skill/SKILL*.md` 同步版本与桌面附件名，`python scripts/install-skills.py` 保持 11 个本地技能目录一致。
+
+**验证**：`python -m unittest discover -s tests` 495 项通过（含 `test_version`、`test_docs_contract`、`test_desktop`）；`cargo test`（`desktop/src-tauri`）13 项通过；`python hcb.py --version` 输出 `hcb 0.4.2`；`python scripts/install-skills.py` 11 个目标一致；`git diff --check` 通过。
+
+**发布**：发布分支 `release/v0.4.2` 以 `release(version): bump to v0.4.2` 提交，经 `--no-ff` 合并回 `main`（`merge(release): release/v0.4.2 → main`）并删除分支；创建 annotated tag `v0.4.2`，推送 `main` 与标签到 GitHub，由 `.github/workflows/release-desktop.yml` 在 Windows、macOS（aarch64/x64）与 Linux 三端测试并自动构建上传三端安装包，`gh release create v0.4.2` 创建同名发布页。`stash@{0}` 按用户要求继续保留不删；不移动、不复用已发布标签，不推送构建产物。
+
 ## 第三十八轮：成员推理强度配置与 Codex 冷唤醒透传（2027-01-02，未发布，留在 main）
 
 **现场记录**：`quad-demo` 房间的 Codex 冷唤醒虽已可透传成员模型 `--codex-model`，但成员仍无法为冷唤醒单独指定推理强度，监控台也缺少对应配置项与可见反馈。工作分支 `feat/room-member-reasoning-effort`，基于 `main` 的 `b67fb5f`。

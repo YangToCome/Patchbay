@@ -1,6 +1,6 @@
 [package]
 name = "patchbay-desktop"
-version = "0.4.1"
+version = "0.4.2"
 description = "Patchbay native desktop shell built with Tauri v2 (Rust)"
 edition = "2021"
 rust-version = "1.92"

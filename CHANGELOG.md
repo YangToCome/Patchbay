@@ -4,7 +4,13 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased
+## [0.4.2] - 2027-01-02
+
+The real-model discovery, cross-platform desktop and reasoning-effort release: the room monitor
+gains dynamic local model discovery (`GET /api/models`) and per-member reasoning effort with Codex
+cold-wake passthrough (`--codex-reasoning-effort`), the Tauri v2 desktop shell builds on Windows,
+macOS and Linux with a GitHub Actions three-platform release pipeline, and WorkBuddy/CodeBuddy
+cold-wake runner authentication is selected automatically.
 
 ### Added
 
