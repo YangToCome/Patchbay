@@ -8,6 +8,21 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第四十轮：默认应用 Logo 与自定义成员头像（2027-01-02，未发布，已合并本地 main）
+
+**现场记录**：房间监控台的消息头像只有 `A/C/X/W/Z` 等首字母，成员卡片也没有自定义角色形象入口。工作分支 `feat/room-ui-app-logos-and-custom-avatars` 从 `main` 的 README 重构提交 `e1320e4` 切出；本轮保持 `__version__ = "0.4.2"`、`stash@{0}` 不动，且按用户要求不 push、不打 tag。
+
+**实现**：
+- `native/room_ui_icons.py`：新增 12 个内置离线 SVG 标志（十款 harness、`user`、`unknown`）；`native/room_ui.py` 新增只读 `GET /api/platform-icon/<platform>`，响应 `image/svg+xml`，不依赖网络资源。
+- `native/room_ui_avatars.py`：独立头像验证、文件存储与 HTTP route mixin；`POST /api/rooms/<room>/member-avatar` 仅接受同源回环请求、现有房间和房间成员，支持 `dataUrl` 或严格 Base64 + MIME，白名单 PNG/JPEG/WebP/GIF，限制 2 MiB、4096 px 单边和 400 万像素；PNG 检查块序、CRC、压缩流和行数据，其他格式检查结构边界；只写入房间内 `avatars/` 子目录，文件名包含安全成员 slug 与成员 key 哈希，使用同目录临时文件原子替换；`GET /api/rooms/<room>/avatars/<filename>` 只允许单段白名单文件名，拒绝符号链接并再次校验文件类型；`reset: true` 清除元数据并恢复默认 Logo。
+- `native/room.py`：`set_member_config()` 接受可选 `avatar`，仅存空串或本房间的本地头像路由；`native/room_ui.py` 的成员/事件富化返回 `avatarUrl`，默认指向平台 SVG Logo。
+- `native/room_ui_page.html`：消息、成员卡片、成员配置预览和 `@` 提及列表渲染 Logo/自定义头像；头像加载失败时退回平台字母。`⚙️ 配置` 增加 44px 预览、隐藏文件选择器、上传和恢复默认按钮；客户端检查 MIME 与 2 MiB 原文件限额，使用 `createImageBitmap` 完整解码并限制 4096 px 单边/400 万像素；更改时就地刷新该成员历史消息和成员卡图片，不折叠或重建已展开的 `<details>`。
+- 双语 README、CHANGELOG 未发布区、`skill/SKILL*.md` 同步说明；`python scripts/install-skills.py` 已将更新技能写入 11 个目标。
+
+**验证**：`python -m unittest discover -s tests` 505 项通过（88.749s）；房间 API / UI 头像定向测试通过；内联 JavaScript `node --check` 返回 0；`python -m py_compile` 覆盖运行时和新增头像模块，通过；`git diff --check` 通过。未触发模型或读取任何凭据。
+
+**范围**：按 `test(room)` → `feat(room)` → `docs(docs)` 提交并以 `--no-ff` 合并回本地 `main`，删除短期分支；版本仍为 `0.4.2`，不 push、不打 tag，`stash@{0}` 保留。
+
 ## 第三十九轮：v0.4.2 正式发布与三端自动打包（2027-01-02，已发布）
 
 **发布内容**：将 `hcb.py:__version__` 升级为 `0.4.2`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `desktop/src-tauri/Cargo.lock` 根包为 `0.4.2`；`CHANGELOG.md` 定版 `## [0.4.2] - 2027-01-02`，涵盖本机真实模型动态发现 `GET /api/models`、Windows/macOS/Linux 三端兼容与 GitHub Actions 三端自动构建流水线、WorkBuddy/CodeBuddy 冷唤醒 runner 鉴权自动选择修复，以及成员推理强度配置与 Codex 冷唤醒 `--codex-reasoning-effort` 透传。双语 README 徽章、当前版本、升级标签与桌面安装包指引同步到 v0.4.2；`skill/SKILL*.md` 同步版本与桌面附件名，`python scripts/install-skills.py` 保持 11 个本地技能目录一致。

@@ -242,7 +242,7 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。消息流为紧凑布局：左侧 32px 头像 + 右侧单行
   合并头部（角色徽章、完整工具名、`#seq · HH:MM:SS`），`▶ 执行详情`/`▶ 投递回执` 并排 22px 胶囊展开
   占满整行，成员条自动换行无滚动条（7px 状态圆点 + 平台色短名 + 浅灰角色，点击聚焦右侧成员卡），
-  `user:ui` 消息柔和蓝底。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
+  `user:ui` 消息柔和蓝底。成员卡片、消息和 `@` 提及列表默认使用 12 个离线 SVG 工具/人工/未知 Logo；成员可在 `⚙️ 配置` 上传 PNG/JPEG/WebP/GIF（≤2 MiB；解码后最长边 ≤4096 px、总像素 ≤400 万）或恢复默认，历史头像即时更新且不关闭已展开的 `<details>`。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
   `~/.codex/config.toml`、`~/.codex/models_cache.json` slug、最近 Codex rollout 的 turn 模型、
   `~/.claude/settings.json`（仅 `model`）、最近 30 个 Claude 项目会话尾部 `message.model`、
   `~/.zcode/cli/db/db.sqlite` 最近模型、Antigravity `antigravity_state.pbtxt` 模型字段与最近 brain

@@ -4,6 +4,25 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## Unreleased
+
+### Added
+
+- **Offline application logos and custom room-member avatars**: `native/room_ui_icons.py` ships 12
+  self-contained SVG marks for the ten harnesses, `user` and `unknown`; `GET /api/platform-icon/<platform>`
+  serves them as `image/svg+xml` without external assets. `native/room_ui_avatars.py` adds
+  `POST /api/rooms/<room>/member-avatar` (local-origin, valid-room and room-member guarded) for PNG,
+  JPEG, WebP and GIF uploads up to 2 MiB, from a data URL or strict base64 + MIME. The browser must
+  decode each image before upload; the server checks image structure and caps dimensions at 4096 px
+  per side and 4 million pixels, with full PNG chunk, CRC and decompression checks. Images are
+  atomically written under the room's own `avatars/` child using a safe
+  member-derived filename, and `GET /api/rooms/<room>/avatars/<filename>` serves only whitelisted
+  image filenames after path and content checks. `native/room.py::set_member_config()` persists a
+  validated local `avatar` URL; `reset: true` clears it and restores the platform logo. Member and
+  event enrichment returns `avatarUrl`. The monitor renders SVG/custom images in messages, member
+  cards, mention suggestions and a 44px config preview, falls back to the platform initial if an
+  image fails, and lets members upload or restore their default logo without closing expanded traces.
+
 ## [0.4.2] - 2027-01-02
 
 The real-model discovery, cross-platform desktop and reasoning-effort release: the room monitor
