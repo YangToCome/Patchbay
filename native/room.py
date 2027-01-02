@@ -47,6 +47,7 @@ PERMISSION_PRESETS = {
 }
 DEFAULT_PERMISSIONS = dict(PERMISSION_PRESETS["member"])
 PERMISSION_BOOL_KEYS = ("canSend", "canMentionAll", "allowResume")
+VALID_REASONING_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 
 # 进程内串行化（跨进程由 .lock 文件锁兜底）：保证 seq 严格连续
 _WRITE_LOCK = threading.RLock()
@@ -149,6 +150,18 @@ def validate_model(model):
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
         raise RoomError("model contains control characters")
     return text
+
+
+def validate_reasoning_effort(value):
+    """成员推理强度：None 表示不改；空串清空；否则必须在白名单内。"""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RoomError("reasoningEffort must be a string")
+    if value not in VALID_REASONING_EFFORTS:
+        raise RoomError("reasoningEffort must be one of: %s" % ", ".join(
+            repr(item) for item in VALID_REASONING_EFFORTS))
+    return value
 
 
 def validate_topic(topic):
@@ -351,10 +364,11 @@ def set_member_role(name, key, role):
 
 
 def set_member_config(name, key, role=None, model=None, push=None,
-                      permissions=None):
-    """原子更新成员的 role / model / push / permissions，返回更新后的成员。
+                      permissions=None, reasoning_effort=None):
+    """原子更新成员的 role / model / reasoningEffort / push / permissions。
 
-    参数为 None 表示保持原值；model 为空串时清空回自动探测。
+    参数为 None 表示保持原值；model 为空串时清空回自动探测；
+    reasoning_effort 为空串时清空恢复默认/自动。
     """
     validate_room_name(name)
     cleaned_role = None
@@ -363,6 +377,8 @@ def set_member_config(name, key, role=None, model=None, push=None,
         if cleaned_role.lower() in ROLE_RESET_ALIASES:
             cleaned_role = "member"
     model_value = validate_model(model) if model is not None else None
+    effort_value = (validate_reasoning_effort(reasoning_effort)
+                    if reasoning_effort is not None else None)
     if push is not None and not isinstance(push, bool):
         raise RoomError("push must be a boolean")
     with _WRITE_LOCK:
@@ -382,6 +398,8 @@ def set_member_config(name, key, role=None, model=None, push=None,
                 target["role"] = cleaned_role
             if model_value is not None:
                 target["model"] = model_value
+            if effort_value is not None:
+                target["reasoningEffort"] = effort_value
             if push is not None:
                 target["push"] = push
             if permissions is not None:

@@ -236,11 +236,15 @@ details.fold[open]>summary{border-bottom:1px solid var(--line);color:var(--text)
 .perm-badge.perm-member{color:#fff;background:#2f6feb;border-color:#4f8cff}
 .perm-badge.perm-observer{color:var(--muted);background:var(--panel2);border-color:var(--line)}
 .model-tag{display:inline-flex;align-items:center;gap:3px;border-radius:8px;padding:1px 7px;font-size:11px;color:var(--cyan);border:1px solid var(--line);background:var(--bg2)}
+.reasoning-tag{display:inline-flex;align-items:center;gap:2px;border-radius:8px;padding:1px 7px;font-size:11px;font-weight:600;color:#e3b341;border:1px solid rgba(210,153,34,.35);background:rgba(210,153,34,.10)}
+.reasoning-tag[hidden]{display:none}
 .config-section{margin-top:7px;padding-top:6px;border-top:1px dashed var(--line)}
 .config-title{font-size:11px;color:var(--dim);margin-bottom:4px;font-weight:700}
 .config-note{font-size:10px;color:var(--dim);margin-top:3px;line-height:1.45}
 .model-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;align-items:center}
 .model-presets select{background:var(--panel);border:1px solid var(--line);border-radius:5px;color:var(--text);font:inherit;font-size:11px;padding:2px 5px}
+.reasoning-effort-row{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;align-items:center}
+.reasoning-effort-select{background:var(--panel);border:1px solid var(--line);border-radius:5px;color:var(--text);font:inherit;font-size:11px;padding:2px 5px}
 .model-empty-hint{flex:1 1 100%;color:var(--muted);font-size:10px;line-height:1.45;white-space:normal}
 .perm-presets{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}
 .perm-toggles{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--text)}
@@ -654,6 +658,32 @@ function setModelSelectValue(sel,val){
   var ok=false;
   for(var i=0;i<opts.length;i++){if(opts[i].value===v){ok=true;break;}}
   sel.value=ok?v:"";
+}
+var REASONING_EFFORTS=[
+  {value:"",label:"自动"},
+  {value:"low",label:"低 (low)"},
+  {value:"medium",label:"中 (medium)"},
+  {value:"high",label:"高 (high)"},
+  {value:"xhigh",label:"超高 (xhigh)"},
+  {value:"max",label:"极限 (max)"}
+];
+function reasoningEffortValue(m){
+  var v=String((m&&m.reasoningEffort)||"").trim();
+  for(var i=0;i<REASONING_EFFORTS.length;i++){
+    if(REASONING_EFFORTS[i].value===v)return v;
+  }
+  return "";
+}
+function reasoningEffortSelectHtml(m){
+  var v=reasoningEffortValue(m);
+  var opts=REASONING_EFFORTS.map(function(o){
+    return '<option value="'+esc(o.value)+'"'+(o.value===v?' selected':'')+'>'+esc(o.label)+'</option>';
+  }).join("");
+  return '<select class="reasoning-effort-select" aria-label="推理强度">'+opts+'</select>';
+}
+function reasoningBadgeHtml(m){
+  var v=reasoningEffortValue(m);
+  return '<span class="reasoning-tag" title="推理强度"'+(v?'':' hidden')+'>'+(v?'⚡ '+esc(v):'')+'</span>';
 }
 async function loadModels(force){
   if(!force&&state.models&&state.models.loaded)return state.models;
@@ -1754,7 +1784,7 @@ function memberCardHtml(m){
     '<span class="m-title">'+esc(m.title||shortId(m.id))+'</span>'+
     '<span class="m-state '+esc(cls)+'">'+esc(m.state||"idle")+'</span>'+
     '<button class="btn small role-edit-btn" data-member="'+esc(m["key"])+'" title="设角色、模型与权限">⚙️ 配置</button></div>'+
-    '<div class="member-role-row member-badges">'+roleBadgeHtml(role)+permBadgeHtml(m)+modelTagHtml(m)+'</div>'+
+    '<div class="member-role-row member-badges">'+roleBadgeHtml(role)+permBadgeHtml(m)+modelTagHtml(m)+reasoningBadgeHtml(m)+'</div>'+
     '<div class="role-editor hidden" data-member="'+esc(m["key"])+'">'+
     '<div class="config-section"><div class="config-title">角色</div>'+
     '<div class="role-presets">'+presets+'</div>'+
@@ -1765,6 +1795,9 @@ function memberCardHtml(m){
     '<input class="role-input model-input" maxlength="80" placeholder="模型名（≤80 字，留空=自动探测）">'+
     '<button class="btn small model-clear-btn" type="button">清空</button>'+
     '<div class="config-note">Codex 冷唤醒实效，其余桌面工具以客户端当前模型为准</div></div>'+
+    '<div class="config-section"><div class="config-title">推理强度</div>'+
+    '<div class="reasoning-effort-row">'+reasoningEffortSelectHtml(m)+'</div>'+
+    '<div class="config-note">Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准</div></div>'+
     '<div class="config-section"><div class="config-title">权限治理</div>'+
     '<div class="perm-presets">'+
     '<button class="btn small perm-preset" type="button" data-preset="admin">👑 主控</button>'+
@@ -1803,6 +1836,40 @@ function refreshMessageMemberNames(members){
     });
   });
 }
+function updateMemberCardDom(card,m,cursors){
+  var key=(m&&m["key"])||"";
+  var t=card.querySelector(".m-title");if(t)t.textContent=m.title||shortId(m.id);
+  var st=card.querySelector(".m-state");
+  if(st){st.textContent=m.state||"idle";st.className="m-state st-"+(m.state||"idle");}
+  var cwd=card.querySelector(".m-cwd");if(cwd)cwd.textContent=cleanCwd(m.cwd)||"（未发现工作目录）";
+  var ack=card.querySelector(".m-ack");if(ack)ack.textContent="ack "+((cursors||{})[key]||m.ack||0);
+  var roleEl=card.querySelector(".member-role-row .role-badge");
+  if(roleEl){
+    var rr=resolveMemberRole(m);var rst=roleStyle(rr);
+    roleEl.textContent=rst.icon+" "+rr;roleEl.className="role-badge "+rst.cls;
+  }
+  var permEl=card.querySelector(".member-role-row .perm-badge");
+  if(permEl){
+    var pp=memberPermissions(m);
+    permEl.textContent=PERM_LABELS[pp.accessLevel]||PERM_LABELS.member;
+    permEl.className="perm-badge perm-"+pp.accessLevel;
+  }
+  var modelEl=card.querySelector(".member-role-row .model-tag");
+  if(modelEl)modelEl.textContent=modelLabel(m);
+  var effortEl=card.querySelector(".member-role-row .reasoning-tag");
+  if(effortEl){
+    var rv=reasoningEffortValue(m);
+    if(rv){
+      effortEl.textContent="⚡ "+rv;
+      if(effortEl.removeAttribute)effortEl.removeAttribute("hidden");
+      else effortEl.hidden=false;
+    }else{
+      effortEl.textContent="";
+      if(effortEl.setAttribute)effortEl.setAttribute("hidden","");
+      else effortEl.hidden=true;
+    }
+  }
+}
 function updateMemberCards(members,cursors){
   if(!members)return;
   state.members=members;
@@ -1827,24 +1894,7 @@ function updateMemberCards(members,cursors){
     if(!card){
       list.insertAdjacentHTML("beforeend",memberCardHtml(m));
     }else{
-      var t=card.querySelector(".m-title");if(t)t.textContent=m.title||shortId(m.id);
-      var st=card.querySelector(".m-state");
-      if(st){st.textContent=m.state||"idle";st.className="m-state st-"+(m.state||"idle");}
-      var cwd=card.querySelector(".m-cwd");if(cwd)cwd.textContent=cleanCwd(m.cwd)||"（未发现工作目录）";
-      var ack=card.querySelector(".m-ack");if(ack)ack.textContent="ack "+((cursors||{})[key]||m.ack||0);
-      var roleEl=card.querySelector(".member-role-row .role-badge");
-      if(roleEl){
-        var rr=resolveMemberRole(m);var rst=roleStyle(rr);
-        roleEl.textContent=rst.icon+" "+rr;roleEl.className="role-badge "+rst.cls;
-      }
-      var permEl=card.querySelector(".member-role-row .perm-badge");
-      if(permEl){
-        var pp=memberPermissions(m);
-        permEl.textContent=PERM_LABELS[pp.accessLevel]||PERM_LABELS.member;
-        permEl.className="perm-badge perm-"+pp.accessLevel;
-      }
-      var modelEl=card.querySelector(".member-role-row .model-tag");
-      if(modelEl)modelEl.textContent=modelLabel(m);
+      updateMemberCardDom(card,m,cursors);
     }
   });
   list.querySelectorAll(".member-card").forEach(function(card){
@@ -2072,6 +2122,30 @@ async function refreshCurrentRoom(){
     var live=$("liveText");if(live)live.textContent="刷新失败："+e.message;
   }
 }
+function readMemberConfigEditor(editor){
+  if(!editor)return null;
+  var roleInput=editor.querySelector(".role-input:not(.model-input)");
+  var sModelInput=editor.querySelector(".model-input");
+  var effortSel=editor.querySelector(".reasoning-effort-select");
+  var checks={};
+  editor.querySelectorAll(".perm-toggle").forEach(function(cb){
+    checks[cb.getAttribute("data-perm")]=!!cb.checked;
+  });
+  var perms={
+    accessLevel:deriveAccessLevel(checks.canSend,checks.canMentionAll,checks.allowResume),
+    canSend:!!checks.canSend,
+    canMentionAll:!!checks.canMentionAll,
+    allowResume:!!checks.allowResume
+  };
+  var cfg={model:((sModelInput&&sModelInput.value)||"").trim(),
+    push:!!checks.push,permissions:perms};
+  if(effortSel){
+    cfg.reasoningEffort=reasoningEffortValue({reasoningEffort:effortSel.value});
+  }
+  var roleValue=((roleInput&&roleInput.value)||"").trim();
+  if(roleValue)cfg.role=roleValue;
+  return cfg;
+}
 async function saveMemberConfig(key,cfg){
   if(!state.room)return false;
   var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
@@ -2093,6 +2167,7 @@ async function saveMemberConfig(key,cfg){
       m.displayRole=data.displayRole||data.role;
       m.model=data.model||"";
       m.configuredModel=data.model||"";
+      m.reasoningEffort=data.reasoningEffort||"";
       m.push=data.push!==false;
       if(data.permissions)m.permissions=data.permissions;
       if(data.accessLevel)m.accessLevel=data.accessLevel;
@@ -2579,6 +2654,8 @@ function bindEvents(){
           editor.setAttribute("data-access-level",perms.accessLevel);
           var modelSel=editor.querySelector(".model-preset-select");
           if(modelSel)setModelSelectValue(modelSel,modelInput?modelInput.value:"");
+          var effortSel=editor.querySelector(".reasoning-effort-select");
+          if(effortSel)effortSel.value=reasoningEffortValue(em);
           loadModels(false);
           inp.focus();
         }
@@ -2607,22 +2684,8 @@ function bindEvents(){
     if(saveRole){
       var sEditor=saveRole.closest(".role-editor");
       if(!sEditor)return;
-      var roleInput=sEditor.querySelector(".role-input:not(.model-input)");
-      var sModelInput=sEditor.querySelector(".model-input");
-      var checks={};
-      sEditor.querySelectorAll(".perm-toggle").forEach(function(cb){
-        checks[cb.getAttribute("data-perm")]=!!cb.checked;
-      });
-      var perms={
-        accessLevel:deriveAccessLevel(checks.canSend,checks.canMentionAll,checks.allowResume),
-        canSend:!!checks.canSend,
-        canMentionAll:!!checks.canMentionAll,
-        allowResume:!!checks.allowResume
-      };
-      var cfg={model:((sModelInput&&sModelInput.value)||"").trim(),
-        push:!!checks.push,permissions:perms};
-      var roleValue=((roleInput&&roleInput.value)||"").trim();
-      if(roleValue)cfg.role=roleValue;
+      var cfg=readMemberConfigEditor(sEditor);
+      if(!cfg)return;
       saveMemberConfig(saveRole.getAttribute("data-member"),cfg);
       return;
     }
