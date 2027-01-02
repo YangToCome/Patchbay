@@ -250,7 +250,7 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `.model-preset-select` 与快捷胶囊（含已配置 `m.model`，带缓存并随刷新目录刷新；无模型时提示
   「未探测到该工具的本地模型，可直接手动输入」）。成员 `⚙️ 配置` 的模型下方另有「推理强度」下拉
   （自动 / 低 (low) / 中 (medium) / 高 (high) / 超高 (xhigh) / 极限 (max)），固定提示
-  「Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准」，仅 Codex 冷唤醒透传；保存配置就地更新卡片。原生桌面客户端（v0.4.2）：
+  「Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准」，仅 Codex 冷唤醒透传；保存配置就地更新卡片。原生桌面客户端（v0.4.3）：
   `desktop/` 是 Tauri v2（Rust）Windows/macOS/Linux 三端外壳，100% 复用本机监控台，不改变 Python CLI 零依赖。
   启动时按 `PATCHBAY_ROOT`、
   `~/.hcb/desktop.json` 的 `repoRoot`（`hcb room ui` 启动时写入）、exe/cwd 向上探测 `hcb.py` 的优先级
@@ -267,8 +267,8 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `tauri.macos.conf.json`（dmg/app）、`tauri.linux.conf.json`（deb/appimage）；`.github/workflows/release-desktop.yml`
   在三端跑 Python unittest + cargo test，并在 `v*` 标签或 `workflow_dispatch` 构建上传三端安装包。
   构建：Rust 1.92+ 与 MSVC Build Tools（Windows），在 `desktop/` 运行 `npx @tauri-apps/cli@2 build`（或
-  `cargo build --release` 便携版）。v0.4.2 GitHub
-  Release 附件：`Patchbay_0.4.2_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.2_x64_en-US.msi`（MSI）、
+  `cargo build --release` 便携版）。v0.4.3 GitHub
+  Release 附件：`Patchbay_0.4.3_x64-setup.exe`（NSIS 安装包，推荐）、`Patchbay_0.4.3_x64_en-US.msi`（MSI）、
   `patchbay-desktop.exe`（便携版），以及 GitHub Actions 三端构建的 macOS `dmg`/`app`（aarch64、x64）与
   Linux `deb`/`AppImage`（x64）；目标机需 Python 3.9+ 与仓库源码，exe 在仓库外时用 `PATCHBAY_ROOT` 指向
   含 `hcb.py` 的目录，或先运行一次 `hcb room ui` 让 `~/.hcb/desktop.json` 记录仓库路径。构建产物

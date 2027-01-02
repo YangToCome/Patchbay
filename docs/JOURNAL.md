@@ -8,6 +8,16 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第四十轮：v0.4.3 —— Codex 桌面队列旧 CLI 回退（2027-01-02，已发布）
+
+**现场记录**：`patchbay-lab` 实测中，`hcb room send` 扇出到正开在 Codex Desktop 的线程（`codex-queue`）时，PATH 上的旧版 `codex` CLI 对 `codex queue --thread <id> --message <text>` 打印 `error: unexpected argument '--thread' found` 并以退出码 2 结束，回执记为 `codex_queue_failed`（seq=10）；改用 Windows 应用包登记的桌面版 `codex.exe` 后同一命令被接受并消费，后续 seq 17/23/24 恢复 `queued`/`sent`（`codex-queue`）。
+
+**修复**：`native/native-send.py` 新增 `_desktop_queue_exe()`：Windows 下用系统 PowerShell 读取 `(Get-AppxPackage -Name OpenAI.Codex).InstallLocation`，定位 `<InstallLocation>\app\resources\codex.exe`；`queue_codex()` 仅在返回码 2 且 stderr 含 `unexpected argument '--thread'` 时以桌面 CLI 重试同一命令（与首次二进制相同则不重试），其他错误原样返回、绝不重发。`tests/test_codex_queue.py` 新增两条用例：旧 CLI 解析拒绝时回退桌面 CLI 并判 `sent`；其他排队错误不触发重试。工作分支 `fix/codex-queue-desktop-cli`（`test(send)` → `fix(send)` 两个原子提交）经 `--no-ff` 合并回 `main`（`merge(send): fix/codex-queue-desktop-cli → main`）。
+
+**验证**：修复前新增 2 条测试报错（缺少 `_desktop_queue_exe`），修复后 `python -m unittest discover -s tests -p "test_codex_queue.py"` 19 项通过；`PYTHONUTF8=1 python -m unittest discover -s tests` 497 项通过（47.7s）；`python -m py_compile native/native-send.py`；`git diff --check` 通过；`python hcb.py --version` 输出 `hcb 0.4.3`。
+
+**发布**：发布分支 `release/v0.4.3` 以 `release(version): bump to v0.4.3` 提交，经 `--no-ff` 合并回 `main`（`merge(release): release/v0.4.3 → main`）并删除分支；创建 annotated tag `v0.4.3`，推送 `main` 与标签，由 `.github/workflows/release-desktop.yml` 三端测试并自动构建上传桌面安装包。
+
 ## 第三十九轮：v0.4.2 正式发布与三端自动打包（2027-01-02，已发布）
 
 **发布内容**：将 `hcb.py:__version__` 升级为 `0.4.2`，同步 `desktop/src-tauri/Cargo.toml`、`desktop/src-tauri/tauri.conf.json`、`desktop/package.json` 与 `desktop/src-tauri/Cargo.lock` 根包为 `0.4.2`；`CHANGELOG.md` 定版 `## [0.4.2] - 2027-01-02`，涵盖本机真实模型动态发现 `GET /api/models`、Windows/macOS/Linux 三端兼容与 GitHub Actions 三端自动构建流水线、WorkBuddy/CodeBuddy 冷唤醒 runner 鉴权自动选择修复，以及成员推理强度配置与 Codex 冷唤醒 `--codex-reasoning-effort` 透传。双语 README 徽章、当前版本、升级标签与桌面安装包指引同步到 v0.4.2；`skill/SKILL*.md` 同步版本与桌面附件名，`python scripts/install-skills.py` 保持 11 个本地技能目录一致。
