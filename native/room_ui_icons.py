@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Self-contained, offline vector marks used by the room UI avatars."""
+"""Self-contained, offline platform icons used by the room UI avatars."""
+
+import os
+
+
+_ICON_ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "assets", "platform-icons")
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 def _icon(background, artwork):
@@ -69,6 +76,26 @@ PLATFORM_ICONS = {
         '<path d="M24 24c.8-6.2 5.3-9.7 11.1-9.7 6.3 0 10.8 3.8 10.8 9.1 0 4.5-2.1 6.8-6.9 9.8-3.5 2.2-4.7 4.1-4.7 7.7" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>'
         '<circle cx="34" cy="49" r="2.8" fill="#fff"/>'),
 }
+
+
+def platform_icon_asset(platform):
+    """Return (bytes, content type) for a known platform icon.
+
+    Packaged PNGs take precedence. Missing files or invalid PNG signatures
+    use the built-in SVG fallback so every known platform remains offline-capable.
+    """
+    svg = PLATFORM_ICONS.get(platform)
+    if svg is None:
+        return None
+    path = os.path.join(_ICON_ASSET_DIR, platform + ".png")
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        data = b""
+    if data.startswith(_PNG_MAGIC):
+        return data, "image/png"
+    return svg.encode("utf-8"), "image/svg+xml; charset=utf-8"
 
 
 def platform_icon_svg(platform):

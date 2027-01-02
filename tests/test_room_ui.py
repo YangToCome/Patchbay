@@ -3267,6 +3267,21 @@ class AvatarApiTests(_UICase):
         status, _ = self.get("/api/platform-icon/not-a-platform")
         self.assertEqual(status, 404)
 
+    def test_missing_or_invalid_png_uses_svg_fallback(self):
+        icons = self.ui.icons_module()
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(icons, "_ICON_ASSET_DIR", directory):
+                for content in (None, b"not a png"):
+                    with self.subTest(content=content):
+                        if content is not None:
+                            with open(os.path.join(directory, "claude.png"), "wb") as fh:
+                                fh.write(content)
+                        status, content_type, body = self.get_bytes(
+                            "/api/platform-icon/claude")
+                        self.assertEqual(status, 200)
+                        self.assertEqual(content_type, "image/svg+xml; charset=utf-8")
+                        self.assertIn(b"<svg", body)
+
     def test_member_avatar_upload_serves_bytes_and_enriches_cards_and_events(self):
         png = self._png()
         status, data = self.post_json(
