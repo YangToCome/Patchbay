@@ -10,6 +10,7 @@ Covers branch ``feature/room-standalone-ui-window``:
 - Edge/Chrome --app independent window launcher with webbrowser fallback
 - CLI aliases ui/view/window parse and --help exits zero
 """
+import base64
 import http.client
 import json
 import os
@@ -152,6 +153,9 @@ class _UICase(unittest.TestCase):
         status, body = self.get(path)
         return status, json.loads(body)
 
+    def _origin(self):
+        return "http://127.0.0.1:%d" % self.port
+
     def post_json(self, path, payload, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -209,6 +213,12 @@ class _UICase(unittest.TestCase):
             "updateComposerWakeState:updateComposerWakeState};"
             # 新增钩子按条件导出：缺失时既有探针仍能运行，新增用例显式失败（TDD RED）
             "if(typeof cleanCwd==='function')globalThis.__ui.cleanCwd=cleanCwd;"
+            "if(typeof avatarUrl==='function')globalThis.__ui.avatarUrl=avatarUrl;"
+            "if(typeof avatarHtml==='function')globalThis.__ui.avatarHtml=avatarHtml;"
+            "if(typeof platformIconUrl==='function')globalThis.__ui.platformIconUrl=platformIconUrl;"
+            "if(typeof uploadMemberAvatar==='function')globalThis.__ui.uploadMemberAvatar=uploadMemberAvatar;"
+            "if(typeof resetMemberAvatar==='function')globalThis.__ui.resetMemberAvatar=resetMemberAvatar;"
+            "if(typeof postMemberAvatar==='function')globalThis.__ui.postMemberAvatar=postMemberAvatar;"
             "if(typeof setCatalogPlatform==='function')globalThis.__ui.setCatalogPlatform=setCatalogPlatform;"
             "if(typeof refreshCatalogView==='function')globalThis.__ui.refreshCatalogView=refreshCatalogView;"
             "if(typeof renderPlatFilters==='function')globalThis.__ui.renderPlatFilters=renderPlatFilters;"
@@ -254,6 +264,8 @@ const __classList = {
 };
 globalThis.document = {
   addEventListener: function(){},
+  querySelector: function(){return null;},
+  querySelectorAll: function(){return [];},
   getElementById: function(id){
     if(id === "rightPanel") return {classList: __classList};
     return __els[id] || null;
@@ -1980,7 +1992,13 @@ if(h.indexOf('class="msg-body md"') < 0) throw new Error('msg-body not markdown-
 if(h.indexOf('<strong>重点</strong>') < 0) throw new Error('bold not rendered: ' + h);
 if(h.indexOf('md-code-lang">python<') < 0) throw new Error('code fence not rendered: ' + h);
 if(h.indexOf('&lt;x&gt;') < 0) throw new Error('code content not escaped: ' + h);
-if(h.indexOf('<img') >= 0) throw new Error('xss leaked through eventHtml: ' + h);
+const avatarImgs = h.split("<img").length - 1;
+if(avatarImgs !== 1 || h.indexOf('class="avatar-img" src="/api/platform-icon/claude"') < 0){
+  throw new Error('avatar must be one local, fixed-source image: ' + h);
+}
+if(h.indexOf('&lt;img src=x onerror=alert(1)&gt;') < 0){
+  throw new Error('untrusted image markup was not escaped: ' + h);
+}
 console.log('OK');
 """
         self.run_ui_probe(probe)
@@ -3176,6 +3194,244 @@ class ModelDiscoveryApiTests(_UICase):
         self.assertIn("gpt-6.1-terra", data["all"])
         self.assertIn("claude-opus-4-6", data["all"])
         self.assertIn("gemini-4-neon-low", data["all"])
+
+
+class AvatarApiTests(_UICase):
+    def test_platform_icon_route_serves_offline_svg_for_all_platforms(self):
+        expected = {
+            "agy", "claude", "codex", "workbuddy", "zcode",
+            "dsh", "minimax", "opencode", "stepcode", "pi", "user",
+            "unknown",
+        }
+        self.assertTrue(expected.issubset(set(self.ui.PLATFORM_LABELS)))
+        for platform in sorted(expected):
+            with self.subTest(platform=platform):
+                status, body = self.get("/api/platform-icon/" + platform)
+                self.assertEqual(status, 200)
+                self.assertIn("<svg", body)
+                self.assertNotIn("<script", body)
+                self.assertNotIn("<image", body)
+                self.assertNotIn("href=", body)
+        status, _ = self.get("/api/platform-icon/not-a-platform")
+        self.assertEqual(status, 404)
+
+    def test_member_avatar_upload_serves_bytes_and_enriches_cards_and_events(self):
+        png = bytes.fromhex("89504e470d0a1a0a") + b"avatar-png-payload"
+        status, data = self.post_json(
+            "/api/rooms/demo/member-avatar",
+            {"member": "claude:" + self.claude_sid,
+             "dataUrl": "data:image/png;base64," +
+                        base64.b64encode(png).decode("ascii")},
+            {"Origin": self._origin()})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["avatar"].startswith(
+            "/api/rooms/demo/avatars/claude_"))
+        self.assertIn(".png?v=", data["avatar"])
+        status, room = self.get_json("/api/rooms/demo")
+        self.assertEqual(status, 200)
+        member = next(m for m in room["members"]
+                      if m["key"] == "claude:" + self.claude_sid)
+        self.assertEqual(member["avatarUrl"], data["avatar"])
+        event = next(e for e in room["events"]
+                     if e["from"] == "claude:" + self.claude_sid)
+        self.assertEqual(event["avatarUrl"], data["avatar"])
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", data["avatar"])
+        response = conn.getresponse()
+        raw = response.read()
+        content_type = response.getheader("Content-Type")
+        conn.close()
+        self.assertEqual(response.status, 200)
+        self.assertIn("image/png", content_type)
+        self.assertEqual(raw, png)
+
+        status, reset = self.post_json(
+            "/api/rooms/demo/member-avatar",
+            {"member": "claude:" + self.claude_sid, "reset": True},
+            {"Origin": self._origin()})
+        self.assertEqual(status, 200, reset)
+        self.assertEqual(reset["avatar"], "")
+        status, room = self.get_json("/api/rooms/demo")
+        member = next(m for m in room["members"]
+                      if m["key"] == "claude:" + self.claude_sid)
+        self.assertEqual(member["avatarUrl"], "/api/platform-icon/claude")
+
+    def test_member_avatar_accepts_all_allowed_formats(self):
+        samples = (
+            ("image/png", ".png", bytes.fromhex("89504e470d0a1a0a")),
+            ("image/jpeg", ".jpg", b"\xff\xd8\xff\xd9"),
+            ("image/webp", ".webp", b"RIFF\x04\x00\x00\x00WEBP"),
+            ("image/gif", ".gif", b"GIF89a"),
+        )
+        for mime, extension, raw in samples:
+            with self.subTest(mime=mime):
+                status, data = self.post_json(
+                    "/api/rooms/demo/member-avatar",
+                    {"member": "agy:" + self.agy_sid,
+                     "mime": mime,
+                     "base64": base64.b64encode(raw).decode("ascii")},
+                    {"Origin": self._origin()})
+                self.assertEqual(status, 200, data)
+                self.assertTrue(data["avatar"].endswith(extension +
+                                                       "?v=" + data["avatar"].rsplit("?v=", 1)[-1]))
+
+    def test_member_avatar_rejects_bad_mime_magic_size_member_and_origin(self):
+        origin = self._origin()
+        cases = (
+            ({"member": "claude:" + self.claude_sid, "mime": "image/svg+xml",
+              "base64": base64.b64encode(b"<svg/>").decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/png",
+              "base64": base64.b64encode(b"not a png").decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/png",
+              "base64": "%%%"}, 400),
+            ({"member": "missing:member", "mime": "image/png",
+              "base64": base64.b64encode(b"\\x89PNG\\r\\n\\x1a\\n").decode("ascii")}, 403),
+            ({"member": "claude:" + self.claude_sid, "reset": "yes"}, 400),
+        )
+        for payload, expected in cases:
+            with self.subTest(payload=payload):
+                status, _ = self.post_json(
+                    "/api/rooms/demo/member-avatar", payload,
+                    {"Origin": origin})
+                self.assertEqual(status, expected)
+        status, _ = self.post_json(
+            "/api/rooms/demo/member-avatar",
+            {"member": "claude:" + self.claude_sid, "reset": True},
+            {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        too_big = b"\\x89PNG\\r\\n\\x1a\\n" + b"x" * (2 * 1024 * 1024)
+        status, data = self.post_json(
+            "/api/rooms/demo/member-avatar",
+            {"member": "claude:" + self.claude_sid, "mime": "image/png",
+             "base64": base64.b64encode(too_big).decode("ascii")},
+            {"Origin": origin})
+        self.assertEqual(status, 400, data)
+
+    def test_member_avatar_get_refuses_traversal_and_missing_file(self):
+        for path in (
+                "/api/rooms/demo/avatars/%2e%2e%2fmeta.json",
+                "/api/rooms/demo/avatars/..%5cmeta.json",
+                "/api/rooms/missing/avatars/claude_c1.png"):
+            with self.subTest(path=path):
+                status, _ = self.get(path)
+                self.assertIn(status, (400, 404))
+
+
+class AvatarUiTests(_UICase):
+    def test_platform_and_custom_avatars_render_in_messages_and_member_cards(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in (
+                "avatar-img", "member-avatar", "avatar-preview",
+                "member-avatar-file", "上传头像", "恢复默认 Logo",
+                "/api/platform-icon/", "/member-avatar"):
+            self.assertIn(token, html)
+        probe = r"""
+(function(){
+const ui = globalThis.__ui;
+if(typeof ui.avatarUrl !== "function" || typeof ui.avatarHtml !== "function"){
+  throw new Error("avatar helpers missing");
+}
+const fallback = ui.avatarUrl({platform:"codex"});
+if(fallback !== "/api/platform-icon/codex") throw new Error("platform fallback wrong: " + fallback);
+const custom = "/api/rooms/demo/avatars/claude_s1-a1b2c3d4e5f6.png?v=123";
+if(ui.avatarUrl({platform:"claude",avatarUrl:custom}) !== custom){
+  throw new Error("custom avatar url ignored");
+}
+ui.state.room="demo";
+ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",title:"Claude",
+  role:"member",displayRole:"协作成员",avatarUrl:custom,push:true,state:"idle",ack:0}];
+const event=ui.eventHtml({seq:1,from:"claude:s1",tsMs:1798514188000,body:"hi",deliveries:[]});
+if(event.indexOf('class="avatar-img"')<0||event.indexOf(custom)<0){
+  throw new Error("message custom avatar missing: "+event);
+}
+const cardHtml=ui.memberCardHtml(ui.state.members[0]);
+for(const token of ["member-avatar","avatar-preview","member-avatar-file",
+                    "上传头像","恢复默认 Logo",custom]){
+  if(cardHtml.indexOf(token)<0)throw new Error("member avatar UI missing "+token);
+}
+const defaultCard=ui.memberCardHtml({key:"codex:t1",platform:"codex",id:"t1",
+  title:"Codex",role:"member",state:"idle"});
+if(defaultCard.indexOf("/api/platform-icon/codex")<0){
+  throw new Error("member card default icon missing");
+}
+console.log("OK");
+})();
+"""
+        self.run_ui_probe(probe)
+
+    def test_avatar_refresh_updates_existing_card_and_message_without_closing_details(self):
+        probe = r"""
+(function(){
+const ui=globalThis.__ui;
+if(typeof ui.updateMemberCardDom!=="function")throw new Error("member update helper missing");
+const oldUrl="/api/platform-icon/claude";
+const newUrl="/api/rooms/demo/avatars/claude_s1-a1b2c3d4e5f6.png?v=456";
+const image={src:oldUrl,setAttribute:function(k,v){if(k==="src")this.src=v;}};
+const preview={src:oldUrl,setAttribute:function(k,v){if(k==="src")this.src=v;}};
+const nodes={
+  ".m-title":{textContent:""},".m-state":{textContent:"",className:""},
+  ".m-cwd":{textContent:""},".m-ack":{textContent:""},
+  ".member-role-row .role-badge":{textContent:"",className:""},
+  ".member-role-row .perm-badge":{textContent:"",className:""},
+  ".member-role-row .model-tag":{textContent:""},
+  ".member-role-row .reasoning-tag":{textContent:"",hidden:true,
+    setAttribute:function(){this.hidden=true;},removeAttribute:function(){this.hidden=false;}},
+  ".member-avatar .avatar-img":image,
+  ".avatar-preview .avatar-img":preview
+};
+const details={open:true};
+const card={_details:details,querySelector:function(sel){return nodes[sel]||null;}};
+ui.updateMemberCardDom(card,{key:"claude:s1",platform:"claude",id:"s1",
+  role:"member",push:true,state:"idle",avatarUrl:newUrl},{});
+if(image.src!==newUrl||preview.src!==newUrl)throw new Error("avatar views not refreshed");
+if(details.open!==true)throw new Error("expanded details closed by avatar update");
+console.log("OK");
+})();
+"""
+        self.run_ui_probe(probe)
+
+    def test_avatar_upload_and_reset_send_local_api_payloads(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui;
+if(typeof ui.uploadMemberAvatar!=="function"||typeof ui.resetMemberAvatar!=="function"){
+  throw new Error("avatar actions missing");
+}
+ui.state.room="demo";
+ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",
+  avatarUrl:"/api/platform-icon/claude"}];
+let requests=[];
+globalThis.FileReader=function(){
+  this.readAsDataURL=function(file){this.result=file.dataUrl;this.onload();};
+};
+globalThis.fetch=async function(url,opts){
+  requests.push({url:url,payload:JSON.parse(opts.body)});
+  const payload=requests[requests.length-1].payload;
+  const avatar=payload.reset?"":"/api/rooms/demo/avatars/claude_s1-a1b2c3d4e5f6.png?v=789";
+  return {ok:true,json:async function(){return {ok:true,avatar:avatar,
+    avatarUrl:avatar||"/api/platform-icon/claude"};}};
+};
+const file={size:100,type:"image/png",dataUrl:"data:image/png;base64,iVBORw0KGgo="};
+if(await ui.uploadMemberAvatar("claude:s1",file)!==true)throw new Error("upload failed");
+if(requests.length!==1||requests[0].url!=="/api/rooms/demo/member-avatar"||
+   requests[0].payload.member!=="claude:s1"||requests[0].payload.dataUrl!==file.dataUrl){
+  throw new Error("upload payload wrong: "+JSON.stringify(requests));
+}
+if(ui.state.members[0].avatarUrl.indexOf("/api/rooms/demo/avatars/")!==0){
+  throw new Error("local member state did not update");
+}
+if(await ui.resetMemberAvatar("claude:s1")!==true)throw new Error("reset failed");
+if(requests.length!==2||requests[1].payload.reset!==true||
+   ui.state.members[0].avatarUrl!=="/api/platform-icon/claude"){
+  throw new Error("reset payload/state wrong: "+JSON.stringify(requests));
+}
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
 
 
 class DynamicModelUiTests(_UICase):
