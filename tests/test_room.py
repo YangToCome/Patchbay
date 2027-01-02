@@ -676,6 +676,37 @@ class RoomGovernanceTests(_RoomCase):
         with self.assertRaises(self.room.RoomError):
             self.room.set_member_config("missing", "claude:id2", role="主控")
 
+    def test_set_member_config_persists_reasoning_effort_and_clears(self):
+        self.assertEqual(self.room.VALID_REASONING_EFFORTS,
+                         ("", "low", "medium", "high", "xhigh", "max"))
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "id2"},
+        ])
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", reasoning_effort="high")
+        self.assertEqual(entry["reasoningEffort"], "high")
+        persisted = self.room.read_meta("gov")["members"][0]
+        self.assertEqual(persisted["reasoningEffort"], "high")
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", reasoning_effort="max")
+        self.assertEqual(entry["reasoningEffort"], "max")
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", reasoning_effort="")
+        self.assertEqual(entry["reasoningEffort"], "")
+        persisted = self.room.read_meta("gov")["members"][0]
+        self.assertEqual(persisted["reasoningEffort"], "")
+        # model/other fields remain untouched when only effort changes
+        self.assertEqual(persisted["role"], "member")
+
+    def test_set_member_config_validates_reasoning_effort(self):
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "id2"},
+        ])
+        for bad in ("ultra", "HIGH", " high", "high ", 1, True, []):
+            with self.subTest(bad=bad), self.assertRaises(self.room.RoomError):
+                self.room.set_member_config(
+                    "gov", "claude:id2", reasoning_effort=bad)
+
     def test_send_permission_guards(self):
         self.room.create_room("gov", members=[
             {"platform": "claude", "id": "obs",

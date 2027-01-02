@@ -108,6 +108,33 @@ class HybridRoomTests(unittest.TestCase):
                                   dict(resume=True, body='hi'))
         self.assertNotIn('--codex-model', calls[1])
 
+    def test_codex_resume_passes_configured_reasoning_effort(self):
+        calls = []
+
+        def run(cmd, body, **kwargs):
+            calls.append(cmd)
+            if '--codex-resume' in cmd:
+                return dict(status='sent', channel='codex-exec-resume')
+            return dict(status='failed', detail=dict(reason='daemon_unreachable'))
+
+        with mock.patch.object(self.hcb, '_room_run_child', side_effect=run):
+            result = self.hcb._room_pusher(
+                dict(platform='codex', id='abc', model='gpt-6',
+                     reasoningEffort='high'),
+                dict(resume=True, body='hi'))
+        self.assertEqual(result['delivery'], 'sent')
+        resume = calls[1]
+        self.assertEqual(resume[resume.index('--codex-reasoning-effort') + 1],
+                         'high')
+        self.assertEqual(resume[resume.index('--codex-model') + 1], 'gpt-6')
+
+        calls.clear()
+        with mock.patch.object(self.hcb, '_room_run_child', side_effect=run):
+            self.hcb._room_pusher(
+                dict(platform='codex', id='abc', reasoningEffort=''),
+                dict(resume=True, body='hi'))
+        self.assertNotIn('--codex-reasoning-effort', calls[1])
+
     def test_room_send_exposes_cold_codex_visibility_note(self):
         import contextlib
         import io

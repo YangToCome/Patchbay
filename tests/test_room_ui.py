@@ -232,6 +232,10 @@ class _UICase(unittest.TestCase):
             "if(typeof memberModelOptions==='function')globalThis.__ui.memberModelOptions=memberModelOptions;"
             "if(typeof modelPickerHtml==='function')globalThis.__ui.modelPickerHtml=modelPickerHtml;"
             "if(typeof refreshModelPickers==='function')globalThis.__ui.refreshModelPickers=refreshModelPickers;"
+            "if(typeof reasoningBadgeHtml==='function')globalThis.__ui.reasoningBadgeHtml=reasoningBadgeHtml;"
+            "if(typeof reasoningEffortSelectHtml==='function')globalThis.__ui.reasoningEffortSelectHtml=reasoningEffortSelectHtml;"
+            "if(typeof readMemberConfigEditor==='function')globalThis.__ui.readMemberConfigEditor=readMemberConfigEditor;"
+            "if(typeof updateMemberCardDom==='function')globalThis.__ui.updateMemberCardDom=updateMemberCardDom;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -2774,33 +2778,47 @@ class GovernanceApiTests(_UICase):
         self.room.create_room("team", members=[
             {"platform": "claude", "id": "c1"},
         ])
+        status, detail = self.get_json("/api/rooms/team")
+        self.assertEqual(detail["members"][0]["reasoningEffort"], "")
         origin = self._origin()
         status, data = self.post_json(
             "/api/rooms/team/member-config",
             {"member": "claude:c1", "role": "首相", "model": "gpt-5.4",
+             "reasoningEffort": "high",
              "push": False, "permissions": {"accessLevel": "observer"}},
             {"Origin": origin})
         self.assertEqual(status, 200, data)
         self.assertEqual(data["member"], "claude:c1")
         self.assertEqual(data["role"], "首相")
         self.assertEqual(data["model"], "gpt-5.4")
+        self.assertEqual(data["reasoningEffort"], "high")
+        self.assertEqual(data["memberConfig"]["reasoningEffort"], "high")
+        self.assertEqual(data["detail"]["reasoningEffort"], "high")
         self.assertFalse(data["push"])
         self.assertEqual(data["permissions"]["accessLevel"], "observer")
         self.assertFalse(data["permissions"]["canSend"])
         persisted = self.room.read_meta("team")["members"][0]
         self.assertEqual(persisted["role"], "首相")
         self.assertEqual(persisted["model"], "gpt-5.4")
+        self.assertEqual(persisted["reasoningEffort"], "high")
         self.assertFalse(persisted["push"])
         self.assertEqual(persisted["permissions"]["accessLevel"], "observer")
         status, detail = self.get_json("/api/rooms/team")
         member = detail["members"][0]
         self.assertEqual(member["model"], "gpt-5.4")
+        self.assertEqual(member["reasoningEffort"], "high")
         self.assertEqual(member["permissions"]["accessLevel"], "observer")
         status, data = self.post_json(
             "/api/rooms/team/member-config",
-            {"member": "claude:c1", "model": ""}, {"Origin": origin})
+            {"member": "claude:c1", "model": "", "reasoningEffort": ""},
+            {"Origin": origin})
         self.assertEqual(status, 200, data)
         self.assertEqual(data["model"], "")
+        self.assertEqual(data["reasoningEffort"], "")
+        persisted = self.room.read_meta("team")["members"][0]
+        self.assertEqual(persisted["reasoningEffort"], "")
+        status, detail = self.get_json("/api/rooms/team")
+        self.assertEqual(detail["members"][0]["reasoningEffort"], "")
         status, data = self.post_json(
             "/api/rooms/team/member-role",
             {"member": "claude:c1", "role": "主控"}, {"Origin": origin})
@@ -2824,6 +2842,9 @@ class GovernanceApiTests(_UICase):
                 {"member": "claude:c1", "role": "超" * 41},
                 {"member": "claude:c1", "model": "x" * 81},
                 {"member": "claude:c1", "model": 123},
+                {"member": "claude:c1", "reasoningEffort": "ultra"},
+                {"member": "claude:c1", "reasoningEffort": "HIGH"},
+                {"member": "claude:c1", "reasoningEffort": 3},
                 {"member": "claude:c1", "push": "false"},
                 {"member": "claude:c1", "permissions": "observer"},
                 {"member": "claude:c1",
@@ -3207,6 +3228,119 @@ if(emptyCard.indexOf("未探测到该工具的本地模型，可直接手动输�
 if(emptyCard.indexOf("model-input") < 0) throw new Error("manual model input missing: " + emptyCard);
 console.log("OK");
 })().catch(function(e){ console.error(e); process.exit(1); });
+"""
+        self.run_ui_probe(probe)
+
+    def test_ui_member_reasoning_effort_controls_badge_and_editor_payload(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in (
+                "推理强度", "自动", "低 (low)", "中 (medium)", "高 (high)",
+                "超高 (xhigh)", "极限 (max)",
+                "Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准",
+                "reasoning-effort-select", "reasoningBadgeHtml",
+                "reasoning-tag", "readMemberConfigEditor",
+                "updateMemberCardDom", "reasoningEffort"):
+            self.assertIn(token, html, "reasoning effort token missing: %s" % token)
+        probe = r"""
+(function(){
+const ui = globalThis.__ui;
+if(typeof ui.reasoningBadgeHtml !== "function" ||
+   typeof ui.readMemberConfigEditor !== "function" ||
+   typeof ui.updateMemberCardDom !== "function"){
+  throw new Error("reasoning helpers not exported");
+}
+const withEffort = ui.memberCardHtml({key:"codex:t1",platform:"codex",id:"t1",
+  title:"任务",role:"member",state:"idle",model:"gpt-6.1-sol",
+  configuredModel:"gpt-6.1-sol",reasoningEffort:"high"});
+if(withEffort.indexOf('class="reasoning-effort-select"') < 0){
+  throw new Error("missing reasoning select: " + withEffort);
+}
+for(const pair of [["", "自动"], ["low", "低 (low)"], ["medium", "中 (medium)"],
+                   ["high", "高 (high)"], ["xhigh", "超高 (xhigh)"],
+                   ["max", "极限 (max)"]]){
+  const opt = '<option value="' + pair[0] + '"' +
+    (pair[0] === "high" ? " selected" : "") + '>' + pair[1] + '</option>';
+  if(withEffort.indexOf(opt) < 0) throw new Error("missing option: " + opt);
+}
+if(withEffort.indexOf("Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准") < 0){
+  throw new Error("missing transparency note");
+}
+const badge = ui.reasoningBadgeHtml({reasoningEffort:"high"});
+if(badge.indexOf('class="reasoning-tag"') < 0 || badge.indexOf("⚡ high") < 0 ||
+   badge.indexOf("hidden") >= 0){
+  throw new Error("reasoning badge wrong: " + badge);
+}
+const none = ui.reasoningBadgeHtml({reasoningEffort:""});
+if(none.indexOf('class="reasoning-tag"') < 0 || none.indexOf("hidden") < 0 ||
+   none.indexOf("⚡") >= 0){
+  throw new Error("empty reasoning badge wrong: " + none);
+}
+const noEffort = ui.memberCardHtml({key:"codex:t1",platform:"codex",id:"t1",
+  title:"任务",role:"member",state:"idle",model:"gpt-6.1-sol",
+  configuredModel:"gpt-6.1-sol"});
+if(noEffort.indexOf('title="推理强度" hidden') < 0){
+  throw new Error("default reasoning badge should be hidden: " + noEffort);
+}
+const roleField = {value:"主控"};
+const modelField = {value:"gpt-6.1-sol"};
+const effortField = {value:"xhigh"};
+const toggles = [
+  {getAttribute:function(){return "canSend";},checked:true},
+  {getAttribute:function(){return "canMentionAll";},checked:true},
+  {getAttribute:function(){return "push";},checked:true},
+  {getAttribute:function(){return "allowResume";},checked:true}
+];
+const editor = {
+  querySelector:function(sel){
+    if(sel === ".role-input:not(.model-input)") return roleField;
+    if(sel === ".model-input") return modelField;
+    if(sel === ".reasoning-effort-select") return effortField;
+    return null;
+  },
+  querySelectorAll:function(sel){ return sel === ".perm-toggle" ? toggles : []; }
+};
+const cfg = ui.readMemberConfigEditor(editor);
+if(cfg.reasoningEffort !== "xhigh" || cfg.model !== "gpt-6.1-sol" ||
+   cfg.role !== "主控" || cfg.push !== true ||
+   cfg.permissions.accessLevel !== "admin"){
+  throw new Error("editor payload wrong: " + JSON.stringify(cfg));
+}
+const nodes = {
+  ".m-title":{textContent:""},
+  ".m-state":{textContent:"",className:""},
+  ".m-cwd":{textContent:""},
+  ".m-ack":{textContent:""},
+  ".member-role-row .role-badge":{textContent:"",className:""},
+  ".member-role-row .perm-badge":{textContent:"",className:""},
+  ".member-role-row .model-tag":{textContent:""},
+  ".member-role-row .reasoning-tag":{textContent:"",hidden:true,
+    setAttribute:function(k,v){if(k === "hidden")this.hidden = true;},
+    removeAttribute:function(k){if(k === "hidden")this.hidden = false;}}
+};
+const details = {open:true};
+const card = {_details:details, querySelector:function(sel){return nodes[sel] || null;}};
+ui.updateMemberCardDom(card, {key:"codex:t1",platform:"codex",id:"t1",
+  title:"任务",role:"member",push:true,state:"idle",ack:2,
+  configuredModel:"gpt-6.1-sol",reasoningEffort:"xhigh"}, {});
+if(card._details.open !== true) throw new Error("open details was closed");
+if(nodes[".member-role-row .reasoning-tag"].textContent !== "⚡ xhigh" ||
+   nodes[".member-role-row .reasoning-tag"].hidden !== false){
+  throw new Error("existing card badge not updated");
+}
+if(nodes[".member-role-row .model-tag"].textContent.indexOf("gpt-6.1-sol") < 0){
+  throw new Error("model tag not updated");
+}
+ui.updateMemberCardDom(card, {key:"codex:t1",platform:"codex",id:"t1",
+  title:"任务",role:"member",push:true,state:"idle",ack:2,
+  configuredModel:"gpt-6.1-sol",reasoningEffort:""}, {});
+if(nodes[".member-role-row .reasoning-tag"].textContent !== "" ||
+   nodes[".member-role-row .reasoning-tag"].hidden !== true){
+  throw new Error("reasoning badge not cleared");
+}
+if(card._details.open !== true) throw new Error("open details was closed");
+console.log("OK");
+})();
 """
         self.run_ui_probe(probe)
 
