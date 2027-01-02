@@ -9,6 +9,7 @@ Covers branch ``feature/ten-harness-discovery-and-self``:
 - ``resolve_target()`` across ten tools with cross-tool prefix collisions
   refused instead of guessed
 """
+import ctypes
 import json
 import os
 import sqlite3
@@ -62,6 +63,26 @@ class _TempCase(unittest.TestCase):
         p = mock.patch.object(obj, name, value, create=True)
         p.start()
         self.addCleanup(p.stop)
+
+
+class PidAliveTests(_TempCase):
+    def test_posix_probe_handles_liveness_and_does_not_load_win32(self):
+        cases = (
+            (None, True),
+            (PermissionError(), True),
+            (ProcessLookupError(), False),
+            (OSError("unexpected probe failure"), None),
+        )
+        for error, expected in cases:
+            with self.subTest(error=error):
+                with mock.patch.object(self.harnesses.sys, "platform", "linux"), \
+                        mock.patch.object(self.harnesses.os, "kill",
+                                          side_effect=error) as posix_kill, \
+                        mock.patch.object(ctypes, "WinDLL", create=True) as win_dll:
+                    actual = self.harnesses._pid_alive(4242)
+                self.assertIs(actual, expected)
+                posix_kill.assert_called_once_with(4242, 0)
+                win_dll.assert_not_called()
 
 
 class WorkBuddyDiscoveryTests(_TempCase):
