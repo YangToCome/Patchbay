@@ -133,8 +133,8 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   `⚡ <level>` 徽章，保存配置不关闭已展开的 `<details>`。监控台的 `POST /api/rooms/<room>/send` 立即返回
   （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
   `receiptsRev` 游标增量刷新。
-- **应用 Logo 与自定义成员头像**：消息、成员卡片和 `@` 提及列表默认使用 12 个内置离线 SVG 标志
-  （十款工具、人工发言、未知来源）。在成员 `⚙️ 配置` 中可上传 PNG/JPEG/WebP/GIF（最大 2 MiB；
+- **应用 Logo 与自定义成员头像**：消息、成员卡片和 `@` 提及列表优先使用七款应用的离线官方图标，
+  其余平台使用内置 SVG 兜底。在成员 `⚙️ 配置` 中可上传 PNG/JPEG/WebP/GIF（最大 2 MiB；
   解码后最长边不超过 4096 px、总像素不超过 400 万），或一键恢复该工具默认 Logo；更换后即时刷新历史消息
   和成员卡头像，不关闭已展开的执行详情。
   回环 API 提供 `GET /api/platform-icon/<platform>` 与 `POST /api/rooms/<room>/member-avatar`。

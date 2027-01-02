@@ -158,8 +158,8 @@ sandbox policy. It does not verify that a peer read or answered a message.
   `POST /api/rooms/<room>/send` returns at once (`status: "queued"`, `pendingFanout: true`) while a
   background daemon thread runs the parallel fan-out and writes the final receipt, which the UI
   pulls incrementally through the `receiptsRev` cursor.
-- **App logos and custom avatars**: messages, member cards and `@` suggestions use 12 built-in offline
-  SVG marks (ten harnesses, human and unknown). In a member's `⚙️ 配置`, upload PNG/JPEG/WebP/GIF
+- **App logos and custom avatars**: messages, member cards and `@` suggestions use offline official
+  PNG icons for seven apps and built-in SVG fallbacks for other platforms. In a member's `⚙️ 配置`, upload PNG/JPEG/WebP/GIF
   up to 2 MiB; the decoded image is capped at 4096 px per side and 4 million pixels. Changes update
   existing message and member images without closing expanded details. The loopback API serves
   `GET /api/platform-icon/<platform>` and
