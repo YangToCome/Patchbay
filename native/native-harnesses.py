@@ -16,6 +16,7 @@ native-harnesses.py -- 十工具接入：新增 7 款 Harness 的只读会话发
 """
 import glob
 import json
+import ntpath
 import os
 import shutil
 import sqlite3
@@ -108,18 +109,28 @@ except Exception:
 # ------------------------------------------------------------------ 基础工具
 
 def _pid_alive(pid):
-    """Win32 OpenProcess + GetExitCodeProcess 判定 PID 存活（259=STILL_ACTIVE）。"""
-    try:
-        import ctypes
-        from ctypes import wintypes
-    except ImportError:
-        return None
+    """Return process liveness using the native probe for each platform."""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
         return False
     if pid <= 0:
         return False
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except Exception:
+            return None
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return None
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
                                      wintypes.DWORD]
@@ -929,7 +940,7 @@ def _dir_from_executable(value):
         text = text.split(" --", 1)[0].strip().strip('"')
     if not text:
         return None
-    return os.path.dirname(text)
+    return ntpath.dirname(text)
 
 
 def _uninstall_entries():
