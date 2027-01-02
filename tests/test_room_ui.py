@@ -16,7 +16,9 @@ import json
 import os
 import re
 import sqlite3
+import struct
 import subprocess
+import zlib
 import sys
 import tempfile
 import threading
@@ -219,6 +221,8 @@ class _UICase(unittest.TestCase):
             "if(typeof uploadMemberAvatar==='function')globalThis.__ui.uploadMemberAvatar=uploadMemberAvatar;"
             "if(typeof resetMemberAvatar==='function')globalThis.__ui.resetMemberAvatar=resetMemberAvatar;"
             "if(typeof postMemberAvatar==='function')globalThis.__ui.postMemberAvatar=postMemberAvatar;"
+            "if(typeof setAvatarImage==='function')globalThis.__ui.setAvatarImage=setAvatarImage;"
+            "if(typeof validateAvatarFile==='function')globalThis.__ui.validateAvatarFile=validateAvatarFile;"
             "if(typeof setCatalogPlatform==='function')globalThis.__ui.setCatalogPlatform=setCatalogPlatform;"
             "if(typeof refreshCatalogView==='function')globalThis.__ui.refreshCatalogView=refreshCatalogView;"
             "if(typeof renderPlatFilters==='function')globalThis.__ui.renderPlatFilters=renderPlatFilters;"
@@ -3197,6 +3201,17 @@ class ModelDiscoveryApiTests(_UICase):
 
 
 class AvatarApiTests(_UICase):
+    @staticmethod
+    def _png(width=2, height=2):
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack(">I", len(data)) + body + struct.pack(
+                ">I", zlib.crc32(body) & 0xffffffff)
+        rows = (b"\x00" + b"\x18\x60\xa0" * width) * height
+        header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        return (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", header)
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
     def test_platform_icon_route_serves_offline_svg_for_all_platforms(self):
         expected = {
             "agy", "claude", "codex", "workbuddy", "zcode",
@@ -3216,7 +3231,7 @@ class AvatarApiTests(_UICase):
         self.assertEqual(status, 404)
 
     def test_member_avatar_upload_serves_bytes_and_enriches_cards_and_events(self):
-        png = bytes.fromhex("89504e470d0a1a0a") + b"avatar-png-payload"
+        png = self._png()
         status, data = self.post_json(
             "/api/rooms/demo/member-avatar",
             {"member": "claude:" + self.claude_sid,
@@ -3260,10 +3275,12 @@ class AvatarApiTests(_UICase):
 
     def test_member_avatar_accepts_all_allowed_formats(self):
         samples = (
-            ("image/png", ".png", bytes.fromhex("89504e470d0a1a0a")),
-            ("image/jpeg", ".jpg", b"\xff\xd8\xff\xd9"),
-            ("image/webp", ".webp", b"RIFF\x04\x00\x00\x00WEBP"),
-            ("image/gif", ".gif", b"GIF89a"),
+            ("image/png", ".png", self._png()),
+            ("image/jpeg", ".jpg", bytes.fromhex("ffd8ffc0000b080001000101011100ffda0008010100003f0000ffd9")),
+            ("image/webp", ".webp", bytes.fromhex(
+                "5249464612000000574542505650384c060000002f0000000000")),
+            ("image/gif", ".gif", bytes.fromhex(
+                "47494638396101000100800000000000ffffff2c00000000010001000002024401003b")),
         )
         for mime, extension, raw in samples:
             with self.subTest(mime=mime):
@@ -3279,11 +3296,27 @@ class AvatarApiTests(_UICase):
 
     def test_member_avatar_rejects_bad_mime_magic_size_member_and_origin(self):
         origin = self._origin()
+        webp_header_only = (
+            b"RIFF" + struct.pack("<I", 18) + b"WEBP" + b"VP8L"
+            + struct.pack("<I", 5) + bytes.fromhex("2f00000000") + bytes([0]))
         cases = (
             ({"member": "claude:" + self.claude_sid, "mime": "image/svg+xml",
               "base64": base64.b64encode(b"<svg/>").decode("ascii")}, 400),
             ({"member": "claude:" + self.claude_sid, "mime": "image/png",
               "base64": base64.b64encode(b"not a png").decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/png",
+              "base64": base64.b64encode(
+                  bytes.fromhex("89504e470d0a1a0a")).decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/jpeg",
+              "base64": base64.b64encode(
+                  bytes.fromhex("ffd8ffd9")).decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/webp",
+              "base64": base64.b64encode(
+                  bytes.fromhex("5249460400000057454250")).decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/webp",
+              "base64": base64.b64encode(webp_header_only).decode("ascii")}, 400),
+            ({"member": "claude:" + self.claude_sid, "mime": "image/gif",
+              "base64": base64.b64encode(b"GIF89a").decode("ascii")}, 400),
             ({"member": "claude:" + self.claude_sid, "mime": "image/png",
               "base64": "%%%"}, 400),
             ({"member": "missing:member", "mime": "image/png",
@@ -3306,6 +3339,20 @@ class AvatarApiTests(_UICase):
             "/api/rooms/demo/member-avatar",
             {"member": "claude:" + self.claude_sid, "mime": "image/png",
              "base64": base64.b64encode(too_big).decode("ascii")},
+            {"Origin": origin})
+        self.assertEqual(status, 400, data)
+        oversized_image = self._png(width=4097, height=1)
+        status, data = self.post_json(
+            "/api/rooms/demo/member-avatar",
+            {"member": "claude:" + self.claude_sid, "mime": "image/png",
+             "base64": base64.b64encode(oversized_image).decode("ascii")},
+            {"Origin": origin})
+        self.assertEqual(status, 400, data)
+        oversized_pixels = self._png(width=2049, height=2048)
+        status, data = self.post_json(
+            "/api/rooms/demo/member-avatar",
+            {"member": "claude:" + self.claude_sid, "mime": "image/png",
+             "base64": base64.b64encode(oversized_pixels).decode("ascii")},
             {"Origin": origin})
         self.assertEqual(status, 400, data)
 
@@ -3404,6 +3451,7 @@ ui.state.room="demo";
 ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",
   avatarUrl:"/api/platform-icon/claude"}];
 let requests=[];
+globalThis.createImageBitmap=async function(){return {width:2,height:2,close:function(){}};};
 globalThis.FileReader=function(){
   this.readAsDataURL=function(file){this.result=file.dataUrl;this.onload();};
 };
@@ -3428,6 +3476,99 @@ if(requests.length!==2||requests[1].payload.reset!==true||
    ui.state.members[0].avatarUrl!=="/api/platform-icon/claude"){
   throw new Error("reset payload/state wrong: "+JSON.stringify(requests));
 }
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_avatar_upload_stays_bound_to_originating_room(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui;
+ui.state.room="demo";
+ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",
+  avatarUrl:"/api/platform-icon/claude"}];
+let reader=null;
+globalThis.createImageBitmap=async function(){return {width:2,height:2,close:function(){}};};
+globalThis.FileReader=function(){
+  reader=this;
+  this.readAsDataURL=function(){};
+};
+const requests=[];
+globalThis.fetch=async function(url,opts){
+  requests.push({url:url,payload:JSON.parse(opts.body)});
+  return {ok:true,json:async function(){return {ok:true,
+    avatarUrl:"/api/rooms/demo/avatars/claude_s1-a1b2c3d4e5f6.png?v=1"};}};
+};
+const file={size:100,type:"image/png",dataUrl:"data:image/png;base64,iVBORw0KGgo="};
+const pending=ui.uploadMemberAvatar("claude:s1",file);
+while(!reader)await new Promise(function(resolve){setTimeout(resolve,0);});
+ui.state.room="other";
+ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",
+  avatarUrl:"/api/platform-icon/claude"}];
+reader.result=file.dataUrl;
+reader.onload();
+if(await pending!==true)throw new Error("upload request did not finish");
+if(requests.length!==1||requests[0].url!=="/api/rooms/demo/member-avatar"){
+  throw new Error("upload escaped originating room: "+JSON.stringify(requests));
+}
+if(ui.state.members[0].avatarUrl!=="/api/platform-icon/claude"){
+  throw new Error("stale response changed the active room");
+}
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_unchanged_avatar_source_preserves_failed_fallback(self):
+        probe = r"""
+(function(){
+const ui=globalThis.__ui;
+if(typeof ui.setAvatarImage!=="function")throw new Error("avatar image setter missing");
+const url="/api/platform-icon/claude";
+const frame={failed:true,classList:{remove:function(name){
+  if(name==="avatar-failed")frame.failed=false;
+}}};
+const image={src:url,writes:0,getAttribute:function(name){
+  return name==="src"?this.src:null;
+},setAttribute:function(name,value){
+  if(name==="src"){this.src=value;this.writes++;}
+},closest:function(){return frame;}};
+ui.setAvatarImage(image,url);
+if(image.writes!==0||frame.failed!==true){
+  throw new Error("unchanged source retried or cleared its fallback");
+}
+ui.setAvatarImage(image,"/api/rooms/demo/avatars/claude_s1.png?v=2");
+if(image.writes!==1||frame.failed!==false){
+  throw new Error("changed source did not reset its fallback");
+}
+console.log("OK");
+})();
+"""
+        self.run_ui_probe(probe)
+
+    def test_avatar_upload_rejects_files_the_browser_cannot_decode(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui;
+ui.state.room="demo";
+let fetchCount=0;
+globalThis.fetch=async function(){fetchCount++;throw new Error("unexpected upload");};
+globalThis.FileReader=function(){
+  this.readAsDataURL=function(file){this.result=file.dataUrl;this.onload();};
+};
+const file={size:100,type:"image/png",dataUrl:"data:image/png;base64,iVBORw0KGgo="};
+globalThis.createImageBitmap=async function(){throw new Error("invalid image");};
+if(await ui.uploadMemberAvatar("claude:s1",file)!==false){
+  throw new Error("undecodable image was accepted");
+}
+let closed=false;
+globalThis.createImageBitmap=async function(){return {width:2049,height:2049,
+  close:function(){closed=true;}};};
+if(await ui.uploadMemberAvatar("claude:s1",file)!==false){
+  throw new Error("oversized image was accepted");
+}
+if(fetchCount!==0||!closed)throw new Error("invalid image reached the API or stayed open");
 console.log("OK");
 })().catch(function(e){console.error(e);process.exit(1);});
 """
