@@ -256,6 +256,39 @@ class ResumeFallbackTests(_CodexCase):
                          "该会话未在桌面端打开，需重新打开才能看到消息")
         self.assertIn("resume", run.call_args.args[0])
 
+    def test_resume_cold_thread_passes_reasoning_effort_config(self):
+        proc = subprocess.CompletedProcess(["codex"], 0, b"done", b"")
+        with mock.patch.object(self.send.subprocess, "run",
+                               return_value=proc) as run:
+            status, payload = self.capture(
+                self.send.resume_codex, TID_COLD, "hi",
+                reasoning_effort="xhigh")
+        self.assertEqual(status, "sent")
+        cmd = run.call_args.args[0]
+        flag = cmd.index("-c")
+        self.assertEqual(cmd[flag + 1], "model_reasoning_effort=xhigh")
+        self.assertEqual(cmd[cmd.index("resume") + 1], TID_COLD)
+        with mock.patch.object(self.send.subprocess, "run",
+                               return_value=proc) as run2:
+            self.capture(self.send.resume_codex, TID_COLD, "hi")
+        self.assertNotIn("model_reasoning_effort",
+                         " ".join(run2.call_args.args[0]))
+
+    def test_cli_flag_forwards_reasoning_effort_to_resume_codex(self):
+        with mock.patch.object(self.send, "resume_codex",
+                               return_value="sent") as resume, \
+                mock.patch.object(
+                    sys, "argv",
+                    ["native-send.py", "--codex-resume", TID_COLD, "hi",
+                     "--codex-model", "gpt-6",
+                     "--codex-reasoning-effort", "max"]), \
+                self.assertRaises(SystemExit) as raised:
+            self.send.main()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(resume.call_args.kwargs.get("model"), "gpt-6")
+        self.assertEqual(resume.call_args.kwargs.get("reasoning_effort"),
+                         "max")
+
 
 class RoomCodexQueueTests(unittest.TestCase):
     def setUp(self):

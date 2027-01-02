@@ -8,6 +8,19 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ### Added
 
+- **Member reasoning effort config & Codex cold-wake passthrough**: `native/room.py` adds
+  `VALID_REASONING_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")`; `set_member_config()`
+  accepts optional `reasoning_effort`, validates the whitelist, treats `""` as clearing the default,
+  and persists `reasoningEffort` in `meta.json`. `/api/rooms/<room>/members` enrichment returns
+  `reasoningEffort` (`""` when unset), and `POST /api/rooms/<room>/member-config` accepts optional
+  string `reasoningEffort` (invalid values return `400 invalid_reasoning_effort`). `native-send.py`
+  adds `resume_codex(..., reasoning_effort=None)` and CLI `--codex-reasoning-effort`, passing
+  `-c model_reasoning_effort=<level>` to `codex exec resume` only when non-empty; `hcb.py` forwards
+  the member value on `--codex-resume` fallback and the CLI flag to `native-send.py`. The monitor's
+  member `⚙️ 配置` adds a `推理强度` picker under `模型` with `自动` / `低 (low)` / `中 (medium)` /
+  `高 (high)` / `超高 (xhigh)` / `极限 (max)` and the note
+  `Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准`; non-empty values show a `⚡ <level>` badge
+  beside the model tag, and saving updates cards in place without closing an expanded `<details>`.
 - **Dynamic local model discovery**: `GET /api/models` aggregates real model IDs by platform from
   the discovered ten-tool sessions' `model` fields plus read-only defaults from
   `~/.codex/config.toml` (`model = "..."` lines), `~/.claude/settings.json` (top-level `model`

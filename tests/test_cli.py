@@ -195,6 +195,24 @@ class SendContractTests(unittest.TestCase):
         self.assertNotIn("- item", cmd)
         self.assertEqual(run.call_args.kwargs.get("input"), b"- item")
 
+    def test_codex_reasoning_effort_flag_reaches_native_send(self):
+        proc = mock.Mock(returncode=0, stdout=b'{"status":"sent"}',
+                         stderr=b"")
+        args = send_args(codex_resume="tid", codex_model="gpt-6",
+                         codex_reasoning_effort="high")
+        with mock.patch.object(self.hcb, "_codex_matches",
+                               return_value=["tid-full"]), \
+                mock.patch.object(self.hcb.subprocess, "run",
+                                  return_value=proc) as run:
+            capture(self.hcb.do_send, args)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--codex-reasoning-effort") + 1], "high")
+        self.assertEqual(cmd[cmd.index("--codex-model") + 1], "gpt-6")
+        parsed = self.hcb.build_parser().parse_args(
+            ["send", "--codex-resume", "tid", "--codex-reasoning-effort",
+             "xhigh", "hello"])
+        self.assertEqual(parsed.codex_reasoning_effort, "xhigh")
+
 
 class ListContractTests(unittest.TestCase):
     def setUp(self):

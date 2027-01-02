@@ -745,6 +745,9 @@ def do_send(args):
     cmd += ["--title", args.title]
     if args.codex_model:
         cmd += ["--codex-model", args.codex_model]
+    effort = getattr(args, "codex_reasoning_effort", None)
+    if effort:
+        cmd += ["--codex-reasoning-effort", effort]
     if args.bypass_sandbox:
         cmd += ["--bypass-sandbox"]
     # 以 --stdin 传正文：规避 Windows 命令行长度与特殊字符转义
@@ -1296,6 +1299,9 @@ def _room_pusher(member, payload):
             model = str(member.get("model") or "").strip()
             if model:
                 resume_cmd += ["--codex-model", model]
+            effort = str(member.get("reasoningEffort") or "").strip()
+            if effort:
+                resume_cmd += ["--codex-reasoning-effort", effort]
             result = _room_run_child(resume_cmd, body, timeout=330)
         return _delivery_from_verdict(result)
     return {"delivery": "stored_for_pull",
@@ -1602,6 +1608,8 @@ def build_parser():
                              "七款外部 harness）")
     p_send.add_argument("--title", default="ACC peer message")
     p_send.add_argument("--codex-model", default=None)
+    p_send.add_argument("--codex-reasoning-effort", default=None,
+                        help="Codex 冷唤醒推理强度（low/medium/high/xhigh/max）")
     p_send.add_argument("--bypass-sandbox", action="store_true")
     p_send.add_argument("--from", dest="from_", default=None,
                         help="回邮信封发件人 <platform:id> 或 <id>")

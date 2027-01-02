@@ -857,6 +857,7 @@ def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
             "model": configured_model or detected_model,
             "configuredModel": configured_model,
             "detectedModel": detected_model,
+            "reasoningEffort": str(member.get("reasoningEffort") or "").strip(),
             "permissions": permissions,
             "accessLevel": permissions.get("accessLevel"),
             "ack": int((cursors or {}).get(key) or 0),
@@ -1496,6 +1497,17 @@ class RoomUIHandler(BaseHTTPRequestHandler):
                     "ok": False, "error": "invalid_model",
                     "detail": str(exc)})
             kwargs["model"] = data["model"]
+        if "reasoningEffort" in data:
+            if not isinstance(data["reasoningEffort"], str):
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_reasoning_effort"})
+            try:
+                room_mod.validate_reasoning_effort(data["reasoningEffort"])
+            except room_mod.RoomError as exc:
+                return self._send_json(400, {
+                    "ok": False, "error": "invalid_reasoning_effort",
+                    "detail": str(exc)})
+            kwargs["reasoning_effort"] = data["reasoningEffort"]
         if "push" in data:
             if not isinstance(data["push"], bool):
                 return self._send_json(400, {
@@ -1531,6 +1543,7 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             "role": entry.get("role"),
             "displayRole": display_role,
             "model": entry.get("model") or "",
+            "reasoningEffort": entry.get("reasoningEffort") or "",
             "push": bool(entry.get("push", True)),
             "permissions": permissions,
             "accessLevel": permissions.get("accessLevel"),
@@ -1538,6 +1551,7 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             "detail": {"member": member, "role": entry.get("role"),
                        "displayRole": display_role,
                        "model": entry.get("model") or "",
+                       "reasoningEffort": entry.get("reasoningEffort") or "",
                        "push": bool(entry.get("push", True)),
                        "permissions": permissions}})
 

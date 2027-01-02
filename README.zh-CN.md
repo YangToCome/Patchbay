@@ -100,9 +100,13 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **多智能体房间总线**：`hcb room` 把每条消息写进追加写日志，向有实时通道的成员并发扇出（最多 8 路，
   慢速冷唤醒不再阻塞已在线的成员），其余成员用 `--wait` 拉取；跳数预算与幂等键杜绝回环与重复推送。
 - **监控台房间治理**：`hcb room ui` 可在窗口内新建、配置与删除房间，从本机十工具目录拉人/踢人，并为
-  每个成员配置角色、模型与推送方式。`admin` / `member` / `observer` 权限预设与 `canSend`、
+  每个成员配置角色、模型、推理强度与推送方式。`admin` / `member` / `observer` 权限预设与 `canSend`、
   `canMentionAll`、`allowResume` 细粒度开关都由后端真实拦截，而非只做界面展示；Codex 成员配置的模型
-  会在显式冷唤醒时透传为 `--codex-model`。监控台的 `POST /api/rooms/<room>/send` 立即返回
+  会在显式冷唤醒时透传为 `--codex-model`，可选的推理强度（`""` / `low` / `medium` / `high` / `xhigh`
+  / `max`，空串恢复自动）则透传为 `--codex-reasoning-effort <level>`（`codex exec -c
+  model_reasoning_effort=<level>`）。监控台在成员 `模型` 下方提供 `推理强度` 下拉并注明
+  「Codex 冷唤醒实效，其余桌面工具以客户端当前设置为准」；配置非空时成员卡模型标签旁显示
+  `⚡ <level>` 徽章，保存配置不关闭已展开的 `<details>`。监控台的 `POST /api/rooms/<room>/send` 立即返回
   （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
   `receiptsRev` 游标增量刷新。
 - **本地真实模型动态发现**：只读接口 `GET /api/models` 按平台聚合十工具会话的 `model` 字段，并补充
@@ -147,7 +151,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 9,631 行标准库 Python（2026-12-31 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 9,678 行标准库 Python（2027-01-02 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -643,7 +647,7 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：488 项（2026-12-31 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：495 项（2027-01-02 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v

@@ -526,7 +526,7 @@ def _rollout_changed(before, after):
     return False
 
 
-def resume_codex(tid, text, model=None, bypass=False):
+def resume_codex(tid, text, model=None, bypass=False, reasoning_effort=None):
     """resume 模式（显式）：codex exec resume，恢复线程并跑一轮。
     判定 = 退出码 + rollout 追加（文件系统证据）；超时 -> unknown，不重发。"""
     thread, rollouts, err = _resolve_rollout(tid)
@@ -543,6 +543,9 @@ def resume_codex(tid, text, model=None, bypass=False):
     cmd = [CODEX_EXE, "exec", "--skip-git-repo-check"]  # 仅跳过目录信任检查, 不涉及审批/沙箱
     if model:
         cmd += ["-m", model]
+    effort = str(reasoning_effort or "").strip()
+    if effort:
+        cmd += ["-c", "model_reasoning_effort=%s" % effort]
     if bypass:
         cmd += ["--dangerously-bypass-approvals-and-sandbox"]
     cmd += ["resume", tid, text]
@@ -599,6 +602,9 @@ def main():
     ap.add_argument("--title", default="ACC peer message")
     ap.add_argument("--codex-model", default=None,
                     help="显式指定 codex 模型（仅 --codex-resume 生效；默认遵循 codex 配置）")
+    ap.add_argument("--codex-reasoning-effort", default=None,
+                    help="显式指定 codex 推理强度（仅 --codex-resume 生效；"
+                         "low/medium/high/xhigh/max）")
     ap.add_argument("--bypass-sandbox", action="store_true",
                     help="显式绕过审批/沙箱（仅 --codex-resume 生效；默认关闭）")
     ap.add_argument("--stdin", action="store_true",
@@ -623,7 +629,8 @@ def main():
         st = send_codex(args.codex, message)
     else:
         st = resume_codex(args.codex_resume, message,
-                          model=args.codex_model, bypass=args.bypass_sandbox)
+                          model=args.codex_model, bypass=args.bypass_sandbox,
+                          reasoning_effort=args.codex_reasoning_effort)
     sys.exit(0 if st in ("sent", "queued") else (3 if st == "unknown" else 2))
 
 
