@@ -4,6 +4,24 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
+## [0.4.3] - 2027-01-02
+
+The Codex desktop queue compatibility release: room fan-out and `hcb send` now reach Codex Desktop
+threads even when the `codex` CLI on PATH is an older build that rejects `codex queue --thread`.
+
+### Fixed
+
+- **Codex desktop queue CLI fallback**: `native/native-send.py` adds `_desktop_queue_exe()`, which on
+  Windows resolves the registered OpenAI.Codex desktop package through Windows PowerShell
+  (`Get-AppxPackage -Name OpenAI.Codex` → `<InstallLocation>\app\resources\codex.exe`, 8 s
+  timeout, `CREATE_NO_WINDOW`). When the `codex` CLI on PATH exits with code `2` and prints
+  `unexpected argument '--thread'`, `queue_codex()` retries the same
+  `queue --thread <id> --message <text>` command with that desktop CLI (only when it differs from
+  the first binary) and judges `queued`/`sent` from the retry's structured receipt. Every other
+  failure is returned unchanged and never re-sent. `tests/test_codex_queue.py` adds two cases: the
+  old-CLI parse rejection falls back to the desktop CLI, and other queue errors do not trigger a
+  retry.
+
 ## [0.4.2] - 2027-01-02
 
 The real-model discovery, cross-platform desktop and reasoning-effort release: the room monitor
