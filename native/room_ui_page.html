@@ -96,7 +96,33 @@ button{font:inherit;color:inherit;cursor:pointer}
 @keyframes flash{from{border-color:var(--acc)}to{border-color:var(--line)}}
 .msg-topline{display:flex;align-items:center;gap:8px;min-width:0}
 .msg-head{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0;min-width:0;flex:0 1 auto}
-.msg-avatar{width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;font-weight:800;font-size:14px;line-height:1;color:#fff;background:var(--plat-color,#57606a)}
+.msg-avatar{width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;font-weight:800;font-size:14px;line-height:1;color:#fff;background:var(--plat-color,#57606a);overflow:hidden;position:relative}
+.avatar-frame{display:inline-flex;align-items:center;justify-content:center;overflow:hidden;flex:0 0 auto;position:relative;background:var(--plat-color,#57606a);color:#fff}
+.avatar-img{display:block;width:100%;height:100%;object-fit:cover}
+.avatar-fallback{display:none;align-items:center;justify-content:center;width:100%;height:100%;font-weight:800;line-height:1;color:#fff}
+.avatar-frame.avatar-failed .avatar-img,.msg-avatar.avatar-failed .avatar-img{display:none}
+.avatar-frame.avatar-failed .avatar-fallback,.msg-avatar.avatar-failed .avatar-fallback{display:inline-flex}
+.avatar-frame[data-platform="agy"]{background:#2f6feb}
+.avatar-frame[data-platform="claude"]{background:#e8833a}
+.avatar-frame[data-platform="codex"]{background:#2ea043}
+.avatar-frame[data-platform="workbuddy"]{background:#8250df}
+.avatar-frame[data-platform="zcode"]{background:#0f8f9c}
+.avatar-frame[data-platform="dsh"]{background:#b45f06}
+.avatar-frame[data-platform="minimax"]{background:#c93c8f}
+.avatar-frame[data-platform="opencode"]{background:#4c8c4a}
+.avatar-frame[data-platform="stepcode"]{background:#8b5cf6}
+.avatar-frame[data-platform="pi"]{background:#0e7490}
+.avatar-frame[data-platform="user"]{background:#d29922}
+.member-avatar{width:34px;height:34px;border-radius:11px;border:1px solid var(--line)}
+.avatar-preview{width:44px;height:44px;border-radius:14px;border:1px solid var(--line);box-shadow:0 3px 12px rgba(0,0,0,.2)}
+.avatar-config-row{display:flex;align-items:center;gap:10px}
+.avatar-config-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.avatar-config-actions input[type=file]{display:none}
+.avatar-status{font-size:11px;color:var(--muted);min-height:16px;margin-top:5px}
+.avatar-status.error{color:var(--err)}
+.avatar-status.ok{color:var(--ok)}
+.mention-avatar{overflow:hidden;position:relative}
+.mention-avatar .avatar-img,.mention-avatar .avatar-fallback{width:24px;height:24px;border-radius:50%}
 .msg-topline .role-badge{font-size:11px;padding:1px 7px;border-radius:6px;white-space:nowrap;max-width:none;overflow-wrap:normal}
 .msg-topline .plat-name{font-size:12px;white-space:nowrap}
 .seq{color:var(--dim);font-family:Consolas,monospace;font-size:11px}
@@ -518,6 +544,34 @@ var PLAT_SHORT={agy:"AGY",claude:"CLAUDE",codex:"CODEX",zcode:"ZCODE",
 var PLAT_AVATAR={agy:"A",claude:"C",codex:"X","workbuddy":"W",zcode:"Z",
   dsh:"D",minimax:"M",opencode:"O",stepcode:"S",pi:"P",user:"👤",unknown:"?"};
 function platAvatar(p){return PLAT_AVATAR[p]||"?";}
+function platformIconUrl(platform){
+  platform=PLAT[platform]?platform:"unknown";
+  return "/api/platform-icon/"+encodeURIComponent(platform);
+}
+function avatarUrl(m){
+  var raw=String((m&&m.avatarUrl)||"");
+  if(raw.charAt(0)==="/"&&raw.indexOf("//")!==0&&
+     raw.indexOf("/api/rooms/")===0&&raw.indexOf("/avatars/")>0&&
+     raw.indexOf(String.fromCharCode(10))<0&&
+     raw.indexOf(String.fromCharCode(13))<0)return raw;
+  return platformIconUrl((m&&m.platform)||"unknown");
+}
+function avatarHtml(m,className){
+  m=m||{};
+  var platform=PLAT[m.platform]?m.platform:"unknown";
+  var frameOpen=className==="msg-avatar"?
+    '<span class="msg-avatar" data-platform="'+esc(platform)+'">':
+    '<span class="'+esc(className||"")+' avatar-frame" data-platform="'+esc(platform)+'">';
+  return frameOpen+
+    '<img class="avatar-img" src="'+esc(avatarUrl(m))+'" alt="" aria-hidden="true">'+
+    '<span class="avatar-fallback" aria-hidden="true">'+esc(platAvatar(platform))+'</span></span>';
+}
+function setAvatarImage(img,url){
+  if(!img)return;
+  if(img.setAttribute)img.setAttribute("src",url);else img.src=url;
+  var frame=img.closest?img.closest(".avatar-frame,.msg-avatar"):null;
+  if(frame&&frame.classList)frame.classList.remove("avatar-failed");
+}
 var ROLE_PRESETS=["主控","开发执行","代码审查","架构师","宦官(需求)",
   "首相(工程)","测试验收"];
 var ROLE_STYLES=[
@@ -1221,7 +1275,7 @@ function renderMentionPopup(keepIndex){
     var pname=mentionName(m);
     var platform=m.platform||platOf(key);
     html+='<div class="mention-item'+(i===state.mentionIndex?" active":"")+'" role="option" data-mention-index="'+i+'" data-member="'+esc(key)+'" data-platform="'+esc(platform)+'">'+
-      '<span class="mention-avatar">'+esc(platAvatar(platform))+'</span>'+
+      avatarHtml(m,"mention-avatar")+
       '<span class="mention-main"><b class="mention-tool">'+esc(pname)+'</b>'+
       '<span class="mention-sub">'+esc(m.title||shortId(m.id||sidOf(key)))+'</span></span>'+
       roleBadgeHtml(role)+'</div>';
@@ -1523,7 +1577,7 @@ function eventHtml(e){
     '</div>'+
     '<div class="msg-topline">'+
     '<div class="msg-head">'+
-    '<span class="msg-avatar" title="'+esc(platformName)+'">'+esc(platAvatar(platform))+'</span>'+
+    avatarHtml({platform:platform,avatarUrl:e.avatarUrl||(mem&&mem.avatarUrl)},"msg-avatar")+
     roleBadgeHtml(displayRole)+
     '<span class="plat-name plat-'+esc(platform)+'">'+esc(platformName)+'</span></div>'+
     '<div class="msg-meta"><span class="seq">#'+esc(e.seq)+'</span><span class="msg-dot">·</span>'+
@@ -1779,13 +1833,21 @@ function memberCardHtml(m){
   }).join("");
   var modelPicker=modelPickerHtml(m);
   return '<div class="member-card" data-member="'+esc(m["key"])+'">'+
-    '<div class="member-head">'+badge(m.platform)+
+    '<div class="member-head">'+avatarHtml(m,"member-avatar")+badge(m.platform)+
     '<span class="plat-name plat-'+esc(m.platform)+'">'+esc(platformName)+'</span>'+
     '<span class="m-title">'+esc(m.title||shortId(m.id))+'</span>'+
     '<span class="m-state '+esc(cls)+'">'+esc(m.state||"idle")+'</span>'+
     '<button class="btn small role-edit-btn" data-member="'+esc(m["key"])+'" title="设角色、模型与权限">⚙️ 配置</button></div>'+
     '<div class="member-role-row member-badges">'+roleBadgeHtml(role)+permBadgeHtml(m)+modelTagHtml(m)+reasoningBadgeHtml(m)+'</div>'+
     '<div class="role-editor hidden" data-member="'+esc(m["key"])+'">'+
+    '<div class="config-section avatar-config-section"><div class="config-title">角色形象 / 头像</div>'+
+    '<div class="avatar-config-row">'+avatarHtml(m,"avatar-preview")+
+    '<div class="avatar-config-actions">'+
+    '<input class="member-avatar-file" data-member="'+esc(m["key"])+'" type="file" accept="image/png,image/jpeg,image/webp,image/gif">'+
+    '<button class="btn small member-avatar-upload-btn" type="button" data-member="'+esc(m["key"])+'">🖼️ 上传头像</button>'+
+    '<button class="btn small member-avatar-reset-btn" type="button" data-member="'+esc(m["key"])+'">恢复默认 Logo</button></div></div>'+
+    '<div class="avatar-status" aria-live="polite"></div>'+
+    '<div class="config-note">PNG / JPEG / WebP / GIF，最大 2 MiB</div></div>'+
     '<div class="config-section"><div class="config-title">角色</div>'+
     '<div class="role-presets">'+presets+'</div>'+
     '<input class="role-input" maxlength="40" placeholder="自定义角色名（≤40 字）">'+
@@ -1836,7 +1898,22 @@ function refreshMessageMemberNames(members){
     });
   });
 }
+function refreshMessageAvatars(members){
+  var tl=$("timeline");
+  (members||[]).forEach(function(m){
+    var key=(m&&m["key"])||"";
+    if(!key)return;
+    var url=avatarUrl(m);
+    if(tl)tl.querySelectorAll('.msg[data-from="'+cssEsc(key)+'"] .msg-avatar .avatar-img').forEach(function(img){
+      setAvatarImage(img,url);
+    });
+    (state.eventsRef||[]).forEach(function(e){if(e&&e.from===key)e.avatarUrl=url;});
+  });
+}
 function updateMemberCardDom(card,m,cursors){
+  var avatar=avatarUrl(m);
+  setAvatarImage(card.querySelector(".member-avatar .avatar-img"),avatar);
+  setAvatarImage(card.querySelector(".avatar-preview .avatar-img"),avatar);
   var key=(m&&m["key"])||"";
   var t=card.querySelector(".m-title");if(t)t.textContent=m.title||shortId(m.id);
   var st=card.querySelector(".m-state");
@@ -1874,6 +1951,7 @@ function updateMemberCards(members,cursors){
   if(!members)return;
   state.members=members;
   state.cursors=cursors||{};
+  refreshMessageAvatars(members);
   renderComposerTargets();
   var list=$("memberList");
   if(!list.querySelector(".member-card")){
@@ -2146,6 +2224,66 @@ function readMemberConfigEditor(editor){
   if(roleValue)cfg.role=roleValue;
   return cfg;
 }
+function setAvatarStatus(key,text,kind){
+  var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
+  var status=card?card.querySelector(".avatar-status"):null;
+  if(status){status.textContent=text||"";status.className="avatar-status"+(kind?" "+kind:"");}
+}
+function applyMemberAvatar(key,url){
+  var member=memberInfo(key);
+  if(!member)return;
+  member.avatarUrl=url||platformIconUrl(member.platform);
+  member.avatar=(member.avatarUrl===platformIconUrl(member.platform))?"":member.avatarUrl;
+  refreshMessageAvatars([member]);
+  var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
+  if(card){
+    setAvatarImage(card.querySelector(".member-avatar .avatar-img"),member.avatarUrl);
+    setAvatarImage(card.querySelector(".avatar-preview .avatar-img"),member.avatarUrl);
+  }
+}
+function postMemberAvatar(key,payload){
+  if(!state.room)return Promise.resolve(false);
+  setAvatarStatus(key,"","");
+  return fetch("/api/rooms/"+encodeURIComponent(state.room)+"/member-avatar",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(Object.assign({member:key},payload||{}))
+  }).then(async function(res){
+    var data=null;try{data=await res.json();}catch(e){}
+    if(!res.ok||!data||data.ok===false){
+      var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
+      throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
+    }
+    applyMemberAvatar(key,data.avatarUrl||data.avatar||"");
+    setAvatarStatus(key,"头像已更新","ok");
+    return true;
+  }).catch(function(e){
+    setAvatarStatus(key,"头像更新失败："+e.message,"error");
+    return false;
+  });
+}
+async function uploadMemberAvatar(key,file){
+  if(!file)return false;
+  if(file.size>2*1024*1024){
+    setAvatarStatus(key,"图片不能超过 2 MiB","error");return false;
+  }
+  if(["image/png","image/jpeg","image/webp","image/gif"].indexOf(file.type)<0){
+    setAvatarStatus(key,"仅支持 PNG、JPEG、WebP 或 GIF 图片","error");return false;
+  }
+  try{
+    var dataUrl=await new Promise(function(resolve,reject){
+      var reader=new FileReader();
+      reader.onload=function(){resolve(String(reader.result||""));};
+      reader.onerror=function(){reject(new Error("无法读取所选图片"));};
+      reader.readAsDataURL(file);
+    });
+    return await postMemberAvatar(key,{dataUrl:dataUrl});
+  }catch(e){
+    setAvatarStatus(key,"头像读取失败："+e.message,"error");
+    return false;
+  }
+}
+function resetMemberAvatar(key){return postMemberAvatar(key,{reset:true});}
+
 async function saveMemberConfig(key,cfg){
   if(!state.room)return false;
   var card=document.querySelector('.member-card[data-member="'+cssEsc(key)+'"]');
@@ -2393,6 +2531,12 @@ async function saveMemberRole(key,role){
 }
 
 function bindEvents(){
+  document.addEventListener("error",function(ev){
+    var img=ev.target;
+    if(!img||!img.classList||!img.classList.contains("avatar-img"))return;
+    var frame=img.closest?img.closest(".avatar-frame,.msg-avatar"):null;
+    if(frame&&frame.classList)frame.classList.add("avatar-failed");
+  },true);
   $("roomList").addEventListener("click",function(ev){
     var item=ev.target.closest(".room-item");if(!item)return;
     selectRoom(item.getAttribute("data-room"));
@@ -2633,6 +2777,18 @@ function bindEvents(){
     if(t.classList&&t.classList.contains("member-trace")&&t.open)ensureMemberTrace(t,false);
   },true);
   ml.addEventListener("click",function(ev){
+    var uploadBtn=ev.target.closest(".member-avatar-upload-btn");
+    if(uploadBtn){
+      var uploadCard=uploadBtn.closest(".member-card");
+      var fileInput=uploadCard?uploadCard.querySelector(".member-avatar-file"):null;
+      if(fileInput)fileInput.click();
+      return;
+    }
+    var resetAvatarBtn=ev.target.closest(".member-avatar-reset-btn");
+    if(resetAvatarBtn){
+      resetMemberAvatar(resetAvatarBtn.getAttribute("data-member")||"");
+      return;
+    }
     var editBtn=ev.target.closest(".role-edit-btn");
     if(editBtn){
       var editCard=editBtn.closest(".member-card");
@@ -2753,6 +2909,15 @@ function bindEvents(){
   });
   ml.addEventListener("change",function(ev){
     var t=ev.target;
+    if(t.classList&&t.classList.contains("member-avatar-file")){
+      var uploadCard=t.closest(".member-card");
+      var key=t.getAttribute("data-member")||
+        (uploadCard&&uploadCard.getAttribute("data-member"))||"";
+      var file=t.files&&t.files.length?t.files[0]:null;
+      if(file)uploadMemberAvatar(key,file);
+      t.value="";
+      return;
+    }
     if(t.classList&&t.classList.contains("model-preset-select")){
       var editor=t.closest(".role-editor");
       var inp=editor?editor.querySelector(".model-input"):null;
