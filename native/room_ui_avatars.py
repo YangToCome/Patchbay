@@ -5,8 +5,10 @@ import binascii
 import hashlib
 import os
 import re
+import struct
 import tempfile
 import time
+import zlib
 
 MAX_AVATAR_BYTES = 2 * 1024 * 1024
 MAX_AVATAR_REQUEST_BYTES = ((MAX_AVATAR_BYTES + 2) // 3) * 4 + 4096
@@ -23,14 +25,309 @@ class AvatarConflict(Exception):
     """A path exists but is not the current member's owned avatar file."""
 
 
-def _has_image_magic(mime, raw):
-    return {
-        "image/png": raw.startswith(bytes.fromhex("89504e470d0a1a0a")),
-        "image/jpeg": raw.startswith(bytes.fromhex("ffd8ff")),
-        "image/webp": (len(raw) >= 12 and raw[:4] == b"RIFF"
-                       and raw[8:12] == b"WEBP"),
-        "image/gif": raw.startswith((b"GIF87a", b"GIF89a")),
-    }.get(mime, False)
+MAX_AVATAR_DIMENSION = 4096
+MAX_AVATAR_PIXELS = 4 * 1024 * 1024
+PNG_SIGNATURE = bytes.fromhex("89504e470d0a1a0a")
+
+
+def _invalid_image():
+    raise ValueError("invalid_avatar_image")
+
+
+def _check_dimensions(width, height):
+    if (width < 1 or height < 1 or width > MAX_AVATAR_DIMENSION
+            or height > MAX_AVATAR_DIMENSION
+            or width * height > MAX_AVATAR_PIXELS):
+        _invalid_image()
+    return width, height
+
+
+def _validate_png(raw):
+    if not raw.startswith(PNG_SIGNATURE):
+        _invalid_image()
+    offset = len(PNG_SIGNATURE)
+    chunk_index = 0
+    width = height = color_type = bit_depth = interlace = None
+    compressed = bytearray()
+    seen_palette = False
+    seen_idat = False
+    idat_closed = False
+    seen_iend = False
+    while offset < len(raw):
+        if offset + 12 > len(raw):
+            _invalid_image()
+        size = int.from_bytes(raw[offset:offset + 4], "big")
+        end = offset + 12 + size
+        if end > len(raw):
+            _invalid_image()
+        kind = raw[offset + 4:offset + 8]
+        data = raw[offset + 8:offset + 8 + size]
+        checksum = int.from_bytes(raw[offset + 8 + size:end], "big")
+        if zlib.crc32(kind + data) & 0xffffffff != checksum:
+            _invalid_image()
+        if chunk_index == 0 and kind != b"IHDR":
+            _invalid_image()
+        if kind == b"IHDR":
+            if chunk_index != 0 or size != 13:
+                _invalid_image()
+            width, height, bit_depth, color_type, compression, filt, interlace = (
+                struct.unpack(">IIBBBBB", data))
+            _check_dimensions(width, height)
+            channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+            allowed_depths = {
+                0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8),
+                4: (8, 16), 6: (8, 16),
+            }
+            if (channels is None or bit_depth not in allowed_depths[color_type]
+                    or compression != 0 or filt != 0 or interlace not in (0, 1)):
+                _invalid_image()
+        elif kind == b"PLTE":
+            if (seen_palette or seen_idat or size < 3 or size > 768
+                    or size % 3):
+                _invalid_image()
+            seen_palette = True
+        elif kind == b"IDAT":
+            if idat_closed:
+                _invalid_image()
+            seen_idat = True
+            compressed.extend(data)
+        elif kind == b"IEND":
+            if size != 0 or not seen_idat or end != len(raw):
+                _invalid_image()
+            seen_iend = True
+            offset = end
+            break
+        else:
+            if seen_idat:
+                idat_closed = True
+            if kind[0] & 0x20 == 0:
+                _invalid_image()
+        offset = end
+        chunk_index += 1
+    if not seen_iend or width is None or color_type == 3 and not seen_palette:
+        _invalid_image()
+
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    bits_per_pixel = channels * bit_depth
+    passes = ((0, 0, 1, 1),) if interlace == 0 else (
+        (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+        (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+    expected = 0
+    rows = []
+    for x0, y0, dx, dy in passes:
+        pass_width = max(0, (width - x0 + dx - 1) // dx)
+        pass_height = max(0, (height - y0 + dy - 1) // dy)
+        if not pass_width or not pass_height:
+            continue
+        row_size = (pass_width * bits_per_pixel + 7) // 8
+        rows.extend([row_size + 1] * pass_height)
+        expected += (row_size + 1) * pass_height
+    try:
+        decoder = zlib.decompressobj()
+        decoded = decoder.decompress(bytes(compressed), expected + 1)
+    except zlib.error:
+        _invalid_image()
+    if (len(decoded) != expected or decoder.unconsumed_tail or not decoder.eof
+            or decoder.unused_data):
+        _invalid_image()
+    offset = 0
+    for row_size in rows:
+        if decoded[offset] > 4:
+            _invalid_image()
+        offset += row_size
+    return width, height
+
+
+def _validate_jpeg(raw):
+    if len(raw) < 4 or raw[:2] != bytes.fromhex("ffd8"):
+        _invalid_image()
+    offset = 2
+    dimensions = None
+    saw_scan = False
+    while offset < len(raw):
+        if raw[offset] != 0xff:
+            _invalid_image()
+        marker_start = offset
+        while offset < len(raw) and raw[offset] == 0xff:
+            offset += 1
+        if offset >= len(raw):
+            _invalid_image()
+        marker = raw[offset]
+        offset += 1
+        if marker == 0xd9:
+            if dimensions is None or not saw_scan or offset != len(raw):
+                _invalid_image()
+            return dimensions
+        if marker == 0x00 or marker == 0xd8:
+            _invalid_image()
+        if marker in range(0xd0, 0xd8) or marker == 0x01:
+            continue
+        if offset + 2 > len(raw):
+            _invalid_image()
+        size = int.from_bytes(raw[offset:offset + 2], "big")
+        if size < 2 or offset + size > len(raw):
+            _invalid_image()
+        data_start = offset + 2
+        end = offset + size
+        data = raw[data_start:end]
+        if marker in (0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7,
+                      0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf):
+            if len(data) < 6:
+                _invalid_image()
+            height = int.from_bytes(data[1:3], "big")
+            width = int.from_bytes(data[3:5], "big")
+            components = data[5]
+            if len(data) != 6 + 3 * components:
+                _invalid_image()
+            dimensions = _check_dimensions(width, height)
+        if marker == 0xda:
+            if dimensions is None or len(data) < 4:
+                _invalid_image()
+            scan = end
+            cursor = scan
+            while cursor < len(raw):
+                if raw[cursor] != 0xff:
+                    cursor += 1
+                    continue
+                marker_pos = cursor
+                while cursor < len(raw) and raw[cursor] == 0xff:
+                    cursor += 1
+                if cursor >= len(raw):
+                    _invalid_image()
+                next_marker = raw[cursor]
+                if next_marker == 0x00 or 0xd0 <= next_marker <= 0xd7:
+                    cursor += 1
+                    continue
+                if marker_pos == scan:
+                    _invalid_image()
+                saw_scan = True
+                offset = marker_pos
+                break
+            else:
+                _invalid_image()
+            continue
+        offset = end
+    _invalid_image()
+
+
+def _read_gif_subblocks(raw, offset):
+    total = 0
+    while offset < len(raw):
+        size = raw[offset]
+        offset += 1
+        if size == 0:
+            return offset, total
+        if offset + size > len(raw):
+            _invalid_image()
+        total += size
+        offset += size
+    _invalid_image()
+
+
+def _validate_gif(raw):
+    if len(raw) < 14 or raw[:6] not in (b"GIF87a", b"GIF89a"):
+        _invalid_image()
+    width, height = struct.unpack("<HH", raw[6:10])
+    _check_dimensions(width, height)
+    packed = raw[10]
+    offset = 13
+    has_global_palette = bool(packed & 0x80)
+    if has_global_palette:
+        offset += 3 * (1 << ((packed & 7) + 1))
+    if offset > len(raw):
+        _invalid_image()
+    frames = 0
+    while offset < len(raw):
+        marker = raw[offset]
+        offset += 1
+        if marker == 0x3b:
+            if frames < 1 or offset != len(raw):
+                _invalid_image()
+            return width, height
+        if marker == 0x21:
+            if offset >= len(raw):
+                _invalid_image()
+            offset, _ = _read_gif_subblocks(raw, offset + 1)
+            continue
+        if marker != 0x2c or offset + 9 > len(raw):
+            _invalid_image()
+        left, top, frame_width, frame_height, image_packed = struct.unpack(
+            "<HHHHB", raw[offset:offset + 9])
+        offset += 9
+        if (frame_width < 1 or frame_height < 1
+                or left + frame_width > width or top + frame_height > height):
+            _invalid_image()
+        _check_dimensions(frame_width, frame_height)
+        has_local_palette = bool(image_packed & 0x80)
+        if has_local_palette:
+            offset += 3 * (1 << ((image_packed & 7) + 1))
+        if offset + 1 > len(raw) or not (2 <= raw[offset] <= 8):
+            _invalid_image()
+        offset, image_data_size = _read_gif_subblocks(raw, offset + 1)
+        if not image_data_size or not (has_global_palette or has_local_palette):
+            _invalid_image()
+        frames += 1
+    _invalid_image()
+
+
+def _validate_webp(raw):
+    if (len(raw) < 20 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP"
+            or int.from_bytes(raw[4:8], "little") != len(raw) - 8):
+        _invalid_image()
+    offset = 12
+    dimensions = None
+    has_image = False
+    while offset < len(raw):
+        if offset + 8 > len(raw):
+            _invalid_image()
+        kind = raw[offset:offset + 4]
+        size = int.from_bytes(raw[offset + 4:offset + 8], "little")
+        start = offset + 8
+        end = start + size
+        padded_end = end + (size & 1)
+        if end > len(raw) or padded_end > len(raw):
+            _invalid_image()
+        data = raw[start:end]
+        if kind == b"VP8X":
+            if len(data) != 10:
+                _invalid_image()
+            width = 1 + int.from_bytes(data[4:7], "little")
+            height = 1 + int.from_bytes(data[7:10], "little")
+            dimensions = _check_dimensions(width, height)
+        elif kind == b"VP8L":
+            if len(data) < 6 or data[0] != 0x2f:
+                _invalid_image()
+            packed = int.from_bytes(data[1:5], "little")
+            dimensions = _check_dimensions(
+                1 + (packed & 0x3fff), 1 + ((packed >> 14) & 0x3fff))
+            has_image = True
+        elif kind == b"VP8 ":
+            if len(data) < 10 or data[3:6] != bytes.fromhex("9d012a"):
+                _invalid_image()
+            width = int.from_bytes(data[6:8], "little") & 0x3fff
+            height = int.from_bytes(data[8:10], "little") & 0x3fff
+            dimensions = _check_dimensions(width, height)
+            has_image = True
+        elif kind == b"ANMF":
+            if len(data) < 24:
+                _invalid_image()
+            has_image = True
+        offset = padded_end
+    if offset != len(raw) or dimensions is None or not has_image:
+        _invalid_image()
+    return dimensions
+
+
+def _validate_image(mime, raw):
+    if mime == "image/png":
+        return _validate_png(raw)
+    if mime == "image/jpeg":
+        return _validate_jpeg(raw)
+    if mime == "image/webp":
+        return _validate_webp(raw)
+    if mime == "image/gif":
+        return _validate_gif(raw)
+    _invalid_image()
 
 
 def decode_avatar_upload(data):
@@ -63,8 +360,7 @@ def decode_avatar_upload(data):
         raise ValueError("invalid_avatar_base64")
     if len(raw) > MAX_AVATAR_BYTES:
         raise ValueError("avatar_too_large")
-    if not _has_image_magic(mime, raw):
-        raise ValueError("avatar_magic_mismatch")
+    _validate_image(mime, raw)
     return raw, mime, AVATAR_MIME_EXT[mime]
 
 
@@ -178,7 +474,11 @@ def read_avatar(room_mod, room, filename):
         return None
     ext = filename.rsplit(".", 1)[1]
     mime = AVATAR_EXT_MIME.get(ext)
-    if not mime or not _has_image_magic(mime, raw):
+    if not mime:
+        return None
+    try:
+        _validate_image(mime, raw)
+    except ValueError:
         return None
     return mime, raw
 

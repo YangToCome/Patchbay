@@ -568,6 +568,8 @@ function avatarHtml(m,className){
 }
 function setAvatarImage(img,url){
   if(!img)return;
+  var current=img.getAttribute?img.getAttribute("src"):img.src;
+  if(current===url)return;
   if(img.setAttribute)img.setAttribute("src",url);else img.src=url;
   var frame=img.closest?img.closest(".avatar-frame,.msg-avatar"):null;
   if(frame&&frame.classList)frame.classList.remove("avatar-failed");
@@ -2241,10 +2243,11 @@ function applyMemberAvatar(key,url){
     setAvatarImage(card.querySelector(".avatar-preview .avatar-img"),member.avatarUrl);
   }
 }
-function postMemberAvatar(key,payload){
-  if(!state.room)return Promise.resolve(false);
-  setAvatarStatus(key,"","");
-  return fetch("/api/rooms/"+encodeURIComponent(state.room)+"/member-avatar",{
+function postMemberAvatar(key,payload,roomName){
+  roomName=roomName||state.room;
+  if(!roomName)return Promise.resolve(false);
+  if(state.room===roomName)setAvatarStatus(key,"","");
+  return fetch("/api/rooms/"+encodeURIComponent(roomName)+"/member-avatar",{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify(Object.assign({member:key},payload||{}))
   }).then(async function(res){
@@ -2253,16 +2256,33 @@ function postMemberAvatar(key,payload){
       var msg=(data&&(data.error||data.detail))||("HTTP "+res.status);
       throw new Error(typeof msg==="string"?msg:JSON.stringify(msg));
     }
-    applyMemberAvatar(key,data.avatarUrl||data.avatar||"");
-    setAvatarStatus(key,"头像已更新","ok");
+    if(state.room===roomName){
+      applyMemberAvatar(key,data.avatarUrl||data.avatar||"");
+      setAvatarStatus(key,"头像已更新","ok");
+    }
     return true;
   }).catch(function(e){
-    setAvatarStatus(key,"头像更新失败："+e.message,"error");
+    if(state.room===roomName)setAvatarStatus(key,"头像更新失败："+e.message,"error");
     return false;
   });
 }
+async function validateAvatarFile(file){
+  if(typeof createImageBitmap!=="function"){
+    throw new Error("当前浏览器无法验证图片");
+  }
+  var bitmap;
+  try{bitmap=await createImageBitmap(file);}
+  catch(e){throw new Error("图片无法解码");}
+  var width=Number(bitmap&&bitmap.width),height=Number(bitmap&&bitmap.height);
+  var valid=Number.isFinite(width)&&Number.isFinite(height)&&width>0&&height>0&&
+    width<=4096&&height<=4096&&width*height<=4194304;
+  if(bitmap&&typeof bitmap.close==="function")bitmap.close();
+  if(!valid)throw new Error("图片尺寸不能超过 4096×4096 或 4 百万像素");
+}
 async function uploadMemberAvatar(key,file){
   if(!file)return false;
+  var roomName=state.room;
+  if(!roomName)return false;
   if(file.size>2*1024*1024){
     setAvatarStatus(key,"图片不能超过 2 MiB","error");return false;
   }
@@ -2270,19 +2290,23 @@ async function uploadMemberAvatar(key,file){
     setAvatarStatus(key,"仅支持 PNG、JPEG、WebP 或 GIF 图片","error");return false;
   }
   try{
+    await validateAvatarFile(file);
     var dataUrl=await new Promise(function(resolve,reject){
       var reader=new FileReader();
       reader.onload=function(){resolve(String(reader.result||""));};
       reader.onerror=function(){reject(new Error("无法读取所选图片"));};
       reader.readAsDataURL(file);
     });
-    return await postMemberAvatar(key,{dataUrl:dataUrl});
+    return await postMemberAvatar(key,{dataUrl:dataUrl},roomName);
   }catch(e){
-    setAvatarStatus(key,"头像读取失败："+e.message,"error");
+    if(state.room===roomName)setAvatarStatus(key,"头像读取失败："+e.message,"error");
     return false;
   }
 }
-function resetMemberAvatar(key){return postMemberAvatar(key,{reset:true});}
+function resetMemberAvatar(key){
+  var roomName=state.room;
+  return postMemberAvatar(key,{reset:true},roomName);
+}
 
 async function saveMemberConfig(key,cfg){
   if(!state.room)return false;
