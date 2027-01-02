@@ -3589,6 +3589,37 @@ console.log("OK");
 
 
 class PromoRoomUiTests(_UICase):
+    def test_poll_does_not_notify_history_while_room_load_is_pending(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui,els=globalThis.__els;
+function el(){return {textContent:"",innerHTML:"",value:"",scrollHeight:100,scrollTop:0,clientHeight:100,
+ classList:{add:function(){},remove:function(){},toggle:function(){}},
+ querySelector:function(){return null;},querySelectorAll:function(){return [];},
+ insertAdjacentHTML:function(_,html){this.innerHTML+=html;}};}
+["timeline","roomList","memberList","memberCount","memberStrip","topRoom","topTopic",
+ "roomName","roomMeta","composerTargets","roleFilterBar","platFilterBar","liveText"]
+ .forEach(function(id){els[id]=el();});
+let notices=[],polls=0,resolveHistory;
+function FakeNotification(title,options){notices.push({title,options});}
+FakeNotification.permission="granted";globalThis.Notification=FakeNotification;
+document.hidden=true;document.hasFocus=function(){return false;};
+ui.state.uiSettings={theme:"system",notifications:true,collapseLongMessages:true,developerDetails:false};
+const history={meta:{},members:[],events:[{seq:1,eventId:"old",from:"claude:s1",body:"旧消息",deliveries:[]}],cursors:{},lastSeq:1};
+globalThis.fetch=function(url){
+ if(String(url).includes("?since=")){polls++;return Promise.resolve({ok:true,json:async function(){return history;}});}
+ return new Promise(function(resolve){resolveHistory=function(){resolve({ok:true,json:async function(){return history;}});};});
+};
+const loading=ui.selectRoom("demo");
+await ui.pollTick();
+if(polls!==0||notices.length!==0)throw new Error("poll ran before history baseline was loaded");
+resolveHistory();await loading;
+if(notices.length!==0)throw new Error("history generated notifications");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
     def test_room_history_uses_new_members_and_never_notifies(self):
         probe = r"""
 (async function(){
@@ -3676,6 +3707,11 @@ const h=ui.eventHtml({seq:1,eventId:"one",from:"claude:s1",body:"你好 @"+key+"
 const body=(h.match(/<div class="msg-body md[^\"]*">([\s\S]*?)<\/div><div class="msg-folds">/)||[])[1]||"";
 if(!body.includes("@审查员"))throw new Error("visible prose mention not humanized: "+body);
 if(!body.includes("<code class=\"md-inline\">@"+key+"</code>"))throw new Error("inline code mention was altered: "+body);
+const punctuation=ui.eventHtml({seq:2,eventId:"two",from:"claude:s1",
+ body:"请看 @"+key+". 未知 @codex:not-a-member.",deliveries:[]});
+if(!punctuation.includes("@审查员 (协作成员).")||!punctuation.includes("@codex:not-a-member.")){
+ throw new Error("punctuation or unknown mention was lost: "+punctuation);
+}
 console.log("OK");
 """
         self.run_ui_probe(probe)
