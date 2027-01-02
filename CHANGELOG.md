@@ -4,7 +4,9 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 [Semantic Versioning](https://semver.org/). The runtime source of truth is
 `hcb.py:__version__`.
 
-## Unreleased
+## [0.5.0] - 2027-01-02
+
+The room monitor, application avatars, cross-platform discovery and source archive release.
 
 ### Added
 

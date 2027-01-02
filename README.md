@@ -1,6 +1,6 @@
 # Patchbay
 
-[![Version](https://img.shields.io/badge/version-v0.4.3-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3)
+[![Version](https://img.shields.io/badge/version-v0.5.0-blue)](https://github.com/YangToCome/Patchbay/releases/tag/v0.5.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Patch any two AI coding sessions together.**
@@ -63,8 +63,8 @@ CLI, ten harnesses, and a shared room whenever several agents need to work toget
 ### 30-second quick start
 
 **Option A — Desktop app (no commands to type).** Download the installer for your OS from
-[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3) — Windows
-`Patchbay_0.4.3_x64-setup.exe`, macOS `.dmg`, or Linux `.AppImage` / `.deb` — install it and open
+[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.5.0) — Windows
+`Patchbay_0.5.0_x64-setup.exe`, macOS `.dmg`, or Linux `.AppImage` / `.deb` — install it and open
 Patchbay. The desktop client reuses Python 3.9+ and a local Patchbay checkout, which it locates
 automatically on first launch.
 
@@ -227,17 +227,12 @@ sandbox policy. It does not verify that a peer read or answered a message.
 
 ## Current version
 
-**v0.4.3** — 2027-01-02 — [Release v0.4.3](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3)
+**v0.5.0** — 2027-01-02 — [Release v0.5.0](https://github.com/YangToCome/Patchbay/releases/tag/v0.5.0)
 
-`python hcb.py --version` prints `hcb 0.4.3`. This release fixes Codex Desktop queue delivery
-(`codex-queue`) when the `codex` CLI on PATH is an older build that rejects
-`codex queue --thread …` (`unexpected argument '--thread'`, exit code 2): Patchbay retries the
-same command with the registered OpenAI.Codex desktop CLI
-(`Get-AppxPackage -Name OpenAI.Codex` → `app\resources\codex.exe`) and judges
-`queued`/`sent` from that retry's structured receipt; other queue errors are never re-sent.
-Prebuilt desktop bundles are attached to the GitHub Release
-(`Patchbay_0.4.3_x64-setup.exe` NSIS, `Patchbay_0.4.3_x64_en-US.msi` MSI, portable
-`patchbay-desktop.exe` for Windows; macOS `dmg`/`app` and Linux `deb`/`appimage` built by CI).
+`python hcb.py --version` prints `hcb 0.5.0`. This release adds room chat and settings improvements,
+offline application icons and custom avatars, cross-platform discovery fixes, and a tagged source
+archive. Desktop bundles for Windows, macOS and Linux are built by the release workflow; check the
+GitHub Release for available assets.
 See [CHANGELOG.md](CHANGELOG.md) for the release history. Desktop CI is defined in
 `.github/workflows/release-desktop.yml`.
 
@@ -297,7 +292,7 @@ Patchbay is source-installed, so upgrading is a Git operation. Pin the latest re
 
 ```bash
 git fetch --tags
-git checkout v0.4.3
+git checkout v0.5.0
 ```
 
 Or track `main` to pick up post-release commits:
@@ -311,11 +306,11 @@ harnesses. Check [CHANGELOG.md](CHANGELOG.md) before moving between `0.x` versio
 
 ### Desktop installers (Tauri v2 desktop client)
 
-Prebuilt desktop bundles are published on the [v0.4.3 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.3):
+Prebuilt desktop bundles are published on the [v0.5.0 GitHub Release](https://github.com/YangToCome/Patchbay/releases/tag/v0.5.0):
 
 | Platform | Assets |
 |---|---|
-| Windows | `Patchbay_0.4.3_x64-setup.exe` (NSIS installer, recommended), `Patchbay_0.4.3_x64_en-US.msi` (MSI package), `patchbay-desktop.exe` (portable executable) |
+| Windows | `Patchbay_0.5.0_x64-setup.exe` (NSIS installer, recommended), `Patchbay_0.5.0_x64_en-US.msi` (MSI package), `patchbay-desktop.exe` (portable executable) |
 | macOS | `dmg` and `app` bundles for aarch64 and x64 (built by the release workflow) |
 | Linux | `deb` and `AppImage` bundles for x64 (built by the release workflow) |
 
@@ -829,9 +824,9 @@ Measured on one Windows 11 machine against real harness builds. Honest rather th
 Patchbay follows [Semantic Versioning](https://semver.org/). The runtime version source is
 `hcb.py:__version__`; `hcb --version` prints it, and release history lives in
 [CHANGELOG.md](CHANGELOG.md). The project is in the `0.x` series: private harness protocols may
-change without notice, so pin to a tag (`git fetch --tags && git checkout v0.4.3`) and check the
+change without notice, so pin to a tag (`git fetch --tags && git checkout v0.5.0`) and check the
 changelog before upgrading; track `main` only if you want post-release commits. Roll back by
-checking out the previous tag (`git checkout v0.4.2`); there is no migration step or state to
+checking out the previous tag (`git checkout v0.4.3`); there is no migration step or state to
 convert. `hcb list --json` only adds fields within a minor series and never removes existing keys.
 No support window is promised before `1.0`; fixes land on the latest release.
 
