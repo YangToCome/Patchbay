@@ -117,3 +117,24 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  project-archive:
+    name: Upload project archive
+    needs: build-desktop
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+      - name: Create and upload project archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          archive="patchbay-${TAG_NAME}-project.zip"
+          git archive \
+            --format=zip \
+            --prefix="Patchbay-${TAG_NAME}/" \
+            --output="$archive" \
+            HEAD
+          gh release upload "$TAG_NAME" "$archive" --clobber
