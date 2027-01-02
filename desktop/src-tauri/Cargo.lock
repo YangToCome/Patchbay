@@ -1987,7 +1987,7 @@ dependencies = [
 
 [[package]]
 name = "patchbay-desktop"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "serde_json",
  "tauri",
