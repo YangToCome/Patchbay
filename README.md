@@ -32,25 +32,57 @@ English | [简体中文](README.zh-CN.md)
 
 ## Overview
 
-You have four coding agents open in four windows — Antigravity, Codex, Claude Desktop, and whatever
-shipped this month. Each has its own context, its own model, its own subscription. None of them can
-talk to the other, because none of them shipped a wire.
+Patchbay connects the AI coding agents you already have open. It does not ask every tool to move
+into another chat room: it finds the native sessions already running on your desktop and delivers
+messages straight into them — inside their own window, with their own context, model and tools. One
+CLI, ten harnesses, and a shared room whenever several agents need to work together.
 
-Patchbay is the wire. One CLI, five verbs. It finds the agent sessions already running on your
-desktop — across ten harnesses now — and delivers your message *into* the one you name, inside its
-own window, with its own context and tools. No restart, no wrapper process, no chat server, no
-second UI.
+### Why Patchbay
+
+- **Ten major AI tools, connected** — Antigravity, Claude Desktop / Code, Codex, WorkBuddy, ZCode,
+  DeepSeek Harness (DSH), MiniMax, OpenCode, StepCode and PI-Desktop. Talk 1:1 to any session, or
+  bring several tools into one shared multi-agent room bus with broadcast, direct messages, reply
+  threading and loop protection.
+- **Native three-platform desktop console (Rust + Tauri v2)** — an Apple macOS / HIG-style room
+  console with a compact chat stream and Linear / Slack / Raycast-style interactions: `Ctrl+K`
+  command palette, `@` mention completion, hover reply-to / copy / only-TA actions, zero-CDN
+  Markdown rendering, unread badges, a system tray and no orphan processes. Installers are
+  available for Windows, macOS and Linux.
+- **Full execution insight, collapsed by default** — read-only views reveal the thinking, tool
+  calls, outputs and delivery receipts behind every message for all ten tools. Every detail starts
+  folded and opens only when you want to look under the hood.
+- **Room governance with real models and reasoning effort** — create rooms and add or remove
+  members right in the window; edit roles, permission tiers and per-member models. Role presets and
+  fine-grained switches (`canSend`, `canMentionAll`, `allowResume`) are enforced by the backend, not
+  just painted in the UI (mute, broadcast guard, cold-wake guard). Discover real local models
+  dynamically and pass the chosen reasoning effort to Codex cold wakes.
+- **Minimal and secure by construction** — Python 3.9+ standard library only (zero third-party
+  dependencies), zero external CDNs in the front end, all write APIs bound to loopback only, and no
+  API key, credential or `opencode.db` is ever touched or leaked.
+
+### 30-second quick start
+
+**Option A — Desktop app (no commands to type).** Download the installer for your OS from
+[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2) — Windows
+`Patchbay_0.4.2_x64-setup.exe`, macOS `.dmg`, or Linux `.AppImage` / `.deb` — install it and open
+Patchbay. The desktop client reuses Python 3.9+ and a local Patchbay checkout, which it locates
+automatically on first launch.
+
+1. Click `+ 新建房间` and tick the AI sessions already open on this machine.
+2. Type in the bottom composer and send: use `@` to mention a member, the checkboxes to choose
+   recipients, or tick `唤醒离线成员` to wake WorkBuddy, cold Codex or ZCode.
+3. Open a member's `⚙️ 配置` on the right to change its role, pick a discovered real local model,
+   adjust reasoning effort and set permissions.
+
+**Option B — CLI (for humans and AI agents).**
 
 ```bash
-hcb --version                             # print the runtime version
-hcb list                                  # what is running right now (local reads only)
-hcb list --self                           # deterministic identity of the calling AI session
-hcb send 01a216f8 "run the tests, report failures"
-hcb send 01a216f8 --stdin < message.txt   # multi-line body without shell quoting
-hcb inbox                                 # read your own inbox
-hcb reply message_PNjCQHn1fRcv0Dp7 "done, 3 failures"
-hcb room create demo --members "claude:<id>,pi:<id>"   # a shared room for many agents
-hcb room send demo "status?" --to "claude:<id>"        # 1:N broadcast with an anti-loop budget
+hcb list                                                 # 1. discover running sessions
+hcb send <id> "..."                                      # 2. message one session 1:1
+hcb room create demo --members "claude:<id>,codex:<id>"  # 3. create a multi-agent room
+hcb room send demo "..."                                 #    broadcast, or add --to <member>
+hcb room ui demo                                         # 4. open the room console
+python scripts/install-skills.py                         # 5. teach 11 local AI tools to use hcb
 ```
 
 `hcb send` and `hcb reply` write into a live session, so they can trigger model usage on the peer

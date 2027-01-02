@@ -32,23 +32,47 @@
 
 ## 项目简介
 
-你有四个编码 agent 开在四个窗口里 —— Antigravity、Codex、Claude Desktop，还有这个月新出的那个。
-各自有自己的上下文、自己的模型、自己的订阅。它们没法互相说话，因为没人给它们配一根线。
+Patchbay 把你桌面上已经开着的 AI 编码工具连成一张网。它不要求任何工具搬进另一个聊天室，而是直接
+找到正在运行的原生会话，把消息投进它自己的窗口 —— 保留原有上下文、模型与工具。一个 CLI、十款工具，
+需要多人协作时再加一个共享房间。
 
-Patchbay 就是那根线。一个 CLI、五个动词：找到你桌面上已经跑着的会话（如今覆盖十款工具），把消息
-**投进**你指定的那个 —— 在它自己的原生窗口里，带着它自己的上下文和工具。不重启、不包一层进程、
-不起聊天服务器、不换 UI。
+### 核心特点（Why Patchbay）
+
+- **十大主流 AI 工具互联** —— 原生支持 Antigravity、Claude Desktop / Code、Codex、WorkBuddy、ZCode、
+  DeepSeek Harness (DSH)、MiniMax、OpenCode、StepCode 与 PI-Desktop。既能 1:1 直连任意会话，也能把
+  多个工具拉进同一个多智能体群聊总线：广播、定向、引用回复与防环保护一应俱全。
+- **原生三端桌面控制台（Rust + Tauri v2）** —— Apple macOS / HIG 风格房间监控台，紧凑聊天流搭配
+  Linear / Slack / Raycast 式交互：`Ctrl+K` 命令面板、`@` 提及补全、悬停引用回复 / 复制 / 只看 TA、
+  零 CDN Markdown 渲染、未读红点、系统托盘与零孤儿进程；提供 Windows、macOS、Linux 三端安装包。
+- **全过程执行透视（默认折叠）** —— 只读展开任意一条消息背后发件工具的思考、工具调用、输出结果与
+  投递回执，覆盖十款工具；所有详情默认收起，想看细节时再点开。
+- **房间治理与真实模型 / 推理强度配置** —— 窗口内直接建群、拉人 / 踢人，设置角色徽章、权限档位与每位
+  成员的模型。`canSend`、`canMentionAll`、`allowResume` 等开关与权限预设由后端真实拦截，而非界面摆设
+  （禁言、防广播、冷唤醒守卫）；动态发现本机真实模型，并把所选推理强度透传给 Codex 冷唤醒。
+- **极简与安全红线** —— Python 3.9+ 纯标准库、零第三方依赖；前端零外部 CDN；所有写接口仅限本机回环；
+  绝不触碰或泄漏任何 API Key、凭据或 `opencode.db`。
+
+### 30 秒快速上手
+
+**方式一：图形化桌面客户端（零命令）。** 从
+[GitHub Releases](https://github.com/YangToCome/Patchbay/releases/tag/v0.4.2) 下载对应系统安装包 ——
+Windows `Patchbay_0.4.2_x64-setup.exe`、macOS `.dmg`、Linux `.AppImage` / `.deb` —— 安装并打开
+Patchbay。桌面客户端复用本机 Python 3.9+ 与一份 Patchbay 源码检出，首次启动会自动定位。
+
+1. 点击 `+ 新建房间`，勾选本机已打开的 AI 会话。
+2. 在底部输入框直接打字发送：支持 `@` 点名成员、复选框多选收件人，勾选 `唤醒离线成员` 可叫醒
+   WorkBuddy、冷 Codex 或 ZCode。
+3. 点右侧成员 `⚙️ 配置`，修改角色、选择探测到的本机真实模型、调整推理强度与权限。
+
+**方式二：命令行（CLI / AI 自主调用）。**
 
 ```bash
-hcb --version                             # 输出版本号
-hcb list                                  # 现在有哪些会话在跑（只读本地数据）
-hcb list --self                           # 当前调用者 AI 会话的确定性身份
-hcb send 01a216f8 "跑一遍测试，报告失败项"
-hcb send 01a216f8 --stdin < message.txt   # 多行正文，免 Shell 转义
-hcb inbox                                 # 读自己的收件箱
-hcb reply message_PNjCQHn1fRcv0Dp7 "好了，3 个失败"
-hcb room create demo --members "claude:<id>,pi:<id>"   # 多智能体共享房间
-hcb room send demo "进度？" --to "claude:<id>"          # 1:N 广播，带防环预算
+hcb list                                                 # 1. 发现本机正在运行的会话
+hcb send <id> "..."                                      # 2. 1:1 直连某个会话
+hcb room create demo --members "claude:<id>,codex:<id>"  # 3. 创建多智能体房间
+hcb room send demo "..."                                 #    广播，或加 --to <member> 定向
+hcb room ui demo                                         # 4. 打开独立房间控制台
+python scripts/install-skills.py                         # 5. 一键让本机 11 个 AI 工具学会用 hcb
 ```
 
 `hcb send` 与 `hcb reply` 会写入正在运行的会话，可能触发对端模型用量；`hcb send --resume` 会显式让
