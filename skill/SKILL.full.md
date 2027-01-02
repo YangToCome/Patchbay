@@ -234,15 +234,16 @@ python hcb.py room ui demo --no-open                # 只起本机回环服务�
   `receiptHint` 优先显示该 `note`。交互升级：顶栏 `⌘K 命令` 或全局 `Ctrl+K`/`Cmd+K` 打开毛玻璃命令面板
   （模糊搜索切换房间 + 新建房间/拉人入群/管理当前房间/导出当前房间 Markdown/清空所有筛选/刷新房间与成员目录，
   `↑↓`+`Enter` 执行，`Esc`/遮罩关闭）；消息悬停操作条 `.msg-hover-bar` 提供 `↩ 引用回复`（输入框上方显示
-  `正在回复 #seq（发件人）` 可取消提示条，发送时透传 `replyTo`，后端 `send_event(reply_to=...)`，非法或未知父事件
+  `正在回复 发件人` 可取消提示条（开发者模式显示消息序号），发送时透传 `replyTo`，后端 `send_event(reply_to=...)`，非法或未知父事件
   返回 `invalid_reply_to`）、`📋 复制` 与 `🔍 只看 TA`（按发件人筛选并可清除）；输入框 `@` 触发 `#mentionPopup`
   提及补全（头像/角色徽章/完整工具名，`↑↓` 与 `Enter`/`Tab` 选择，插入 `@<工具名> ` 并自动勾选对应收件人）；
   消息正文由零 CDN、先转义后渲染的 `renderMarkdown` 输出（fenced 代码块带语言标签与复制按钮、行内代码、加粗、
   `###` 标题、有序/无序列表）；左侧房间列表由 3 秒轮询计算未读红点数字（已读 `lastSeq` 存内存与 `localStorage`，
-  进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。消息流为紧凑布局：左侧 32px 头像 + 右侧单行
-  合并头部（角色徽章、完整工具名、`#seq · HH:MM:SS`），`▶ 执行详情`/`▶ 投递回执` 并排 22px 胶囊展开
-  占满整行，成员条自动换行无滚动条（7px 状态圆点 + 平台色短名 + 浅灰角色，点击聚焦右侧成员卡），
-  `user:ui` 消息柔和蓝底。成员卡片、消息和 `@` 提及列表默认使用 12 个离线 SVG 工具/人工/未知 Logo；成员可在 `⚙️ 配置` 上传 PNG/JPEG/WebP/GIF（≤2 MiB；解码后最长边 ≤4096 px、总像素 ≤400 万）或恢复默认，历史头像即时更新且不关闭已展开的 `<details>`。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
+  进入房间清零），成员卡 `.m-cwd` 经 `cleanCwd()` 清洗。AI 回复靠左，`user:ui` 使用靠右蓝紫渐变气泡；
+  机器格式 `@` 显示可读成员名，引用条展示发送者和摘要并跳转原消息。超过 8 行或 380 字符的消息默认折叠，
+  切换不关闭已展开的执行详情和投递回执。顶栏 `⚙️ 设置` 将系统/浅色/深色主题、窗口未聚焦时的新 AI 回复
+  桌面通知、长消息折叠和开发者细节保存到浏览器本地；消息序号、hop 和会话 ID 默认隐藏。
+  成员卡片、消息和 `@` 提及列表默认使用 12 个离线 SVG 工具/人工/未知 Logo；成员可在 `⚙️ 配置` 上传 PNG/JPEG/WebP/GIF（≤2 MiB；解码后最长边 ≤4096 px、总像素 ≤400 万）或恢复默认，历史头像即时更新且不关闭已展开的 `<details>`。模型配置不再写死预设：`GET /api/models` 只读聚合十工具会话 `model`、
   `~/.codex/config.toml`、`~/.codex/models_cache.json` slug、最近 Codex rollout 的 turn 模型、
   `~/.claude/settings.json`（仅 `model`）、最近 30 个 Claude 项目会话尾部 `message.model`、
   `~/.zcode/cli/db/db.sqlite` 最近模型、Antigravity `antigravity_state.pbtxt` 模型字段与最近 brain

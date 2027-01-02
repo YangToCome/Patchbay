@@ -8,6 +8,14 @@
 
 **状态分级约定**：✅ 已实测通过（真机会话证据）· 🟡 部分通过（通道已通，个别环节受阻）· ⚙️ 配置完成（待人工触发验证）· ❌ 未验证
 
+## 第四十二轮：清爽聊天流与全局设置（2027-01-02，未发布）
+
+**基线**：用户选择同步 `origin/main` 后再继续；其已发布基线为 `0.4.3`，与本地头像功能合并后从 `main` 创建 `feat/room-ui-promo-redesign-and-settings`。本轮不修改版本、不推送、不创建标签，保留 `stash@{0}`。
+
+**实现**：监控台使用双环品牌标识和跟随系统、浅色、深色主题；AI 消息靠左、人类消息靠右，长消息按超过 8 行或 380 个 Unicode 码点默认折叠。可读提及与引用预览保留原始消息供复制；点击被筛选隐藏的引用时先清除筛选。顶栏设置将主题、桌面通知、折叠和开发者细节写入浏览器本地存储；仅对窗口未聚焦时收到的新 AI 消息通知，加载历史不通知。切换设置时原位更新消息元数据和折叠状态，保留已展开的执行详情与回执。
+
+**验证**：新增测试先于功能提交并复现旧行为；房间 UI 模块 106 项通过，`python -m unittest discover -s tests` 全部 521 项通过，内联 JavaScript 的 `node --check` 与 `git diff --check` 通过。使用隔离的模拟房间数据在本地 Chrome 检查了主题切换、左右气泡、引用预览、长消息展开与开发者细节切换；未用真实房间进行端到端视觉验收。
+
 ## 第四十一轮：v0.4.3 —— Codex 桌面队列旧 CLI 回退（2027-01-02，已发布）
 
 **现场记录**：`patchbay-lab` 实测中，`hcb room send` 扇出到正开在 Codex Desktop 的线程（`codex-queue`）时，PATH 上的旧版 `codex` CLI 对 `codex queue --thread <id> --message <text>` 打印 `error: unexpected argument '--thread' found` 并以退出码 2 结束，回执记为 `codex_queue_failed`（seq=10）；改用 Windows 应用包登记的桌面版 `codex.exe` 后同一命令被接受并消费，后续 seq 17/23/24 恢复 `queued`/`sent`（`codex-queue`）。
