@@ -186,11 +186,14 @@ sandbox policy. It does not verify that a peer read or answered a message.
   copy button, inline code, bold, `###` headings, lists). Left-rail rooms show red unread count
   badges from background polling (read `lastSeq` kept in memory and `localStorage`), and member
   cards clean `.m-cwd` through `cleanCwd()`.
-- **Compact chat stream**: room messages render as a 32px avatar on the left and a single-line
-  combined header (role badge, full tool name, lightweight `#seq · HH:MM:SS`) on the right;
-  `▶ 执行详情` and `▶ 投递回执` are compact side-by-side pills that expand to full width, the member
-  strip wraps with no scrollbar and shows one-layer pills (7px status dot, platform-colored name,
-  muted role), and `user:ui` messages use a soft blue background.
+- **Readable chat and global settings**: AI replies appear on the left and `user:ui` messages on the
+  right in a blue-purple bubble. Machine-form recipient mentions display readable member names, and
+  reply previews show the sender and a short excerpt; selecting one reveals and highlights its source.
+  Messages over eight lines or 380 characters collapse by default and can be expanded without closing
+  trace or receipt details. The topbar `⚙️ 设置` offers system/light/dark appearance, optional desktop
+  notifications for new AI replies while the window is unfocused, long-message folding, and developer
+  details. Settings persist in browser `localStorage`; unavailable or denied notification permission
+  does not prevent chat use. No external CDN is required.
 - **Optional Tauri v2 (Rust) desktop shell**: `desktop/` wraps the same local console in a native
   Tauri v2 window without touching the zero-dependency Python core. On launch it resolves the repo
   (`PATCHBAY_ROOT`, then `repoRoot` in `~/.hcb/desktop.json` recorded by `hcb room ui`, then walking

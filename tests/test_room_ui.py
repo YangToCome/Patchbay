@@ -250,6 +250,15 @@ class _UICase(unittest.TestCase):
             "if(typeof reasoningEffortSelectHtml==='function')globalThis.__ui.reasoningEffortSelectHtml=reasoningEffortSelectHtml;"
             "if(typeof readMemberConfigEditor==='function')globalThis.__ui.readMemberConfigEditor=readMemberConfigEditor;"
             "if(typeof updateMemberCardDom==='function')globalThis.__ui.updateMemberCardDom=updateMemberCardDom;"
+            "if(typeof readUiSettings==='function')globalThis.__ui.readUiSettings=readUiSettings;"
+            "if(typeof updateUiSettings==='function')globalThis.__ui.updateUiSettings=updateUiSettings;"
+            "if(typeof applyTheme==='function')globalThis.__ui.applyTheme=applyTheme;"
+            "if(typeof setMessageExpanded==='function')globalThis.__ui.setMessageExpanded=setMessageExpanded;"
+            "if(typeof notifyNewEvent==='function')globalThis.__ui.notifyNewEvent=notifyNewEvent;"
+            "if(typeof jumpToEvent==='function')globalThis.__ui.jumpToEvent=jumpToEvent;"
+            "if(typeof selectRoom==='function')globalThis.__ui.selectRoom=selectRoom;"
+            "if(typeof appendEvent==='function')globalThis.__ui.appendEvent=appendEvent;"
+            "if(typeof setReplyTo==='function')globalThis.__ui.setReplyTo=setReplyTo;"
         )
         script = script.replace(marker, export)
         prelude = r"""
@@ -1237,6 +1246,8 @@ console.log("OK");
         self.assertNotIn('em.role!=="member")?(em.displayRole||em.role)', html)
         probe = r"""
 const ui = globalThis.__ui;
+ui.state.uiSettings={theme:"system",notifications:false,
+  collapseLongMessages:true,developerDetails:true};
 const ts = 1798514188000;
 function mkMsg(attrs, badgeText, badgeClass){
   const attrsCopy = Object.assign({}, attrs);
@@ -1739,13 +1750,15 @@ class AppleHigUiTests(_UICase):
         status, html = self.get("/")
         self.assertEqual(status, 200)
         for token in (
-                "--bg:#121214", "--bg2:#18181b", "--panel:#1f1f23",
-                "--panel2:#27272b", "--line:rgba(255,255,255,0.09)",
-                "--acc:#0a84ff", "#f5f5f7", "#007aff",
-                "rgba(0,0,0,0.08)", "blur(20px) saturate(180%)",
-                "0 24px 60px rgba(0,0,0,0.45)",
+                'html[data-theme="dark"]', 'html[data-theme="light"]',
+                "--bg:#111216", "--panel:#1a1c22", "--bg:#f6f7fb",
+                "--panel:#ffffff", "--tool-claude:#ff5c7c",
+                "--tool-agy:#5b5ce6", "--tool-codex:#2563eb",
+                "--tool-workbuddy:#10b981", "--tool-zcode:#f97316",
+                "blur(20px) saturate(180%)",
+                "0 8px 28px rgba(15, 23, 42, 0.06)",
                 '"-apple-system"', '"SF Pro Text"', '"Segoe UI Variable"',
-                '"Microsoft YaHei UI"', "0 0 0 3px rgba(10,132,255,0.28)",
+                '"Microsoft YaHei UI"', "0 0 0 3px rgba(37,99,235,0.22)",
                 "::-webkit-scrollbar", 'class="catalog-plat-bar"',
                 'id="newRoomPlatBar"', 'id="addMemberPlatBar"',
                 'id="newRoomSelectedCount"', 'id="addMemberSelectedCount"',
@@ -2326,8 +2339,9 @@ if(!(top >= 0 && head > top && meta > head && body > meta)){
   throw new Error("topline/head/meta/body order wrong: " + h);
 }
 const metaHtml = (h.match(/<div class="msg-meta">([\s\S]*?)<\/div>/) || [])[1] || "";
-if(metaHtml.indexOf("#7") < 0 || metaHtml.indexOf("·") < 0) throw new Error("lightweight seq/dot missing: " + metaHtml);
-if(metaHtml.indexOf("hop 2/4") < 0) throw new Error("hop>1 should stay visible: " + metaHtml);
+if(metaHtml.indexOf("#7") >= 0 || metaHtml.indexOf("hop 2/4") >= 0){
+  throw new Error("clean mode must hide sequence and hop details: " + metaHtml);
+}
 if(!/<span class="msg-time" title="[^"]+">\d{2}:\d{2}:\d{2}<\/span>/.test(metaHtml)){
   throw new Error("msg-time must be HH:MM:SS text with full date in title: " + metaHtml);
 }
@@ -2358,7 +2372,7 @@ console.log("OK");
         status, html = self.get("/")
         self.assertEqual(status, 200)
         for token in (
-                '.msg[data-plat="user"]{background:rgba(10,132,255,0.10)',
+                '.msg-self{align-self:flex-end;max-width:76%;background:linear-gradient(135deg, #2563eb, #4f46e5)',
                 ".msg-topline{display:flex",
                 ".msg-folds{display:flex;flex-wrap:wrap",
                 ".msg-folds>details.fold[open]{flex:1 1 100%",
@@ -3569,6 +3583,342 @@ if(await ui.uploadMemberAvatar("claude:s1",file)!==false){
   throw new Error("oversized image was accepted");
 }
 if(fetchCount!==0||!closed)throw new Error("invalid image reached the API or stayed open");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+
+class PromoRoomUiTests(_UICase):
+    def test_reply_composer_hides_technical_ids_until_enabled(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui,els=globalThis.__els;
+ui.state.uiSettings={theme:"system",notifications:false,collapseLongMessages:true,developerDetails:false};
+ui.state.members=[{key:"codex:session123456789",platform:"codex",id:"session123456789",role:"member"}];
+els.replyStrip={classList:{add:function(){},remove:function(){}}};els.replyStripText={textContent:""};
+ui.setReplyTo({eventId:"evt",seq:42,from:"codex:session123456789"});
+if(els.replyStripText.textContent.includes("#42")||els.replyStripText.textContent.includes("session")){
+ throw new Error("clean reply strip exposes machine details: "+els.replyStripText.textContent);
+}
+await ui.updateUiSettings({developerDetails:true});
+if(!els.replyStripText.textContent.includes("#42"))throw new Error("developer reply strip did not update");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_poll_does_not_notify_history_while_room_load_is_pending(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui,els=globalThis.__els;
+function el(){return {textContent:"",innerHTML:"",value:"",scrollHeight:100,scrollTop:0,clientHeight:100,
+ classList:{add:function(){},remove:function(){},toggle:function(){}},
+ querySelector:function(){return null;},querySelectorAll:function(){return [];},
+ insertAdjacentHTML:function(_,html){this.innerHTML+=html;}};}
+["timeline","roomList","memberList","memberCount","memberStrip","topRoom","topTopic",
+ "roomName","roomMeta","composerTargets","roleFilterBar","platFilterBar","liveText"]
+ .forEach(function(id){els[id]=el();});
+let notices=[],polls=0,resolveHistory;
+function FakeNotification(title,options){notices.push({title,options});}
+FakeNotification.permission="granted";globalThis.Notification=FakeNotification;
+document.hidden=true;document.hasFocus=function(){return false;};
+ui.state.uiSettings={theme:"system",notifications:true,collapseLongMessages:true,developerDetails:false};
+const history={meta:{},members:[],events:[{seq:1,eventId:"old",from:"claude:s1",body:"旧消息",deliveries:[]}],cursors:{},lastSeq:1};
+globalThis.fetch=function(url){
+ if(String(url).includes("?since=")){polls++;return Promise.resolve({ok:true,json:async function(){return history;}});}
+ return new Promise(function(resolve){resolveHistory=function(){resolve({ok:true,json:async function(){return history;}});};});
+};
+const loading=ui.selectRoom("demo");
+await ui.pollTick();
+if(polls!==0||notices.length!==0)throw new Error("poll ran before history baseline was loaded");
+resolveHistory();await loading;
+if(notices.length!==0)throw new Error("history generated notifications");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_room_history_uses_new_members_and_never_notifies(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui, els=globalThis.__els;
+function el(){return {textContent:"",innerHTML:"",value:"",scrollHeight:100,
+ scrollTop:0,clientHeight:100,classList:{add:function(){},remove:function(){},toggle:function(){}},
+ querySelector:function(){return null;},querySelectorAll:function(){return [];},
+ insertAdjacentHTML:function(_,html){this.innerHTML+=html;}};}
+["timeline","roomList","memberList","memberCount","memberStrip","topRoom","topTopic",
+ "roomName","roomMeta","composerTargets","roleFilterBar","platFilterBar","liveText"]
+ .forEach(function(id){els[id]=el();});
+let notices=[];
+function FakeNotification(title,options){notices.push({title,options});}
+FakeNotification.permission="granted";globalThis.Notification=FakeNotification;
+document.hidden=true;document.hasFocus=function(){return false;};
+ui.state.uiSettings={theme:"system",notifications:true,collapseLongMessages:true,developerDetails:false};
+ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",title:"旧房间名称"}];
+ui.state.rooms=[{room:"demo",topic:"",members:1,lastSeq:2}];
+const members=[{key:"claude:s1",platform:"claude",id:"s1",title:"新房间名称",role:"member"}];
+const events=[{seq:1,eventId:"parent",from:"claude:s1",body:"原文",deliveries:[]},
+ {seq:2,eventId:"reply",from:"codex:s2",body:"回复",to:["claude:s1"],replyTo:"parent",deliveries:[]}];
+globalThis.fetch=async function(url){return {ok:true,json:async function(){
+ return {meta:{topic:"test"},members:members,events:String(url).includes("?since=")?
+ [{seq:3,eventId:"new",from:"claude:s1",body:"新消息",deliveries:[]}]:events,
+ cursors:{},lastSeq:String(url).includes("?since=")?3:2};}};};
+await ui.selectRoom("demo");
+if(notices.length)throw new Error("room history generated desktop notifications");
+if(!els.timeline.innerHTML.includes("新房间名称")||els.timeline.innerHTML.includes("旧房间名称")){
+ throw new Error("history names came from previous room: "+els.timeline.innerHTML);
+}
+await ui.pollTick();
+if(notices.length!==1||notices[0].options.body!=="新消息"){
+ throw new Error("newly polled reply did not generate one notification: "+JSON.stringify(notices));
+}
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_developer_settings_update_existing_messages_without_closing_details(self):
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui;
+ui.state.uiSettings={theme:"system",notifications:false,collapseLongMessages:true,developerDetails:false};
+const details={open:true};
+const meta={innerHTML:"",querySelector:function(){return null;},insertAdjacentHTML:function(_,html){this.innerHTML+=html;}};
+const article={querySelector:function(sel){if(sel===".msg-meta")return meta;return null;},
+ getAttribute:function(n){return n==="data-seq"?"9":null;},_details:details};
+ui.state.eventsRef=[{seq:9,eventId:"evt-9",from:"claude:session123456789",hop:2,maxHops:6,body:"hi"}];
+document.querySelector=function(sel){return sel.indexOf('.msg[')===0?article:null;};
+await ui.updateUiSettings({developerDetails:true});
+if(meta.innerHTML.indexOf("#9")<0||meta.innerHTML.indexOf("hop 2/6")<0||meta.innerHTML.indexOf("session1")<0){
+ throw new Error("existing message metadata did not update: "+meta.innerHTML);
+}
+if(!details.open)throw new Error("toggling details closed an expanded fold");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_reply_preview_reveals_filtered_parent_before_scrolling(self):
+        probe = r"""
+const ui=globalThis.__ui;
+let filtered=true,scrolled=false;
+const parent={classList:{contains:function(c){return c==="filtered-out"&&filtered;},
+ toggle:function(c,value){if(c==="filtered-out")filtered=!!value;},add:function(){},remove:function(){}},
+ getAttribute:function(n){return n==="data-from"?"claude:s1":n==="data-plat"?"claude":n==="data-role"?"协作成员":"";},
+ scrollIntoView:function(){scrolled=!filtered;}};
+ui.state.eventsRef=[{seq:1,eventId:"parent",from:"claude:s1"}];
+ui.state.roleFilter="代码审查";ui.state.platFilter="codex";ui.state.msgQuery="query";ui.state.onlyFrom="codex:s2";
+globalThis.__els.timeline={querySelectorAll:function(sel){return sel===".msg"?[parent]:[];}};
+globalThis.__els["msg-1"]=parent;
+ui.jumpToEvent("parent");
+if(!scrolled)throw new Error("filtered parent was not revealed before scrolling");
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_body_mentions_render_readable_names_without_altering_code(self):
+        probe = r"""
+const ui=globalThis.__ui;
+const key="codex:session-123456789";
+ui.state.members=[{key:key,platform:"codex",id:"session-123456789",title:"审查员",role:"member"}];
+const h=ui.eventHtml({seq:1,eventId:"one",from:"claude:s1",body:"你好 @"+key+"！\\n`@"+key+"`",deliveries:[]});
+const body=(h.match(/<div class="msg-body md[^\"]*">([\s\S]*?)<\/div><div class="msg-folds">/)||[])[1]||"";
+if(!body.includes("@审查员"))throw new Error("visible prose mention not humanized: "+body);
+if(!body.includes("<code class=\"md-inline\">@"+key+"</code>"))throw new Error("inline code mention was altered: "+body);
+const punctuation=ui.eventHtml({seq:2,eventId:"two",from:"claude:s1",
+ body:"请看 @"+key+". 未知 @codex:not-a-member.",deliveries:[]});
+if(!punctuation.includes("@审查员 (协作成员).")||!punctuation.includes("@codex:not-a-member.")){
+ throw new Error("punctuation or unknown mention was lost: "+punctuation);
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_promo_brand_theme_and_settings_persist(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in (
+                'html[data-theme="light"]', 'html[data-theme="dark"]',
+                "#f6f7fb", "#111216", "#ff5c7c", "#5b5ce6", "#2563eb",
+                "#10b981", "#f97316", "linear-gradient(135deg, #2563eb, #4f46e5)",
+                'id="settingsBtn"', 'id="settingsModal"', 'Patchbay',
+                "跟随系统", "浅色", "深色"):
+            self.assertIn(token, html, "promo theme token missing: %s" % token)
+        self.assertNotIn("<script src", html)
+        self.assertNotRegex(html, r"<link[^>]+href=[\"']https?://")
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui;
+if(typeof ui.readUiSettings!=="function"||typeof ui.updateUiSettings!=="function"){
+  throw new Error("persistent UI settings helpers missing");
+}
+globalThis.__lsStore={};
+let changed=null;
+const media={matches:false,addEventListener:function(type,fn){changed=fn;},
+  addListener:function(fn){changed=fn;}};
+window.matchMedia=function(query){if(query!=="(prefers-color-scheme: dark)"){
+  throw new Error("unexpected media query "+query);
+}return media;};
+const root={attrs:{},setAttribute:function(k,v){this.attrs[k]=v;},
+  getAttribute:function(k){return this.attrs[k]||null;}};
+document.documentElement=root;
+const defaults=ui.readUiSettings();
+if(defaults.theme!=="system"||defaults.notifications!==false||
+   defaults.collapseLongMessages!==true||defaults.developerDetails!==false){
+  throw new Error("wrong settings defaults: "+JSON.stringify(defaults));
+}
+await ui.updateUiSettings({theme:"dark",collapseLongMessages:false});
+let saved=JSON.parse(localStorage.getItem("patchbay.ui.settings.v1"));
+if(saved.theme!=="dark"||saved.collapseLongMessages!==false){
+  throw new Error("settings did not persist: "+JSON.stringify(saved));
+}
+await ui.updateUiSettings({theme:"system",collapseLongMessages:true});
+if(root.getAttribute("data-theme")!=="light"||typeof changed!=="function"){
+  throw new Error("system theme did not initialize or subscribe");
+}
+media.matches=true;
+changed({matches:true});
+if(root.getAttribute("data-theme")!=="dark")throw new Error("system theme did not follow changes");
+console.log("OK");
+})().catch(function(e){console.error(e);process.exit(1);});
+"""
+        self.run_ui_probe(probe)
+
+    def test_promo_chat_flow_hides_technical_noise_by_default(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in ("align-self:flex-end", "max-width:76%",
+                      "align-self:flex-start", "max-width:84%",
+                      "box-shadow:0 8px 28px rgba(37,99,235,0.28)"):
+            self.assertIn(token, html, "chat flow CSS missing: %s" % token)
+        probe = r"""
+const ui=globalThis.__ui;
+ui.state.members=[];
+ui.state.eventsRef=[];
+ui.state.uiSettings={theme:"system",notifications:false,
+  collapseLongMessages:true,developerDetails:false};
+const selfHtml=ui.eventHtml({seq:12,eventId:"evt-self",from:"user:ui",
+  tsMs:1798514188000,body:"human reply",hop:2,maxHops:6,deliveries:[]});
+if(selfHtml.indexOf("msg-self")<0||selfHtml.indexOf("msg-peer")>=0){
+  throw new Error("human message is not marked as the right-side bubble");
+}
+if(selfHtml.indexOf("#12")>=0||selfHtml.indexOf("hop 2/6")>=0||
+   selfHtml.indexOf("无关联执行轨迹")>=0){
+  throw new Error("clean-mode human message contains technical noise: "+selfHtml);
+}
+const aiHtml=ui.eventHtml({seq:13,eventId:"evt-ai",from:"claude:s1",
+  tsMs:1798514188000,body:"AI reply",hop:2,maxHops:6,deliveries:[]});
+if(aiHtml.indexOf("msg-peer")<0||aiHtml.indexOf("#13")>=0||aiHtml.indexOf("hop 2/6")>=0){
+  throw new Error("clean-mode AI bubble or technical detail state is wrong: "+aiHtml);
+}
+ui.state.uiSettings.developerDetails=true;
+const detailed=ui.eventHtml({seq:13,eventId:"evt-ai",from:"claude:session_123456789",
+  tsMs:1798514188000,body:"AI reply",hop:2,maxHops:6,deliveries:[]});
+if(detailed.indexOf("#13")<0||detailed.indexOf("hop 2/6")<0||
+   detailed.indexOf("session_1234")<0){
+  throw new Error("developer detail toggle did not reveal the metadata: "+detailed);
+}
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_promo_long_messages_clamp_and_remember_expansion(self):
+        probe = r"""
+const ui=globalThis.__ui;
+if(typeof ui.setMessageExpanded!=="function")throw new Error("message expansion helper missing");
+ui.state.uiSettings={theme:"system",notifications:false,
+  collapseLongMessages:true,developerDetails:false};
+ui.state.messageExpanded={};
+const body="A".repeat(381);
+const evt={seq:21,eventId:"evt-long",from:"claude:s1",tsMs:1798514188000,
+  body:body,deliveries:[]};
+let html=ui.eventHtml(evt);
+if(html.indexOf('class="msg-body md clamped"')<0||html.indexOf("展开全文")<0){
+  throw new Error("long message did not start clamped: "+html);
+}
+ui.setMessageExpanded("evt-long",true);
+html=ui.eventHtml(evt);
+if(html.indexOf('class="msg-body md clamped"')>=0||html.indexOf("收起")<0){
+  throw new Error("expanded state was lost during rerender: "+html);
+}
+ui.setMessageExpanded("evt-long",false);
+html=ui.eventHtml(evt);
+if(html.indexOf('class="msg-body md clamped"')<0){
+  throw new Error("collapsed state was lost during rerender");
+}
+const byLines=ui.eventHtml({seq:22,eventId:"evt-lines",from:"claude:s1",
+  body:"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine",deliveries:[]});
+if(byLines.indexOf("展开全文")<0)throw new Error("nine-line message was not clamped");
+const emoji=ui.eventHtml({seq:23,eventId:"evt-emoji",from:"claude:s1",
+  body:"😀".repeat(200),deliveries:[]});
+if(emoji.indexOf("展开全文")>=0)throw new Error("200 emoji were counted as 400 characters");
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_promo_mentions_and_reply_previews_use_human_names(self):
+        probe = r"""
+const ui=globalThis.__ui;
+if(typeof ui.jumpToEvent!=="function")throw new Error("reply jump helper missing");
+const memberKey="workbuddy:60a5ebf1-6b4a-4546-bc17-c7aaeceb7e3e";
+ui.state.members=[{key:memberKey,platform:"workbuddy",id:"60a5ebf1-6b4a-4546-bc17-c7aaeceb7e3e",
+  platformLabel:"WorkBuddy",title:"",displayRole:"协作成员",role:"member"}];
+ui.state.eventsRef=[{seq:4,eventId:"evt-parent",from:memberKey,body:"A".repeat(40)}];
+ui.state.uiSettings={theme:"system",notifications:false,
+  collapseLongMessages:true,developerDetails:false};
+const html=ui.eventHtml({seq:5,eventId:"evt-reply",from:"claude:s1",
+  body:"reply",to:[memberKey],replyTo:"evt-parent",deliveries:[]});
+if(html.indexOf("@WorkBuddy")<0||html.indexOf(memberKey)>=0){
+  throw new Error("mention did not use a readable member name: "+html);
+}
+if(html.indexOf("reply-preview")<0||html.indexOf("data-reply-event=\"evt-parent\"")<0||
+   html.indexOf("A".repeat(36)+"…")<0){
+  throw new Error("reply preview is missing a sender or truncated body: "+html);
+}
+let scrolled="",highlighted=0;
+const target={scrollIntoView:function(opts){scrolled=JSON.stringify(opts);},
+  classList:{add:function(c){if(c==="reply-target-flash")highlighted++;}}};
+document.getElementById=function(id){return id==="msg-4"?target:null;};
+ui.jumpToEvent("evt-parent");
+if(!scrolled||highlighted!==1)throw new Error("reply preview did not scroll and highlight parent");
+console.log("OK");
+"""
+        self.run_ui_probe(probe)
+
+    def test_promo_settings_modal_and_notification_fallback(self):
+        status, html = self.get("/")
+        self.assertEqual(status, 200)
+        for token in ("收到新回复时发送桌面通知", "长消息自动折叠",
+                      "显示开发者技术细节（#seq / hop / 会话 ID）",
+                      'role="dialog"', 'aria-modal="true"'):
+            self.assertIn(token, html, "settings modal token missing: %s" % token)
+        probe = r"""
+(async function(){
+const ui=globalThis.__ui;
+if(typeof ui.updateUiSettings!=="function"||typeof ui.notifyNewEvent!=="function"){
+  throw new Error("settings/notification helpers missing");
+}
+let permissionCalls=0,shown=[];
+function FakeNotification(title,options){shown.push({title:title,options:options});}
+FakeNotification.permission="granted";
+FakeNotification.requestPermission=async function(){permissionCalls++;return "granted";};
+globalThis.Notification=FakeNotification;
+ui.state.members=[{key:"claude:s1",platform:"claude",id:"s1",platformLabel:"Claude Code",
+  title:"",displayRole:"协作成员"}];
+document.hasFocus=function(){return false;};
+document.hidden=true;
+await ui.updateUiSettings({notifications:true});
+if(permissionCalls!==1)throw new Error("permission was not requested when enabled");
+ui.notifyNewEvent({from:"claude:s1",body:"A new response arrived"});
+if(shown.length!==1||shown[0].title.indexOf("Claude")<0||
+   shown[0].options.body.indexOf("A new response arrived")<0){
+  throw new Error("AI reply notification missing sender or summary");
+}
+ui.notifyNewEvent({from:"user:ui",body:"human message"});
+if(shown.length!==1)throw new Error("human messages must not notify");
+globalThis.Notification=undefined;
+ui.notifyNewEvent({from:"claude:s1",body:"no notification API"});
 console.log("OK");
 })().catch(function(e){console.error(e);process.exit(1);});
 """

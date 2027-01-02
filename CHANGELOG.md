@@ -8,6 +8,12 @@ All notable changes to Patchbay are recorded in this file. Versions follow
 
 ### Added
 
+- **Readable room chat and global settings**: the monitor uses the Patchbay double-ring mark and
+  system/light/dark themes, with left-aligned AI replies and right-aligned gradient `user:ui` bubbles.
+  Long messages collapse by default; recipient identifiers display as readable names and replies show
+  a clickable sender/excerpt preview. The topbar settings persist appearance, optional desktop reply
+  notifications, folding and developer details in browser `localStorage`. Loading history does not
+  generate notifications, and updating settings preserves expanded trace and receipt details.
 - **Offline application logos and custom room-member avatars**: `native/room_ui_icons.py` ships 12
   self-contained SVG marks for the ten harnesses, `user` and `unknown`; `GET /api/platform-icon/<platform>`
   serves them as `image/svg+xml` without external assets. `native/room_ui_avatars.py` adds
