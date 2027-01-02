@@ -164,6 +164,30 @@ def validate_reasoning_effort(value):
     return value
 
 
+def validate_avatar(value, room_name=None):
+    """Only store an empty value or this room's local avatar route."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RoomError("avatar must be a string")
+    if value == "":
+        return ""
+    if len(value) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise RoomError("invalid avatar url")
+    prefix = "/api/rooms/"
+    if not value.startswith(prefix):
+        raise RoomError("invalid avatar url")
+    room_part, sep, rest = value[len(prefix):].partition("/avatars/")
+    if not sep or not room_part or (room_name is not None and room_part != room_name):
+        raise RoomError("invalid avatar url")
+    filename, sep, version = rest.partition("?v=")
+    if (not sep or not version.isdigit() or len(version) > 20
+            or not re.fullmatch(
+                r"[A-Za-z0-9_-]{1,128}[.](png|jpg|webp|gif)", filename)):
+        raise RoomError("invalid avatar url")
+    return value
+
+
 def validate_topic(topic):
     if topic is None:
         return None
@@ -364,11 +388,11 @@ def set_member_role(name, key, role):
 
 
 def set_member_config(name, key, role=None, model=None, push=None,
-                      permissions=None, reasoning_effort=None):
-    """原子更新成员的 role / model / reasoningEffort / push / permissions。
+                      permissions=None, reasoning_effort=None, avatar=None):
+    """原子更新成员的 role / model / reasoningEffort / avatar / push / permissions。
 
     参数为 None 表示保持原值；model 为空串时清空回自动探测；
-    reasoning_effort 为空串时清空恢复默认/自动。
+    reasoning_effort 为空串时清空恢复默认/自动；avatar 为空串时恢复平台 Logo。
     """
     validate_room_name(name)
     cleaned_role = None
@@ -379,6 +403,8 @@ def set_member_config(name, key, role=None, model=None, push=None,
     model_value = validate_model(model) if model is not None else None
     effort_value = (validate_reasoning_effort(reasoning_effort)
                     if reasoning_effort is not None else None)
+    avatar_value = (validate_avatar(avatar, room_name=name)
+                    if avatar is not None else None)
     if push is not None and not isinstance(push, bool):
         raise RoomError("push must be a boolean")
     with _WRITE_LOCK:
@@ -400,6 +426,8 @@ def set_member_config(name, key, role=None, model=None, push=None,
                 target["model"] = model_value
             if effort_value is not None:
                 target["reasoningEffort"] = effort_value
+            if avatar_value is not None:
+                target["avatar"] = avatar_value
             if push is not None:
                 target["push"] = push
             if permissions is not None:

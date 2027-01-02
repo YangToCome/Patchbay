@@ -133,6 +133,11 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
   `⚡ <level>` 徽章，保存配置不关闭已展开的 `<details>`。监控台的 `POST /api/rooms/<room>/send` 立即返回
   （`status: "queued"`、`pendingFanout: true`），后台守护线程执行并发扇出并写入最终回执，前端按
   `receiptsRev` 游标增量刷新。
+- **应用 Logo 与自定义成员头像**：消息、成员卡片和 `@` 提及列表默认使用 12 个内置离线 SVG 标志
+  （十款工具、人工发言、未知来源）。在成员 `⚙️ 配置` 中可上传 PNG/JPEG/WebP/GIF（最大 2 MiB；
+  解码后最长边不超过 4096 px、总像素不超过 400 万），或一键恢复该工具默认 Logo；更换后即时刷新历史消息
+  和成员卡头像，不关闭已展开的执行详情。
+  回环 API 提供 `GET /api/platform-icon/<platform>` 与 `POST /api/rooms/<room>/member-avatar`。
 - **本地真实模型动态发现**：只读接口 `GET /api/models` 按平台聚合十工具会话的 `model` 字段，并补充
   `~/.codex/config.toml`、`~/.codex/models_cache.json`（模型 slug）、最近
   `~/.codex/sessions/**/rollout-*.jsonl` 的 turn 模型、`~/.claude/settings.json`（仅 `model` 字段）、
@@ -175,7 +180,7 @@ Patchbay 做的就是把这些门一扇扇逆向出来：
 - **零转义输入**：`hcb send` 与 `hcb reply` 支持 `--stdin` 与 `--message-file`，子进程正文经
   stdin 传递，规避 Windows 引号、换行与命令行长度限制。
 - **零基础设施**：没有服务器、没有数据库、没有自研 daemon、没有第三方 Python 包。`hcb.py` 与
-  `native/*.py` 在当前工作树合计 9,678 行标准库 Python（2027-01-02 以 `wc -l hcb.py native/*.py` 统计）。
+  `native/*.py` 在当前工作树合计 10,115 行标准库 Python（2027-01-02 以 `wc -l hcb.py native/*.py` 统计）。
 
 ## 当前版本
 
@@ -632,6 +637,8 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 │   ├── native-sessions.py
 │   ├── room.py
 │   ├── room_ui.py
+│   ├── room_ui_avatars.py
+│   ├── room_ui_icons.py
 │   ├── room_ui_page.html
 │   └── traces.py
 ├── roles/
@@ -673,11 +680,11 @@ Patchbay 没有配置文件；行为由 CLI 参数与各 harness 在用户目录
 
 - **运行时依赖**：仅 Python 3.9+ 标准库。
 - **开发依赖**：无额外依赖，测试仅用标准库 `unittest`、`tempfile`、`unittest.mock`。
-- **工作树单测规模**：495 项（2027-01-02 以 `python -m unittest discover -s tests` 统计）。
+- **工作树单测规模**：505 项（2027-01-02 以 `python -m unittest discover -s tests` 统计）。
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py native/room_ui.py native/traces.py scripts/install-skills.py
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py native/room_ui.py native/room_ui_avatars.py native/room_ui_icons.py native/traces.py scripts/install-skills.py
 git diff --check
 ```
 

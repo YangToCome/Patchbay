@@ -66,6 +66,7 @@ PLATFORM_LABELS = {
 
 ROOM = None
 TRACES = None
+ICONS = None
 _CATALOG_LOCK = threading.Lock()
 _CATALOG = {"ts": 0.0, "data": {}, "loading": False}
 
@@ -90,6 +91,13 @@ def traces_module():
     if TRACES is None:
         TRACES = _load_sibling("native_room_ui_traces", "traces.py")
     return TRACES
+
+
+def icons_module():
+    global ICONS
+    if ICONS is None:
+        ICONS = _load_sibling("native_room_ui_icons", "room_ui_icons.py")
+    return ICONS
 
 
 # ------------------------------------------------------------------ 会话元数据富化
@@ -388,6 +396,13 @@ def resolve_display_role(event, member=None, first_sender=None):
     return "协作成员"
 
 
+def platform_icon_url(platform):
+    platform = str(platform or "unknown")
+    if platform not in PLATFORM_LABELS:
+        platform = "unknown"
+    return "/api/platform-icon/" + urllib.parse.quote(platform, safe="")
+
+
 def enrich_events(events, members, first_sender=None):
     by_key = {m.get("key"): m for m in (members or [])}
     out = []
@@ -403,6 +418,8 @@ def enrich_events(events, members, first_sender=None):
         item["explicitRole"] = str(event.get("role") or "")
         item["platformLabel"] = label
         item["platformFullName"] = label
+        item["avatarUrl"] = ((member or {}).get("avatarUrl")
+                             or platform_icon_url(platform))
         out.append(item)
     return out
 
@@ -814,8 +831,19 @@ def discover_models(catalog=None):
     return {"byPlatform": sorted_by_platform, "all": all_models}
 
 
-def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
+def _safe_member_avatar_url(room_mod, room, platform, avatar):
+    if isinstance(room, str) and isinstance(avatar, str) and avatar:
+        try:
+            return room_mod.validate_avatar(avatar, room_name=room)
+        except Exception:
+            pass
+    return platform_icon_url(platform)
+
+
+def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None,
+                   room=None):
     catalog = catalog or {}
+    room = room or meta.get("room")
     out = []
     for member in meta.get("members") or []:
         platform = member.get("platform") or ""
@@ -858,6 +886,8 @@ def enrich_members(room_mod, meta, cursors, catalog=None, first_sender=None):
             "configuredModel": configured_model,
             "detectedModel": detected_model,
             "reasoningEffort": str(member.get("reasoningEffort") or "").strip(),
+            "avatarUrl": _safe_member_avatar_url(
+                room_mod, room, platform, member.get("avatar")),
             "permissions": permissions,
             "accessLevel": permissions.get("accessLevel"),
             "ack": int((cursors or {}).get(key) or 0),
@@ -967,10 +997,20 @@ def _int_param(query, name, default=None):
         raise ValueError("invalid integer parameter %s" % name)
 
 
-class RoomUIHandler(BaseHTTPRequestHandler):
+AVATAR_ROUTES = _load_sibling(
+    "native_room_ui_avatar_routes", "room_ui_avatars.py")
+
+
+class RoomUIHandler(AVATAR_ROUTES.AvatarRoutesMixin, BaseHTTPRequestHandler):
     initial_room = None
     once_flag = False
     server_version = "PatchbayRoomUI/1"
+
+    def _avatar_room_module(self):
+        return room_module()
+
+    def _avatar_default_url(self, platform):
+        return platform_icon_url(platform)
 
     def log_message(self, fmt, *args):
         return
@@ -1058,6 +1098,8 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             if len(parts) == 2 and parts[0]:
                 room = urllib.parse.unquote(parts[0])
                 action = parts[1]
+                if action == "member-avatar":
+                    return self._member_avatar(room)
                 if action == "member-role":
                     return self._member_role(room)
                 if action == "member-config":
@@ -1574,7 +1616,7 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         except Exception:
             cursors = {}
         members = enrich_members(room_mod, meta, cursors, get_catalog(),
-                                 first_sender=first_sender)
+                                 first_sender=first_sender, room=room)
         enriched = enrich_events([target], members, first_sender)
         return enriched[0] if enriched else target
 
@@ -1721,6 +1763,15 @@ class RoomUIHandler(BaseHTTPRequestHandler):
                 "ok": True, "action": "catalog", "status": "received",
                 "sessions": sessions, "catalog": sessions,
                 "count": len(sessions)})
+        if path.startswith("/api/platform-icon/"):
+            platform = urllib.parse.unquote(
+                path[len("/api/platform-icon/"):])
+            svg = icons_module().platform_icon_svg(platform)
+            if svg is None or "/" in platform:
+                return self._send_json(404, {
+                    "ok": False, "error": "platform_icon_not_found"})
+            return self._send_bytes(
+                200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8")
         if path == "/api/models":
             try:
                 models = discover_models()
@@ -1740,6 +1791,11 @@ class RoomUIHandler(BaseHTTPRequestHandler):
             if len(parts) == 1 and parts[0]:
                 room = urllib.parse.unquote(parts[0])
                 return self._room_detail(room_mod, room, query)
+            if (len(parts) == 3 and parts[0]
+                    and parts[1] == "avatars"):
+                room = urllib.parse.unquote(parts[0])
+                filename = urllib.parse.unquote(parts[2])
+                return self._member_avatar_file(room, filename)
             if len(parts) == 2 and parts[0] and parts[1] == "member-trace":
                 room = urllib.parse.unquote(parts[0])
                 return self._member_trace(room_mod, traces, room, query)
@@ -1769,7 +1825,7 @@ class RoomUIHandler(BaseHTTPRequestHandler):
         all_events = room_mod.read_events(room) if since else events
         first_sender = _first_broadcast_sender(all_events)
         members = enrich_members(room_mod, meta, cursors, get_catalog(),
-                                 first_sender=first_sender)
+                                 first_sender=first_sender, room=room)
         enriched_events = enrich_events(events, members, first_sender)
         # 回执游标：receipts.jsonl 按追加顺序的记录条数。轮询携带上次的
         # 条数，只取之后追加的回执（后台异步扇出完成后自动下发）。

@@ -158,6 +158,12 @@ sandbox policy. It does not verify that a peer read or answered a message.
   `POST /api/rooms/<room>/send` returns at once (`status: "queued"`, `pendingFanout: true`) while a
   background daemon thread runs the parallel fan-out and writes the final receipt, which the UI
   pulls incrementally through the `receiptsRev` cursor.
+- **App logos and custom avatars**: messages, member cards and `@` suggestions use 12 built-in offline
+  SVG marks (ten harnesses, human and unknown). In a member's `⚙️ 配置`, upload PNG/JPEG/WebP/GIF
+  up to 2 MiB; the decoded image is capped at 4096 px per side and 4 million pixels. Changes update
+  existing message and member images without closing expanded details. The loopback API serves
+  `GET /api/platform-icon/<platform>` and
+  `POST /api/rooms/<room>/member-avatar`.
 - **Dynamic local model discovery**: `GET /api/models` aggregates real model IDs per platform from
   the discovered ten-tool sessions' `model` fields plus read-only defaults from
   `~/.codex/config.toml`, `~/.codex/models_cache.json` (model slugs), the latest
@@ -211,7 +217,7 @@ sandbox policy. It does not verify that a peer read or answered a message.
 - **Zero-escape input**: `hcb send` and `hcb reply` accept `--stdin` and `--message-file` for
   multi-line or heavily quoted text, and pass the body to child processes over stdin.
 - **Zero infrastructure**: no server, no database, no daemon of its own, no third-party Python
-  packages. The working tree contains 9,678 lines of standard-library Python across `hcb.py` and
+  packages. The working tree contains 10,115 lines of standard-library Python across `hcb.py` and
   `native/*.py` (counted 2027-01-02 with `wc -l hcb.py native/*.py`).
 
 ## Current version
@@ -720,6 +726,8 @@ required for normal use.
 │   ├── native-sessions.py
 │   ├── room.py
 │   ├── room_ui.py
+│   ├── room_ui_avatars.py
+│   ├── room_ui_icons.py
 │   ├── room_ui_page.html
 │   └── traces.py
 ├── roles/
@@ -763,11 +771,11 @@ Local generated artifacts are gitignored and not part of the distribution: `__py
 - **Runtime dependencies**: Python 3.9+ standard library only.
 - **Development dependencies**: none beyond the standard library (`unittest`, `tempfile`,
   `unittest.mock`).
-- **Working-tree test suite**: 495 cases (counted 2027-01-02 with `python -m unittest discover -s tests`).
+- **Working-tree test suite**: 505 cases (counted 2027-01-02 with `python -m unittest discover -s tests`).
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py native/room_ui.py native/traces.py scripts/install-skills.py
+python -m py_compile hcb.py native/native-send.py native/native-claude.py native/native-sessions.py native/native-harnesses.py native/room.py native/room_ui.py native/room_ui_avatars.py native/room_ui_icons.py native/traces.py scripts/install-skills.py
 git diff --check
 ```
 

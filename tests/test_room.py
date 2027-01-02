@@ -707,6 +707,38 @@ class RoomGovernanceTests(_RoomCase):
                 self.room.set_member_config(
                     "gov", "claude:id2", reasoning_effort=bad)
 
+    def test_set_member_config_persists_custom_avatar_and_clears_it(self):
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "id2"},
+        ])
+        avatar = "/api/rooms/gov/avatars/claude_id2-ab12cd34ef56.png?v=123"
+        entry = self.room.set_member_config(
+            "gov", "claude:id2", avatar=avatar)
+        self.assertEqual(entry["avatar"], avatar)
+        self.assertEqual(self.room.read_meta("gov")["members"][0]["avatar"],
+                         avatar)
+        entry = self.room.set_member_config("gov", "claude:id2", avatar="")
+        self.assertEqual(entry["avatar"], "")
+        self.assertEqual(self.room.read_meta("gov")["members"][0]["avatar"],
+                         "")
+
+    def test_set_member_config_rejects_external_or_malformed_avatar_urls(self):
+        self.room.create_room("gov", members=[
+            {"platform": "claude", "id": "id2"},
+        ])
+        for bad in (
+                "https://evil.example/avatar.png",
+                "data:image/png;base64,AA==",
+                "/api/rooms/other/avatars/claude_id2-ab12cd34ef56.png?v=1",
+                "/api/rooms/gov/avatars/../meta.json",
+                "/api/rooms/gov/avatars/claude_id2.png",
+                "x" * 300, 1, None):
+            if bad is None:
+                continue  # None means leave the existing value unchanged.
+            with self.subTest(bad=bad), self.assertRaises(self.room.RoomError):
+                self.room.set_member_config(
+                    "gov", "claude:id2", avatar=bad)
+
     def test_send_permission_guards(self):
         self.room.create_room("gov", members=[
             {"platform": "claude", "id": "obs",
