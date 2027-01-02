@@ -3795,6 +3795,9 @@ if(html.indexOf('class="msg-body md clamped"')<0){
 const byLines=ui.eventHtml({seq:22,eventId:"evt-lines",from:"claude:s1",
   body:"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine",deliveries:[]});
 if(byLines.indexOf("展开全文")<0)throw new Error("nine-line message was not clamped");
+const emoji=ui.eventHtml({seq:23,eventId:"evt-emoji",from:"claude:s1",
+  body:"😀".repeat(200),deliveries:[]});
+if(emoji.indexOf("展开全文")>=0)throw new Error("200 emoji were counted as 400 characters");
 console.log("OK");
 """
         self.run_ui_probe(probe)
